@@ -3,7 +3,7 @@ import {
   type ImportedFontDto,
   type LibraryFontDto,
   type SystemFontDto,
-} from './bindings';
+} from './generated/fonts';
 import { unwrap } from './result';
 
 export type { ImportedFontDto, LibraryFontDto, SystemFontDto };

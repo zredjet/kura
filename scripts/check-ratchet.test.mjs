@@ -4,12 +4,14 @@ import {
   CAPS,
   classifyLineCategory,
   computeRatchetDown,
+  countEditorCoreCoupling,
   countRustProdLines,
   evaluateRatchet,
   findDirectBindingsImports,
   findMacosCfgHits,
   isLegacyMilestoneTest,
   isTestHelpersProperlyGated,
+  parseCargoTomlDeps,
   sha256Lf,
   validateWaivers,
 } from './check-ratchet.mjs';
@@ -152,6 +154,8 @@ describe('findDirectBindingsImports (R4 IPC 境界・TS AST)', () => {
       "export { Bar } from './bindings.ts';",
       'const m = import(`../ipc/bindings`);',
       "vi.mock('../../ipc/bindings', () => ({}));",
+      "import { commands as editCmds } from '../../ipc/generated/edit';",
+      "vi.mock('../ipc/generated/common', () => ({}));",
     ].join('\n');
     expect(findDirectBindingsImports(src, 'src/features/demo.ts')).toEqual([
       { line: 3, specifier: '../../ipc/bindings' },
@@ -159,6 +163,8 @@ describe('findDirectBindingsImports (R4 IPC 境界・TS AST)', () => {
       { line: 5, specifier: './bindings.ts' },
       { line: 6, specifier: '../ipc/bindings' },
       { line: 7, specifier: '../../ipc/bindings' },
+      { line: 8, specifier: '../../ipc/generated/edit' },
+      { line: 9, specifier: '../ipc/generated/common' },
     ]);
   });
 });
@@ -177,6 +183,7 @@ describe('isTestHelpersProperlyGated (R6)', () => {
 describe('classifyLineCategory & isLegacyMilestoneTest', () => {
   it('自動生成物・凍結資産・テーブルクレートを R1 から除外する', () => {
     expect(classifyLineCategory('src/ipc/bindings.ts')).toBeNull();
+    expect(classifyLineCategory('src/ipc/generated/edit.ts')).toBeNull();
     expect(classifyLineCategory('docs/decisions/INDEX.md')).toBeNull();
     expect(classifyLineCategory('docs/current/SPEC_INDEX.md')).toBeNull();
     expect(classifyLineCategory('docs/decisions.md')).toBeNull();
@@ -260,6 +267,26 @@ describe('evaluateRatchet & computeRatchetDown (R1〜R7 統合)', () => {
     const { violations } = evaluateRatchet(files, baselines, { waivers: [] }, '2027-01-02');
     const rulesHit = new Set(violations.map((v) => v.rule));
     expect(rulesHit).toEqual(new Set(['R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7']));
+
+    // R4 相対パス正規化・import.meta.glob 検証（./generated 迂回を検出し generated/../edit は誤検出しない）
+    const r4Res = evaluateRatchet(
+      {
+        'src/features/editor/ok.ts': "import { openEdit } from '../../ipc/generated/../edit';\n",
+        'src/features/editor/dotBypass.ts':
+          "import { commands } from '../../ipc/./generated/edit';\n",
+        'src/features/editor/globBypass.ts':
+          "const mods = import.meta.glob(['/src/ipc/generated/*.ts']);\n",
+      },
+      baseEmpty,
+      { waivers: [] },
+      '2027-01-02',
+      { requireFreeze: false },
+    );
+    const r4Paths = r4Res.violations.filter((v) => v.rule === 'R4').map((v) => v.path);
+    expect(r4Paths).toEqual([
+      'src/features/editor/dotBypass.ts',
+      'src/features/editor/globBypass.ts',
+    ]);
   });
 
   it('decisionsFreeze が null / 欠落している場合は R7 違反として失敗する', () => {
@@ -279,17 +306,114 @@ describe('evaluateRatchet & computeRatchetDown (R1〜R7 統合)', () => {
       lineCounts: { 'a.ts': 700, 'b.ts': 600, 'deleted.ts': 550 },
       legacyMilestoneTests: ['m1_old.rs', 'm2_kept.rs'],
       coreMacosCfg: { 'crates/kura-core/src/a.rs': 5 },
+      editorRuntimeCoreCoupling: { 'crates/kura-editor-runtime/src/open.rs': 4 },
       decisionsFreeze: { sha256: 'a'.repeat(64), maxLegacyAdr: 296 },
     };
     const measured = {
       lineCounts: { 'a.ts': 620, 'b.ts': 650, 'new.ts': 900 },
       legacyMilestoneTests: ['m2_kept.rs', 'm3_new.rs'],
       coreMacosCfg: { 'crates/kura-core/src/a.rs': 3, 'crates/kura-core/src/b.rs': 2 },
+      editorRuntimeCoreCoupling: {
+        'crates/kura-editor-runtime/src/open.rs': 2,
+        'crates/kura-editor-runtime/src/new.rs': 1,
+      },
     };
     const next = computeRatchetDown(baselines, measured);
     expect(next.lineCounts).toEqual({ 'a.ts': 620, 'b.ts': 600 });
     expect(next.legacyMilestoneTests).toEqual(['m2_kept.rs']);
     expect(next.coreMacosCfg).toEqual({ 'crates/kura-core/src/a.rs': 3 });
+    expect(next.editorRuntimeCoreCoupling).toEqual({ 'crates/kura-editor-runtime/src/open.rs': 2 });
     expect(next.decisionsFreeze).toEqual({ sha256: 'a'.repeat(64), maxLegacyAdr: 296 });
+  });
+
+  it('R5/R6/R8: 新規クレート境界・Cargo.toml 依存禁止・editor-runtime DB/Library 結合凍結を検出する', () => {
+    expect(classifyLineCategory('crates/kura-core-test-support/src/env.rs')).toBe('rustTest');
+    expect(
+      countEditorCoreCoupling(`
+        use rusqlite::Connection;
+        // Library in comment is ignored
+        pub fn f(lib: &Library) { let _ = kura_core::db::open(); let _ = lib.db(); let _ = "rusqlite"; }
+        #[cfg(test)]
+        mod tests { fn t(c: &rusqlite::Connection, l: &Library) {} }
+      `),
+    ).toBe(5);
+
+    // R8 回帰: グループ import・as 別名・同一行 #[cfg(test)]・末尾カンマ #[cfg(test,)] を正確に扱う
+    expect(
+      countEditorCoreCoupling(`
+        use kura_core::{db as d, library::Library as L};
+        use kura_core as k;
+        use k::db;
+        pub fn g(a: &L, b: &L) { let _ = d::open(); }
+        #[cfg(test)] fn t() {} pub fn same_line(x: &Connection) {}
+        #[cfg(test,)] mod trailing_comma { use rusqlite::Connection; }
+      `),
+    ).toBe(7);
+
+    // R6 回帰: package リネーム・サブテーブル・ドットキー・引用符キー・build-dependencies・metadata 非誤検出
+    const parsed = parseCargoTomlDeps(`
+      [dependencies]
+      kura-core = { workspace = true }
+      helpers = { package = "kura-core-test-support", path = "../kura-core-test-support" }
+      "quoted_alias".package = "kura-test-support"
+      escaped = "foo\\\\" # kura-core-test-support in comment after escaped backslash
+      # kura-test-support = { workspace = true }
+      [build-dependencies.renamed_build]
+      package = "kura-core-test-support"
+      [target.'cfg(unix)'.dependencies]
+      "unix_dep" = { package = "rusqlite", version = "0.40" }
+      [package.metadata.check.dependencies]
+      kura-core-test-support = "0.1"
+      [dev-dependencies]
+      kura-core-test-support.workspace = true
+    `);
+    expect(parsed.prod.has('kura-core')).toBe(true);
+    expect(parsed.prod.has('kura-core-test-support')).toBe(true);
+    expect(parsed.prod.has('kura-test-support')).toBe(true);
+    expect(parsed.prod.has('rusqlite')).toBe(true);
+    expect(parsed.dev.has('kura-core-test-support')).toBe(true);
+    // metadata テーブルは誤検出しない
+    const metaOnly = parseCargoTomlDeps(`
+      [package.metadata.check.dependencies]
+      kura-core-test-support = "0.1"
+    `);
+    expect(metaOnly.prod.size).toBe(0);
+
+    const decisions = '| ADR-296 | old |\n';
+    const files = {
+      'docs/decisions.md': decisions,
+      'crates/kura-editor-runtime/src/bad_os.rs': '#[cfg(target_os = "macos")] fn f() {}\n',
+      'crates/kura-core/Cargo.toml':
+        '[dev-dependencies]\nkura-core-test-support.workspace = true\n',
+      'crates/kura-edit-contract/Cargo.toml': '[dependencies]\nrusqlite.workspace = true\n',
+      'crates/kura-editor-runtime/Cargo.toml':
+        '[dependencies]\nhelpers = { package = "kura-core-test-support" }\n',
+      'crates/kura-editor-runtime/src/lib.rs': 'mod new_tests;\n#[cfg(test)]\nmod real_tests;\n',
+      'crates/kura-editor-runtime/src/new_tests.rs': 'pub use rusqlite::Connection;\n',
+      'crates/kura-editor-runtime/src/real_tests.rs': 'use rusqlite::Connection;\n',
+    };
+    const baselines = {
+      ...baseEmpty,
+      editorRuntimeCoreCoupling: {},
+      decisionsFreeze: { sha256: sha256Lf(decisions), maxLegacyAdr: 296 },
+    };
+    const { violations } = evaluateRatchet(files, baselines, { waivers: [] }, '2027-01-02');
+    const rules = new Set(violations.map((v) => v.rule));
+    expect(rules).toEqual(new Set(['R5', 'R6', 'R8']));
+    // 非 #[cfg(test)] の new_tests.rs は R8 違反となり、#[cfg(test)] の real_tests.rs は違反にならない
+    expect(
+      violations.some(
+        (v) => v.rule === 'R8' && v.path === 'crates/kura-editor-runtime/src/new_tests.rs',
+      ),
+    ).toBe(true);
+    expect(
+      violations.some(
+        (v) => v.rule === 'R8' && v.path === 'crates/kura-editor-runtime/src/real_tests.rs',
+      ),
+    ).toBe(false);
+    // リネームされた kura-core-test-support 依存が R6 で検出されること
+    expect(
+      violations.some((v) => v.rule === 'R6' && v.path === 'crates/kura-editor-runtime/Cargo.toml'),
+    ).toBe(true);
   });
 });

@@ -5,7 +5,7 @@ import {
   type TagPatchDto,
   type TagRefDto,
   type TagSuggestionDto,
-} from './bindings';
+} from './generated/tags';
 import { unwrap } from './result';
 
 export type { TagDetailDto, TagListEntryDto, TagPatchDto, TagRefDto, TagSuggestionDto };

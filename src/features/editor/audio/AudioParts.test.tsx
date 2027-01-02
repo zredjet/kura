@@ -1,9 +1,10 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-
 import { ja } from '../../../i18n/ja';
-import { EQ_LIMITS, type EditNodeDto } from '../../../ipc/edit';
+import type { EditNodeDto } from '../../../ipc/edit';
+import { EQ_LIMITS } from '../../../ipc/editConstants';
 import type { ItemSummaryDto } from '../../../ipc/items';
+import './audioKind';
 import { Editor } from '../Editor';
 import { useMenuStore } from '../../../components/Menu/menuStore';
 import { useEditorStore } from '../editorStore';
@@ -11,7 +12,6 @@ import { OpsPanel } from '../OpsPanel';
 import { summarizeAudioView, useAudioStore } from './audioStore';
 import { targetDiff } from './LoudnessSection';
 import { audioView } from './testAudioView';
-
 vi.mock('../../library/inspector/ItemInspector', () => ({
   ItemInspector: ({ id }: { id: number }) => <p>インスペクタ {id}</p>,
 }));

@@ -1,5 +1,5 @@
 /**
- * 音声エディタのスペクトルのタイル（M17 段 4。docs/editing.md §18.4、Rust は `crates/kura-core/src/edit/editor/audio/spec.rs`、
+ * 音声エディタのスペクトルのタイル（M17 段 4。docs/editing.md §18.4、Rust は `crates/kura-editor-runtime/src/audio/spec.rs`、
  * 式は `crates/kura-engine/src/audio/spec.rs` の `kura-spec/1`）。画面（アナライザ・スペクトログラム）は段 5・8。
  *
  * - タイルは `/edit/{session}/spec/{key}/{channel}/{level}/{tile}`（immutable。`src/ipc/media.ts` の `editSpecUrl`）。並びは

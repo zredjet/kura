@@ -30,7 +30,13 @@ use crate::jobs::{
     Control, JobContext, JobEnd, JobHandler, JobId, JobKind, JobManager, save_partial,
 };
 use crate::media::MediaBackend;
-use crate::tools::{StreamEnd, child_path, find, run_streaming};
+#[cfg(not(test))]
+use crate::tools::run_streaming;
+#[cfg(test)]
+use crate::tools::run_streaming_with_grace;
+use crate::tools::{StreamEnd, child_path, find};
+#[cfg(test)]
+use crate::tools_grace::StreamGrace;
 use crate::{CoreError, Result};
 
 /// この時間なにも出力がなければ止める（ログインの待ちなどで固まったとき）。
@@ -80,12 +86,29 @@ pub fn work_dir_name(job_id: JobId) -> String {
 /// ダウンロードのジョブの処理。
 pub struct DownloadHandler {
     backend: Arc<dyn MediaBackend>,
+    #[cfg(test)]
+    stream_grace: StreamGrace,
 }
 
 impl DownloadHandler {
     /// 取得したファイルのメディア情報を `backend` で読む。
     pub fn new(backend: Arc<dyn MediaBackend>) -> Self {
-        Self { backend }
+        Self {
+            backend,
+            #[cfg(test)]
+            stream_grace: StreamGrace::DEFAULT,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_stream_grace(
+        backend: Arc<dyn MediaBackend>,
+        stream_grace: StreamGrace,
+    ) -> Self {
+        Self {
+            backend,
+            stream_grace,
+        }
     }
 }
 
@@ -140,40 +163,41 @@ impl JobHandler for DownloadHandler {
             .args(&args)
             .env("PATH", child_path())
             .current_dir(&work);
-        let end = run_streaming(
-            &mut command,
-            &mut |line, is_err| match parse_line(line) {
-                Some(parsed) => {
-                    progress.apply(&parsed);
-                    let fraction = progress.fraction().unwrap_or(0.0);
-                    let message = progress.message();
-                    if !title_saved && let Some(title) = &progress.title {
-                        // 題名がわかったら一覧に出す
-                        title_saved = true;
-                        state.title = Some(title.clone());
-                        if let Ok(json) = serde_json::to_string(&state)
-                            && let Err(err) = ctx.checkpoint(&json, fraction, &message)
-                        {
-                            tracing::warn!(%err, "ダウンロードの途中経過を保存できませんでした");
-                        }
-                    } else {
-                        ctx.progress(fraction, &message);
+        let mut on_line = |line: &str, is_err: bool| match parse_line(line) {
+            Some(parsed) => {
+                progress.apply(&parsed);
+                let fraction = progress.fraction().unwrap_or(0.0);
+                let message = progress.message();
+                if !title_saved && let Some(title) = &progress.title {
+                    // 題名がわかったら一覧に出す
+                    title_saved = true;
+                    state.title = Some(title.clone());
+                    if let Ok(json) = serde_json::to_string(&state)
+                        && let Err(err) = ctx.checkpoint(&json, fraction, &message)
+                    {
+                        tracing::warn!(%err, "ダウンロードの途中経過を保存できませんでした");
                     }
+                } else {
+                    ctx.progress(fraction, &message);
                 }
-                None => {
-                    let line = line.trim();
-                    if line.is_empty() {
-                        return;
-                    }
-                    ctx.log(line);
-                    if is_err && is_error_line(line) {
-                        errors.push(line.to_string());
-                    }
+            }
+            None => {
+                let line = line.trim();
+                if line.is_empty() {
+                    return;
                 }
-            },
-            &|| ctx.control() != Control::Continue,
-            STALL,
-        )?;
+                ctx.log(line);
+                if is_err && is_error_line(line) {
+                    errors.push(line.to_string());
+                }
+            }
+        };
+        let stop = || ctx.control() != Control::Continue;
+        #[cfg(not(test))]
+        let end = run_streaming(&mut command, &mut on_line, &stop, STALL)?;
+        #[cfg(test)]
+        let end =
+            run_streaming_with_grace(&mut command, &mut on_line, &stop, STALL, self.stream_grace)?;
         state.skipped += progress.skipped;
         if state.title.is_none() {
             state.title = progress.title.clone();

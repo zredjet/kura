@@ -11,6 +11,7 @@ import {
 } from '../../../ipc/edit';
 import { getItems, type ItemSummaryDto, queryIds } from '../../../ipc/items';
 import { useNoticeStore } from '../../../stores/noticeStore';
+import './audioKind';
 import { handleEditorKey } from '../editorKeys';
 import { sendParam, useEditorStore } from '../editorStore';
 import { AudioCapsule } from './AudioCapsule';

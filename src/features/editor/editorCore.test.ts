@@ -19,6 +19,7 @@ import {
 import type { ItemSummaryDto } from '../../ipc/items';
 import { IpcError } from '../../ipc/result';
 import { useNoticeStore } from '../../stores/noticeStore';
+import './opsCatalog';
 import {
   addOp,
   closeEditor,

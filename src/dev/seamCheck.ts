@@ -18,7 +18,7 @@
  */
 
 import type { CrossfadeRecord, PlacedRecord } from '../features/editor/audio/playback';
-import { commands } from '../ipc/bindings';
+import { commands } from '../ipc/generated/bench';
 import type { AuditionPlan } from '../lib/asset/audition';
 import type { Pcm } from '../lib/asset/wav';
 import type { ScheduledAudition } from '../lib/assetAudio';

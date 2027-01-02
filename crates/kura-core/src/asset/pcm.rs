@@ -42,9 +42,9 @@ use kura_engine::value::{Audio, AudioSource};
 use kura_engine::{EngineError, Limits, Monitor, Value};
 
 use crate::CoreError;
+use crate::edit::EditorError;
 use crate::edit::EngineServices;
-use crate::edit::editor::EditorError;
-use crate::edit::editor::audio::source::{self as audio_source, WorkRef};
+use crate::edit::audio_source::{self as audio_source, WorkRef};
 use crate::serve::PcmSource;
 
 /// kura チャンクの並びのバージョン。
@@ -311,7 +311,7 @@ impl PcmCache {
 
     /// 保持しているものが作業用のファイルから開いたものなら、その参照（エディタを開く間に試聴のストアを空にしても、同じ元の
     /// ファイルを消さずに使い回すため）。
-    pub(crate) fn work(&self) -> Option<WorkRef> {
+    pub fn work(&self) -> Option<WorkRef> {
         self.lock().entry.as_ref().and_then(|e| e.work.clone())
     }
 
@@ -396,7 +396,7 @@ fn reap(weak: &Weak<PcmCache>) {
 }
 
 /// 予算から対話で確保する（待たない）。全体を超える・今空いていないは Busy（503）。エディタの `/edit` の PCM も使う。
-pub(crate) fn acquire(budget: &Arc<MemoryBudget>, bytes: u64) -> Result<Lease, PcmError> {
+pub fn acquire(budget: &Arc<MemoryBudget>, bytes: u64) -> Result<Lease, PcmError> {
     match budget.try_acquire(bytes, Class::Interactive) {
         Ok(Some(lease)) => Ok(lease),
         Ok(None) => Err(PcmError::Busy(format!(

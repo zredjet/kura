@@ -1,7 +1,7 @@
 //! 画像エディタ入力 DTO（矩形・ビューポート・変形/レイヤー/マスク/ハンドル補助型・保存モード）。
 
-use kura_core::edit::editor::audio::handles::{Handle, HandleMode};
-use kura_core::edit::editor::{
+use kura_editor_runtime::audio::handles::{Handle, HandleMode};
+use kura_editor_runtime::{
     AudioViewport, ChainTarget, ImageViewport, LayerInterpolation, LayerKind, LayerMaskInit,
     LayerMode, LayerResizeSpec, SaveMode, Viewport,
 };
@@ -85,30 +85,30 @@ impl From<EditViewportDto> for Viewport {
                 spec: v
                     .spec
                     .into_iter()
-                    .map(|r| kura_core::edit::editor::audio::spec::SpecRequest {
+                    .map(|r| kura_editor_runtime::audio::spec::SpecRequest {
                         node: r.node.map(NodeId),
                         side: r.side.into(),
                         channel: r.channel.into(),
                         spans: r.spans.into_iter().map(|s| (s.start, s.end)).collect(),
                     })
                     .collect(),
-                spectro: v.spectro.map(|r| {
-                    kura_core::edit::editor::audio::spectro::SpectroRequest {
+                spectro: v
+                    .spectro
+                    .map(|r| kura_editor_runtime::audio::spectro::SpectroRequest {
                         node: r.node.map(NodeId),
                         side: r.side.into(),
                         channels: r.channels.into(),
                         width: r.width,
                         anchor: r.anchor,
-                    }
-                }),
+                    }),
                 audition: v.audition.map(|a| {
-                    kura_core::edit::editor::audio::audition::AuditionRequest {
+                    kura_editor_runtime::audio::audition::AuditionRequest {
                         bypass: NodeId(a.bypass),
                         spans: a.spans.into_iter().map(|s| (s.start, s.end)).collect(),
                     }
                 }),
                 dynamics: v.dynamics.map(|r| {
-                    kura_core::edit::editor::audio::dynamics::DynamicsRequest {
+                    kura_editor_runtime::audio::dynamics::DynamicsRequest {
                         node: NodeId(r.node),
                         width: r.width,
                         anchor: r.anchor,

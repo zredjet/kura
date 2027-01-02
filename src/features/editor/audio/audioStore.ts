@@ -1,20 +1,4 @@
-/**
- * 音声エディタの表示・再生・選択の状態と操作（M13 の段 6。設計 §2.1〜§2.5、design.md §3.1 の「音声エディタ」の案文）。
- *
- * - コアの `EditorAdapter` を音声で作る（`AUDIO_ADAPTER`）。波形の面は React の外の `WaveController`、編集中の試聴は
- *   `EditorPlayer`（PCM は `PcmFeed`）。開くたびに作り、閉じたら捨てる。
- * - 画面に出すもの（表示の要約・見ている区間・カーソル・選択・ツール・切り詰めの枠・ドラッグの手元の値・再生の状態・
- *   聞き比べ・ラウドネス・波形のレベルの状態）は Zustand（`useAudioStore`）。文書・状態・保存はコアのストア。
- * - 結果 1 つ分の変更はためて、`settle` で 1 回で適用する（画像と同じ）。
- * - 選択は文書に入れない（⌘Z の外）。Space はカーソルから鳴らし、止めた位置が新しいカーソル。選択があれば選択の始めから
- *   終わりまで鳴らして止まる（カーソルは動かさない。途中で止めたら止めた位置）。
- * - ほかの音との排他：鳴らし始めたらプレーヤーを一時停止し、試聴・効果音を止める。プレーヤーが鳴り始めたら止める。
- * - ラウドネスは、仮でない結果が届いたときに、今の出力（`samplesId`）を計測していなければ `edit_measure` で要求する。計測して
- *   いる間・古い間は前の値を出す（`loudnessFresh` が偽）。長い音声を計測している間（Measuring）は、計測が進むよう
- *   work: true で要求し続ける。一時的なエラー（Busy）は保持せずに再要求する。
- * - スペクトログラムの面（M17 段 8）：波形の面（`WaveController`）のレーンの内容を、下に敷いた `SpectrogramController` が描く。
- *   表示の設定（チャンネル・下限）は localStorage、表示対象は開いている間だけ保持する。
- */
+/** 音声エディタの表示・再生・選択の状態と操作（M13 段 6・M17 段 5/8。`AUDIO_ADAPTER`）。 */
 
 import { create } from 'zustand';
 
@@ -67,6 +51,7 @@ import {
   readEqOf,
   soloBandOf,
 } from './eqModel';
+import { AUDIO_FACES, type AudioFace, registerAudioMenuProvider } from '../editorMenuBridge';
 import { defaultParams, opSpec } from '../opsCatalog';
 import { drawSpectrum } from './drawSpectrum';
 import { dbToGain, type MatchLevels, matchGains } from './loudnessMatch';
@@ -170,8 +155,7 @@ export interface AudioLocal {
 }
 
 /** 舞台の面（文書に入らない。開くと毎回波形から。M17 段 5・8）。 */
-export const AUDIO_FACES = ['wave', 'spectrum', 'spectrogram'] as const;
-export type AudioFace = (typeof AUDIO_FACES)[number];
+export { AUDIO_FACES, type AudioFace };
 
 /** 表示の設定を保持する箇所（見た目の設定なので localStorage。ライブラリのデータではない）。 */
 const SPECTRUM_SETTINGS_KEY = 'kura.audioSpectrum.v1';
@@ -2647,3 +2631,11 @@ export async function autoTrimSilence(
     }
   }
 }
+
+registerAudioMenuProvider({
+  getFace: () => useAudioStore.getState().face,
+  subscribeFace: (cb) =>
+    useAudioStore.subscribe((now, before) => {
+      if (now.face !== before.face) cb();
+    }),
+});

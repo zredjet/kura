@@ -5,6 +5,8 @@ mod config;
 mod dto;
 mod engine;
 mod error;
+#[cfg(any(debug_assertions, test))]
+mod ipc_split;
 mod logging;
 mod navigation;
 mod protocol;
@@ -47,9 +49,9 @@ fn raw_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Syn
     tauri::generate_handler![commands::items::items_query_ids]
 }
 
-/// フロント用の型定義の出力先（`src/ipc/bindings.ts`）。
+/// フロント用のドメイン分割型定義の出力先ディレクトリ（`src/ipc/generated/`）。
 #[cfg(any(debug_assertions, test))]
-const BINDINGS_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../src/ipc/bindings.ts");
+const GENERATED_BINDINGS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../src/ipc/generated");
 
 /// コマンドとイベントを登録した tauri-specta のビルダー。コマンドを増やしたらここに足す。
 fn specta_builder() -> Builder<tauri::Wry> {
@@ -323,9 +325,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
 static BINDINGS_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(any(debug_assertions, test))]
-/// 型定義を `src/ipc/bindings.ts` に書き出す。内容が変わったときだけ同じディレクトリに
-/// 一時ファイルを作って `rename` で原子的に置き換える（毎回書くと開発サーバーがページを
-/// 再読み込みし、直接上書きすると並列で走る型チェックやテストが途中までの内容を読む）。
+/// 型定義を `src/ipc/generated/*.ts`（2 層 DAG ドメイン分割）へ書き出す。
+/// 内容が変わったファイルだけ同じディレクトリに一時ファイルを作って `rename` で原子的に置き換える。
 fn export_bindings(builder: &Builder<tauri::Wry>) -> Result<(), BindingsError> {
     let temp = std::env::temp_dir().join(format!(
         "kura-bindings-{}-{}.ts",
@@ -341,8 +342,10 @@ fn export_bindings(builder: &Builder<tauri::Wry>) -> Result<(), BindingsError> {
     let _ = std::fs::remove_file(&temp);
     let rendered = rendered?;
 
-    if write_if_changed(Path::new(BINDINGS_PATH), &rendered)? {
-        tracing::info!("型定義（bindings.ts）を更新しました");
+    let split = ipc_split::split_bindings(&rendered)?;
+    let updated = ipc_split::write_generated_dir(Path::new(GENERATED_BINDINGS_DIR), &split)?;
+    if updated > 0 {
+        tracing::info!(updated, "型定義（src/ipc/generated/）を更新しました");
     }
     Ok(())
 }
@@ -395,6 +398,8 @@ enum BindingsError {
     #[error(transparent)]
     Export(#[from] specta_typescript::Error),
     #[error(transparent)]
+    Split(#[from] ipc_split::SplitError),
+    #[error(transparent)]
     Io(#[from] std::io::Error),
 }
 
@@ -408,7 +413,7 @@ pub fn run() -> ExitCode {
 
     #[cfg(debug_assertions)]
     if let Err(err) = export_bindings(&builder) {
-        tracing::warn!(%err, "型定義（bindings.ts）の書き出しに失敗しました");
+        tracing::warn!(%err, "型定義（src/ipc/generated/）の書き出しに失敗しました");
     }
 
     let typed = builder.invoke_handler();

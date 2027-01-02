@@ -11,7 +11,7 @@
  * ながら 3 回計測、`bench_report('edit-tiles', …)` と console.warn に出す。
  */
 
-import { commands } from '../ipc/bindings';
+import { commands } from '../ipc/generated/bench';
 import type { EditColorSpaceDto } from '../ipc/edit';
 import { editTileUrl, type EditTileFormat } from '../ipc/media';
 import type { CanvasController } from '../features/editor/image/canvasController';

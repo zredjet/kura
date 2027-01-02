@@ -1,5 +1,7 @@
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 
+import { createCachedLazy, LazySlot } from '../../app/lazyComponent';
+
 import { ja } from '../../i18n/ja';
 import { type AnimDto, type AssetDto, setAssetSettings } from '../../ipc/asset';
 import { fileUrl } from '../../ipc/media';
@@ -16,10 +18,12 @@ import {
   stripSource,
 } from './AnimPlayer';
 import styles from './Asset.module.css';
-import { ModelViewer } from './model/ModelViewer';
 import type { AssetData } from './useAssetData';
 
 const t = ja.asset;
+const ModelViewerLazy = createCachedLazy(() =>
+  import('./model/ModelViewer').then((m) => m.ModelViewer),
+);
 
 /** FontFace を作る API（テストでダミーにする。jsdom には FontFace がない）。 */
 export interface FontLoader {
@@ -350,13 +354,15 @@ export function useAssetStage(
   if (asset.kind === 'model' && asset.ext.toLowerCase() === 'glb') {
     return (
       <div className={styles.stage}>
-        <ModelViewer
-          key={`${asset.itemId}:${asset.hash}`}
-          hash={asset.hash}
-          title={options?.title ?? asset.hash}
-          size="inspector"
-          unsupported={asset.model?.unsupported}
-        />
+        <LazySlot silent fallback={null} onReset={ModelViewerLazy.reset}>
+          <ModelViewerLazy.Component
+            key={`${asset.itemId}:${asset.hash}`}
+            hash={asset.hash}
+            title={options?.title ?? asset.hash}
+            size="inspector"
+            unsupported={asset.model?.unsupported}
+          />
+        </LazySlot>
       </div>
     );
   }

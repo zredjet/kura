@@ -35,6 +35,10 @@ struct Env {
 impl Env {
     /// `name` のツールを `script`（sh）にして、ジョブを動かす準備をする。
     fn new(name: &str, script: &str) -> Self {
+        Self::new_with_grace(name, script, StreamGrace::DEFAULT)
+    }
+
+    fn new_with_grace(name: &str, script: &str, grace: StreamGrace) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let fake = dir.path().join(name);
         std::fs::write(&fake, format!("#!/bin/sh\n{script}")).unwrap();
@@ -50,7 +54,10 @@ impl Env {
             library.clone(),
             vec![(
                 JobKind::Download,
-                Arc::new(DownloadHandler::new(Arc::new(NoBackend))) as Arc<dyn JobHandler>,
+                Arc::new(DownloadHandler::with_stream_grace(
+                    Arc::new(NoBackend),
+                    grace,
+                )) as Arc<dyn JobHandler>,
             )],
             sink,
         )
@@ -447,7 +454,16 @@ sleep 30
         ready = ready.display(),
         pidfile = pidfile.display(),
     );
-    let env = Env::new("yt-dlp", &script);
+    let env = Env::new_with_grace(
+        "yt-dlp",
+        &script,
+        StreamGrace {
+            term: Duration::from_millis(300),
+            exit: Duration::from_millis(250),
+            linger: Duration::from_secs(2),
+            rekill: Duration::from_millis(50),
+        },
+    );
     let id = env.enqueue("https://www.youtube.com/watch?v=stubborn");
     env.wait_for(id, JobState::Running);
     let started = Instant::now();
@@ -517,7 +533,16 @@ exit 0
 "##,
         pidfile = pidfile.display(),
     );
-    let env = Env::new("yt-dlp", &script);
+    let env = Env::new_with_grace(
+        "yt-dlp",
+        &script,
+        StreamGrace {
+            term: Duration::from_millis(300),
+            exit: Duration::from_millis(250),
+            linger: Duration::from_secs(2),
+            rekill: Duration::from_millis(50),
+        },
+    );
     let since = Instant::now();
     let id = env.enqueue("https://www.youtube.com/watch?v=lingering");
     env.wait_idle(id, since);

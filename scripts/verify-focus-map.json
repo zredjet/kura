@@ -1,0 +1,444 @@
+{
+  "version": 1,
+  "note": "クロススタック開発反復用のフォーカス検証マップ（ADR-300）。最終コミット・PR 前のフル /verify は省略禁止。",
+  "escalateToFullVerify": [
+    "Cargo.toml",
+    "Cargo.lock",
+    "package.json",
+    "pnpm-lock.yaml",
+    "vite.config.ts",
+    "tsconfig.json",
+    "tsconfig.app.json",
+    "tsconfig.node.json",
+    "eslint.config.js",
+    ".prettierignore",
+    "clippy.toml",
+    "scripts/check-ratchet.mjs",
+    "scripts/ratchet-baselines.json",
+    "crates/kura-edit-contract/",
+    "crates/kura-core/Cargo.toml",
+    "crates/kura-editor-runtime/Cargo.toml",
+    "crates/kura-core/src/lib.rs",
+    "crates/kura-core/src/error.rs",
+    "crates/kura-core/src/db/",
+    "crates/kura-core/src/library/",
+    "crates/kura-core/src/edit/mod.rs",
+    "crates/kura-core/src/edit/services.rs",
+    "crates/kura-core/src/edit/save.rs",
+    "crates/kura-core/src/edit/versions.rs",
+    "crates/kura-core/src/edit/store.rs",
+    "crates/kura-core/src/edit/anchors.rs",
+    "crates/kura-engine/Cargo.toml",
+    "crates/kura-engine/src/lib.rs",
+    "crates/kura-engine/src/op.rs",
+    "crates/kura-engine/src/doc.rs",
+    "src-tauri/Cargo.toml",
+    "src-tauri/src/lib.rs",
+    "src/app/",
+    "src/stores/",
+    "src/ipc/result.ts"
+  ],
+  "domains": {
+    "tools": {
+      "description": "外部ツール起動・タイムアウト・プロセスグループ制御",
+      "paths": [
+        "crates/kura-core/src/tools.rs",
+        "crates/kura-core/src/tools_grace.rs",
+        "crates/kura-core/src/codec_ext/"
+      ],
+      "rust": [
+        { "package": "kura-core", "libOnly": true, "filter": "tools_grace::" },
+        { "package": "kura-core", "libOnly": true, "filter": "tools::" },
+        { "package": "kura-core", "libOnly": true, "filter": "codec_ext::" }
+      ],
+      "vitest": [],
+      "swift": false,
+      "checks": []
+    },
+    "downloads": {
+      "description": "ダウンロード・キャプチャ・外部ツール連携",
+      "paths": [
+        "crates/kura-core/src/download/",
+        "crates/kura-core/src/capture/",
+        "src-tauri/src/commands/downloads.rs",
+        "src-tauri/src/commands/capture.rs",
+        "src/ipc/downloads.ts",
+        "src/ipc/capture.ts",
+        "src/features/downloads/"
+      ],
+      "rust": [
+        { "package": "kura-core", "libOnly": true, "filter": "download::" },
+        { "package": "kura-core", "libOnly": true, "filter": "capture::" }
+      ],
+      "cargoCheck": ["kura-app"],
+      "vitest": ["src/features/downloads"],
+      "swift": false,
+      "checks": ["typecheck"]
+    },
+    "sync": {
+      "description": "同期プロジェクト・未使用素材スキャン・エクスポート連携",
+      "paths": [
+        "crates/kura-core/src/project/",
+        "crates/kura-core/src/export/",
+        "src-tauri/src/commands/projects.rs",
+        "src-tauri/src/commands/export.rs",
+        "src/ipc/projects.ts",
+        "src/ipc/export.ts",
+        "src/features/projects/",
+        "src/features/export/"
+      ],
+      "rust": [
+        { "package": "kura-core", "libOnly": true, "filter": "project::" },
+        { "package": "kura-core", "libOnly": true, "filter": "export::" },
+        { "package": "kura-app", "libOnly": true, "filter": "commands::projects::" },
+        { "package": "kura-app", "libOnly": true, "filter": "commands::export::" }
+      ],
+      "vitest": ["src/features/projects", "src/features/export"],
+      "swift": false,
+      "checks": ["typecheck"]
+    },
+    "editor-image": {
+      "description": "画像エディタ（レイヤ・選択・変形・ブラシ・テキスト・LUT・UI）",
+      "paths": [
+        "crates/kura-editor-runtime/src/layers/",
+        "crates/kura-editor-runtime/src/selection/",
+        "crates/kura-editor-runtime/src/image_tools.rs",
+        "crates/kura-editor-runtime/src/lut.rs",
+        "crates/kura-editor-runtime/src/histogram.rs",
+        "crates/kura-editor-runtime/src/tile.rs",
+        "crates/kura-editor-runtime/src/layer_tests.rs",
+        "crates/kura-editor-runtime/src/layer_io_tests.rs",
+        "crates/kura-editor-runtime/src/selection_tests.rs",
+        "crates/kura-editor-runtime/src/transform_tests.rs",
+        "crates/kura-editor-runtime/src/paint_retouch_tests.rs",
+        "crates/kura-editor-runtime/src/text_shapes_tests.rs",
+        "crates/kura-editor-runtime/src/lut_tests.rs",
+        "crates/kura-editor-runtime/src/export_psd_tests.rs",
+        "crates/kura-core/src/edit/export_psd.rs",
+        "crates/kura-core/src/edit/layer_import.rs",
+        "crates/kura-core/src/edit/layer_tree.rs",
+        "src/features/editor/image/"
+      ],
+      "rust": [
+        { "package": "kura-editor-runtime", "libOnly": true, "filter": "layer" },
+        { "package": "kura-editor-runtime", "libOnly": true, "filter": "selection" },
+        { "package": "kura-editor-runtime", "libOnly": true, "filter": "lut" },
+        { "package": "kura-editor-runtime", "libOnly": true, "filter": "transform" },
+        { "package": "kura-editor-runtime", "libOnly": true, "filter": "paint_retouch" },
+        { "package": "kura-editor-runtime", "libOnly": true, "filter": "text_shapes" },
+        { "package": "kura-editor-runtime", "libOnly": true, "filter": "export_psd" },
+        { "package": "kura-editor-runtime", "libOnly": true, "filter": "histogram::" },
+        { "package": "kura-editor-runtime", "libOnly": true, "filter": "tile::" }
+      ],
+      "vitest": [
+        "src/features/editor/image",
+        "src/features/editor/opsCatalog.test.ts",
+        "src/styles/styles.test.ts"
+      ],
+      "swift": false,
+      "checks": ["typecheck"]
+    },
+    "editor-audio": {
+      "description": "音声エディタ（ストリーミング・EQ・ダイナミクス・ループ・波形 UI）",
+      "paths": [
+        "crates/kura-editor-runtime/src/audio/",
+        "crates/kura-core/src/edit/audio_source.rs",
+        "crates/kura-core/src/edit/work_pcm.rs",
+        "crates/kura-core/src/asset/pcm.rs",
+        "src-tauri/src/commands/edit/audio_dto.rs",
+        "src/features/editor/audio/"
+      ],
+      "rust": [
+        { "package": "kura-editor-runtime", "libOnly": true, "filter": "audio::" },
+        { "package": "kura-core", "libOnly": true, "filter": "edit::audio_source::" },
+        { "package": "kura-core", "libOnly": true, "filter": "edit::work_pcm::" },
+        { "package": "kura-core", "libOnly": true, "filter": "asset::pcm::" },
+        { "package": "kura-app", "libOnly": true, "filter": "commands::edit::" }
+      ],
+      "vitest": ["src/features/editor/audio", "src/styles/styles.test.ts"],
+      "swift": false,
+      "checks": ["typecheck"]
+    },
+    "editor-ml": {
+      "description": "ML 選択・切り抜き・インペイント・モデル管理",
+      "paths": [
+        "crates/kura-editor-runtime/src/ml.rs",
+        "crates/kura-editor-runtime/src/ml_tests.rs",
+        "crates/kura-core/src/edit/ml_assets.rs",
+        "crates/kura-core/src/ml_worker/",
+        "crates/kura-core/src/ml_models/",
+        "crates/kura-core/tests/ml_worker.rs",
+        "src-tauri/src/commands/ml_models.rs",
+        "src-tauri/src/commands/edit/ml_export_dto.rs",
+        "src/ipc/mlModels.ts"
+      ],
+      "rust": [
+        { "package": "kura-editor-runtime", "libOnly": true, "filter": "ml" },
+        { "package": "kura-editor-runtime", "testTarget": "batch_ml_editor" },
+        { "package": "kura-core", "libOnly": true, "filter": "edit::ml_assets::" },
+        { "package": "kura-core", "libOnly": true, "filter": "ml_models::" },
+        { "package": "kura-core", "libOnly": true, "filter": "ml_worker::" },
+        { "package": "kura-core", "testTarget": "ml_worker" },
+        { "package": "kura-app", "libOnly": true, "filter": "commands::ml_models::" }
+      ],
+      "vitest": ["src/features/editor/image"],
+      "swift": false,
+      "checks": ["typecheck"]
+    },
+    "editor-save": {
+      "description": "編集保存・下書き・バージョン・一括加工・レシピ",
+      "paths": [
+        "crates/kura-core/src/edit/save/",
+        "crates/kura-core/src/edit/save_tests.rs",
+        "crates/kura-core/src/edit/save_lend_tests.rs",
+        "crates/kura-core/src/edit/save_stream_tests.rs",
+        "crates/kura-core/src/edit/save_unit_tests.rs",
+        "crates/kura-core/src/edit/batch.rs",
+        "crates/kura-core/src/edit/batch/",
+        "crates/kura-core/src/edit/batch_tests.rs",
+        "crates/kura-core/src/edit/drafts.rs",
+        "crates/kura-core/src/edit/gc.rs",
+        "crates/kura-core/src/edit/gc_tests.rs",
+        "crates/kura-core/src/edit/recipes.rs",
+        "crates/kura-core/src/edit/starter_recipes.rs",
+        "crates/kura-core/src/edit/retire.rs",
+        "crates/kura-core/src/edit/retire_tests.rs",
+        "crates/kura-core/src/edit/fixed_tests.rs",
+        "crates/kura-core/src/edit/shared.rs",
+        "crates/kura-core/src/edit/error.rs",
+        "crates/kura-core/src/edit/host.rs",
+        "crates/kura-core/src/edit/testing.rs",
+        "crates/kura-editor-runtime/src/save_ops.rs",
+        "crates/kura-editor-runtime/src/autosave.rs",
+        "crates/kura-editor-runtime/src/starter_recipes_tests.rs",
+        "crates/kura-editor-runtime/tests/",
+        "src-tauri/src/commands/batch.rs",
+        "src-tauri/src/commands/recipes.rs",
+        "src/features/editor/editorSave.ts",
+        "src/features/recipes/"
+      ],
+      "rust": [
+        { "package": "kura-core", "libOnly": true, "filter": "edit::save" },
+        { "package": "kura-core", "libOnly": true, "filter": "edit::batch" },
+        { "package": "kura-core", "libOnly": true, "filter": "edit::drafts::" },
+        { "package": "kura-core", "libOnly": true, "filter": "edit::gc" },
+        { "package": "kura-core", "libOnly": true, "filter": "edit::retire" },
+        { "package": "kura-core", "libOnly": true, "filter": "edit::fixed_tests::" },
+        { "package": "kura-core", "libOnly": true, "filter": "edit::recipes" },
+        { "package": "kura-core", "libOnly": true, "filter": "edit::starter_recipes::" },
+        { "package": "kura-editor-runtime", "libOnly": true, "filter": "autosave::" },
+        { "package": "kura-editor-runtime", "libOnly": true, "filter": "starter_recipes_tests::" },
+        { "package": "kura-editor-runtime", "testTarget": "batch_editor" },
+        { "package": "kura-editor-runtime", "testTarget": "batch_mask_editor" },
+        { "package": "kura-editor-runtime", "testTarget": "batch_ml_editor" },
+        { "package": "kura-editor-runtime", "testTarget": "save_stream_editor" },
+        { "package": "kura-app", "libOnly": true, "filter": "commands::batch::" },
+        { "package": "kura-app", "libOnly": true, "filter": "commands::recipes::" }
+      ],
+      "vitest": ["src/features/editor/editorSave", "src/features/recipes"],
+      "swift": false,
+      "checks": ["typecheck"]
+    },
+    "editor-core": {
+      "description": "エディタ共通セッション・ステップ・表示・コアストア",
+      "paths": [
+        "crates/kura-editor-runtime/src/lib.rs",
+        "crates/kura-editor-runtime/src/open.rs",
+        "crates/kura-editor-runtime/src/step.rs",
+        "crates/kura-editor-runtime/src/view.rs",
+        "crates/kura-editor-runtime/src/types.rs",
+        "crates/kura-editor-runtime/src/publish.rs",
+        "crates/kura-editor-runtime/src/source.rs",
+        "crates/kura-editor-runtime/src/fixed_pool.rs",
+        "crates/kura-editor-runtime/src/formats.rs",
+        "crates/kura-editor-runtime/src/fixed_editor_tests.rs",
+        "crates/kura-editor-runtime/src/tests.rs",
+        "crates/kura-core-test-support/",
+        "crates/kura-core/src/edit/runtime.rs",
+        "src-tauri/src/commands/edit/",
+        "src/features/editor/"
+      ],
+      "rust": [
+        { "package": "kura-edit-contract", "libOnly": true },
+        { "package": "kura-core", "libOnly": true, "filter": "edit::runtime::" },
+        { "package": "kura-editor-runtime", "libOnly": true, "filter": "tests::" },
+        { "package": "kura-editor-runtime", "libOnly": true, "filter": "fixed_editor_tests::" },
+        { "package": "kura-editor-runtime", "libOnly": true, "filter": "formats::" },
+        { "package": "kura-editor-runtime", "libOnly": true, "filter": "view::" },
+        { "package": "kura-app", "libOnly": true, "filter": "commands::edit::" }
+      ],
+      "vitest": ["src/features/editor"],
+      "swift": false,
+      "checks": ["typecheck"]
+    },
+    "ipc": {
+      "description": "IPC バインディング・DTO・ファサード層",
+      "paths": [
+        "src-tauri/src/dto/",
+        "src-tauri/src/ipc_split/",
+        "src-tauri/src/commands/",
+        "src/ipc/"
+      ],
+      "rust": [
+        { "package": "kura-app", "libOnly": true, "filter": "dto::" },
+        { "package": "kura-app", "libOnly": true, "filter": "ipc_split::" },
+        { "package": "kura-app", "libOnly": true, "filter": "export_bindings" }
+      ],
+      "vitest": ["src/ipc"],
+      "swift": false,
+      "checks": ["typecheck", "ratchet:check"]
+    },
+    "library": {
+      "description": "アイテム・フォルダ・タグ・ユニット・プレイリスト・取り込み・再生・トリアージ",
+      "paths": [
+        "crates/kura-core/src/items.rs",
+        "crates/kura-core/src/folders.rs",
+        "crates/kura-core/src/tags.rs",
+        "crates/kura-core/src/unit/",
+        "crates/kura-core/src/playlist/",
+        "crates/kura-core/src/import/",
+        "crates/kura-core/src/playback/",
+        "crates/kura-core/src/near_dup/",
+        "crates/kura-core/src/credits/",
+        "crates/kura-core/src/analysis/",
+        "crates/kura-core/src/asset/",
+        "crates/kura-core/src/jobs/",
+        "crates/kura-core/src/serve.rs",
+        "crates/kura-core/src/serve/",
+        "src/features/library/",
+        "src/features/playlists/",
+        "src/features/tags/",
+        "src/features/player/",
+        "src/features/triage/",
+        "src/features/nearDup/",
+        "src/features/fontCompare/",
+        "src/features/credits/",
+        "src/features/import/",
+        "src/features/asset/"
+      ],
+      "rust": [
+        { "package": "kura-core", "libOnly": true, "filter": "items::" },
+        { "package": "kura-core", "libOnly": true, "filter": "folders::" },
+        { "package": "kura-core", "libOnly": true, "filter": "tags::" },
+        { "package": "kura-core", "libOnly": true, "filter": "unit::" },
+        { "package": "kura-core", "libOnly": true, "filter": "playlist::" },
+        { "package": "kura-core", "libOnly": true, "filter": "import::" },
+        { "package": "kura-core", "libOnly": true, "filter": "playback::" },
+        { "package": "kura-core", "libOnly": true, "filter": "near_dup::" },
+        { "package": "kura-core", "libOnly": true, "filter": "credits::" },
+        { "package": "kura-core", "libOnly": true, "filter": "analysis::" },
+        { "package": "kura-core", "libOnly": true, "filter": "asset::" },
+        { "package": "kura-core", "libOnly": true, "filter": "jobs::" },
+        { "package": "kura-core", "libOnly": true, "filter": "serve::" }
+      ],
+      "vitest": [
+        "src/features/library",
+        "src/features/playlists",
+        "src/features/tags",
+        "src/features/player",
+        "src/features/triage",
+        "src/features/asset",
+        "src/features/fontCompare",
+        "src/features/nearDup",
+        "src/features/credits",
+        "src/features/import"
+      ],
+      "swift": false,
+      "checks": ["typecheck"]
+    },
+    "search": {
+      "description": "検索クエリ・スマートフォルダ",
+      "paths": [
+        "crates/kura-core/src/query/",
+        "crates/kura-core/src/smart.rs",
+        "src-tauri/src/commands/search.rs",
+        "src/ipc/search.ts",
+        "src/features/search/"
+      ],
+      "rust": [
+        { "package": "kura-core", "libOnly": true, "filter": "query::" },
+        { "package": "kura-core", "libOnly": true, "filter": "smart::" }
+      ],
+      "cargoCheck": ["kura-app"],
+      "vitest": ["src/features/search"],
+      "swift": false,
+      "checks": ["typecheck"]
+    },
+    "engine": {
+      "description": "kura-engine 編集コア・コーデック・レンダリング",
+      "paths": ["crates/kura-engine/", "crates/kura-test-support/", "crates/kura-engine-tests/"],
+      "rust": [
+        { "package": "kura-engine", "libOnly": true },
+        { "package": "kura-test-support", "libOnly": true },
+        { "package": "kura-engine-tests", "testTarget": "suite" }
+      ],
+      "vitest": [],
+      "swift": false,
+      "checks": []
+    },
+    "mac": {
+      "description": "macOS Swift ヘルパー・kura-mac クレート",
+      "paths": ["crates/kura-mac/"],
+      "rust": [{ "package": "kura-mac", "libOnly": true }],
+      "vitest": [],
+      "swift": true,
+      "checks": []
+    },
+    "devtools": {
+      "description": "kura-devtools ベンチマーク・ダミーデータ生成",
+      "paths": ["crates/kura-devtools/"],
+      "rust": [{ "package": "kura-devtools", "binsOnly": true }],
+      "vitest": [],
+      "swift": false,
+      "checks": []
+    },
+    "frontend-ui": {
+      "description": "共通コンポーネント・スタイル・i18n・ユーティリティ",
+      "paths": [
+        "src/components/",
+        "src/lib/",
+        "src/i18n/",
+        "src/styles/",
+        "src/features/sidebar/",
+        "src/features/settings/",
+        "src/features/welcome/",
+        "src/dev/"
+      ],
+      "rust": [],
+      "vitest": [
+        "src/components",
+        "src/lib",
+        "src/features/sidebar",
+        "src/features/settings",
+        "src/features/welcome",
+        "src/styles/styles.test.ts"
+      ],
+      "swift": false,
+      "checks": ["typecheck"]
+    },
+    "docs": {
+      "description": "仕様・ADR・索引・ブリーフ CLI",
+      "paths": [
+        "docs/",
+        "scripts/docs-index.mjs",
+        "scripts/docs-index.test.mjs",
+        "scripts/docs-brief.mjs",
+        "scripts/docs-brief.test.mjs",
+        "CLAUDE.md",
+        ".claude/"
+      ],
+      "rust": [],
+      "vitest": ["scripts/docs-index.test.mjs", "scripts/docs-brief.test.mjs"],
+      "swift": false,
+      "checks": ["docs:check"]
+    },
+    "ratchet": {
+      "description": "構造ラチェット・テスト予算・フォーカス検証・GC スクリプト",
+      "paths": ["scripts/"],
+      "rust": [],
+      "vitest": ["scripts"],
+      "swift": false,
+      "checks": ["ratchet:check"]
+    }
+  }
+}

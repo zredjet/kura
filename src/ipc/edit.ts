@@ -9,8 +9,6 @@
 
 import {
   commands,
-  EDIT_OPS,
-  EQ_LIMITS,
   type CommitMode,
   type EditAudioAutoTrimSilenceOutcomeDto_Serialize,
   type EditAudioAutoTrimSilenceRequestDto,
@@ -138,16 +136,8 @@ import {
   type PortRef,
   type Unit,
   type ValueKind,
-} from './bindings';
+} from './generated/edit';
 import { unwrap } from './result';
-
-export { EDIT_OPS, EQ_LIMITS };
-
-/**
- * 操作のカタログ（`EDIT_OPS` を型の付いた配列として読む。`as const` の定数は読み取り専用の字面の型なので、引数パネルが
- * 汎用に扱えるよう記述の型にする）。
- */
-export const EDIT_CATALOG: readonly OpDescriptor[] = EDIT_OPS as unknown as readonly OpDescriptor[];
 
 export type {
   CommitMode,

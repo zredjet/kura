@@ -3,7 +3,7 @@
  * 利用者が開ける種類（`kindTraits.ts` の `OPENABLE`）には G9 で足す。
  */
 
-import type { EditorKindModule } from '../editorKinds';
+import { type EditorKindModule, registerEditorKind } from '../editorKinds';
 import {
   AudioCapsule,
   AudioMeta,
@@ -29,3 +29,5 @@ export const AUDIO_EDITOR: EditorKindModule = {
   },
   keys: AUDIO_KEYS,
 };
+
+registerEditorKind('audio', AUDIO_EDITOR);

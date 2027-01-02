@@ -14,16 +14,16 @@ use std::sync::Arc;
 
 use kura_core::asset::{model as model_asset, pcm, wave};
 use kura_core::edit::EngineServices;
-use kura_core::edit::editor::audio::peaks as edit_audio_peaks;
-use kura_core::edit::editor::audio::serve as edit_audio;
-use kura_core::edit::editor::{
-    CompareTileRequest, LayerTileRequest, MaskTileRequest, SelectionTileRequest, TileFormat,
-    TileRequest, tile,
-};
 use kura_core::library::Layout;
 use kura_core::serve::{
     ALLOWED_METHODS, Admit, AppOrigin, RangeRequest, Route, admit, content_type, parse_orbit_query,
     parse_range, parse_route, pcm_source, preflight_headers, resolve, response_headers,
+};
+use kura_editor_runtime::audio::peaks as edit_audio_peaks;
+use kura_editor_runtime::audio::serve as edit_audio;
+use kura_editor_runtime::{
+    CompareTileRequest, LayerTileRequest, MaskTileRequest, SelectionTileRequest, TileFormat,
+    TileRequest, tile,
 };
 use tauri::http::{HeaderName, HeaderValue, Request, Response, StatusCode, header};
 use tauri::{AppHandle, Manager};
@@ -203,7 +203,7 @@ fn answer(
         let Some(engine) = served.engine else {
             return empty(StatusCode::SERVICE_UNAVAILABLE);
         };
-        return match kura_core::edit::editor::audio::spec::serve_spec(
+        return match kura_editor_runtime::audio::spec::serve_spec(
             engine, session, key, channel, *level, *tile,
         ) {
             Ok(body) => bytes_response(
@@ -230,7 +230,7 @@ fn answer(
         let Some(engine) = served.engine else {
             return empty(StatusCode::SERVICE_UNAVAILABLE);
         };
-        return match kura_core::edit::editor::audio::dynamics::serve_dynamics(
+        return match kura_editor_runtime::audio::dynamics::serve_dynamics(
             engine, session, key, *bin, *tile,
         ) {
             Ok(body) => bytes_response(
@@ -1249,8 +1249,9 @@ mod tests {
     /// main でない WebView は受け付けで 403（ファイルにもエディタにも触らない）。
     #[test]
     fn edit_tiles_are_served_from_the_open_editor() {
-        use kura_core::edit::editor::{self, EditorEnv, OpenRequest, Viewport};
         use kura_core::import::{ImportInput, ImportOptions, start_import};
+        use kura_editor_runtime as editor;
+        use kura_editor_runtime::{EditorEnv, OpenRequest, Viewport};
         use kura_engine::testgen::InputGen;
         use kura_engine::value::PixelFormat;
 
@@ -1411,10 +1412,9 @@ mod tests {
     /// 4 つのヘッダ。main でない WebView は受け付けで 403。
     #[test]
     fn edit_audio_routes_are_served_from_the_open_editor() {
-        use kura_core::edit::editor::{
-            self, EditorEnv, OpenRequest, Step, ViewInfo, ViewOutcome, Viewport,
-        };
         use kura_core::import::{ImportInput, ImportOptions, start_import};
+        use kura_editor_runtime as editor;
+        use kura_editor_runtime::{EditorEnv, OpenRequest, Step, ViewInfo, ViewOutcome, Viewport};
         use kura_engine::session::{CommitMode, Edit};
         use kura_engine::testgen::InputGen;
 
@@ -1812,11 +1812,12 @@ mod tests {
     /// 未知セッション・閉鎖後は 404、エンジンなしは 503、main 以外の WebView は 403。
     #[test]
     fn edit_selection_and_mask_tiles_are_served_immutable_and_404_on_zero_or_stale() {
-        use kura_core::edit::editor::{
-            self, EditorEnv, ImageViewport, MaskViewOutcome, OpenRequest, SelectionCombineMode,
+        use kura_core::import::{ImportInput, ImportOptions, start_import};
+        use kura_editor_runtime as editor;
+        use kura_editor_runtime::{
+            EditorEnv, ImageViewport, MaskViewOutcome, OpenRequest, SelectionCombineMode,
             SelectionOp, SelectionOpOutcome, Step, Viewport,
         };
-        use kura_core::import::{ImportInput, ImportOptions, start_import};
         use kura_engine::geom::FixedRect;
         use kura_engine::ops::mask::shape::{FillRule, ShapeKind};
         use kura_engine::testgen::InputGen;
@@ -2034,7 +2035,7 @@ mod tests {
             &env,
             &s,
             vec![Step::AddPixelLayer {
-                target: kura_core::edit::editor::ChainTarget::Root,
+                target: kura_editor_runtime::ChainTarget::Root,
                 at: None,
                 name: Some("前景".into()),
             }],
@@ -2063,14 +2064,14 @@ mod tests {
             &s,
             vec![Step::Paint {
                 actions: vec![stroke],
-                target: kura_core::edit::editor::PaintTarget::Layer(pixel_layer),
+                target: kura_editor_runtime::PaintTarget::Layer(pixel_layer),
             }],
             &Viewport::whole(),
         )
         .unwrap();
         assert_eq!(painted.rejected, None);
         let thumb = match editor::layer_thumb(&env, &s, pixel_layer).unwrap() {
-            kura_core::edit::editor::LayerThumbOutcome::Shown(v) => *v,
+            kura_editor_runtime::LayerThumbOutcome::Shown(v) => *v,
             other => panic!("layer_thumb failed: {other:?}"),
         };
         assert!(!thumb.empty);

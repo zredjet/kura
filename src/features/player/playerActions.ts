@@ -23,6 +23,7 @@ import { bumpRevision } from '../../stores/revisionStore';
 import { useSidebarStore } from '../../stores/sidebarStore';
 import { PlaybackController } from './engine/PlaybackController';
 import { type PlayerSnapshot, type Queue, realClock, type RepeatMode } from './engine/types';
+import { TheaterLazy } from './TheaterLazy';
 import { usePlayerStore } from './playerStore';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 
@@ -135,6 +136,8 @@ export async function startPlayback(
     return;
   }
   const sessionId = useLibraryStore.getState().info?.sessionId ?? null;
+  // シアターを遅延ロードしている場合、キュー取得と並列にチャンクを先読みしておく
+  void TheaterLazy.preload();
   try {
     const queue = await playQueue(source, request);
     if (

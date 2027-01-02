@@ -1,6 +1,6 @@
 //! 選択範囲・マスク表示・レイヤーサムネイル DTO（M21 / M22）。
 
-use kura_core::edit::editor::{
+use kura_editor_runtime::{
     LayerThumbInfo, LayerThumbOutcome, MaskViewInfo, MaskViewOutcome, SelectionCombineMode,
     SelectionOp, SelectionOpOutcome, SelectionRefineSummary, SelectionSummary,
 };

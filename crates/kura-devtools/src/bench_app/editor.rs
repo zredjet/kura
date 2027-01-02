@@ -36,11 +36,11 @@ use std::time::Instant;
 
 use kura_core::edit::EngineServices;
 // このベンチは画像だけ（音声のエディタは段 4 の `bench edit --audio-minutes`）
-use kura_core::edit::editor::{
-    self, ChangedTiles, EditorEnv, ImageViewInfo as ViewInfo, ImageViewport as Viewport,
+use kura_core::library::LibrarySession;
+use kura_editor_runtime::{
+    self as editor, ChangedTiles, EditorEnv, ImageViewInfo as ViewInfo, ImageViewport as Viewport,
     OpenRequest, Step, TileFormat, TileRequest, ViewOutcome, tile,
 };
-use kura_core::library::LibrarySession;
 use kura_engine::budget::{Usage, default_reserved};
 use kura_engine::doc::{Graph, NodeId};
 use kura_engine::session::{CommitMode, Edit};
@@ -1523,13 +1523,13 @@ mod tests {
             fallback: None,
             full: (600, 300),
             canvas: (600, 300),
-            frames: vec![kura_core::edit::editor::FrameInfo {
+            frames: vec![kura_editor_runtime::FrameInfo {
                 index: 0,
                 rect: kura_engine::geom::IRect::new(0, 0, 600, 300),
                 duration_ms: None,
             }],
             format: None,
-            color_space: kura_core::edit::editor::DisplayColorSpace::Srgb,
+            color_space: kura_editor_runtime::DisplayColorSpace::Srgb,
             unmanaged_color_profile: None,
             nodes: Vec::new(),
             layers: None,

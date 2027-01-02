@@ -1,0 +1,42 @@
+[package]
+name = "kura-editor-runtime"
+description = "Kura の対話型エディタ実行層（セッション・表示・タイル・音声・レイヤー・選択・ML 対話。ADR-301）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = [
+    "specta",
+    "kura-engine/default",
+    "kura-edit-contract/default",
+    "kura-core/default",
+]
+specta = [
+    "kura-engine/specta",
+    "kura-edit-contract/specta",
+    "kura-core/specta",
+]
+
+[dependencies]
+blake3.workspace = true
+kura-core = { workspace = true, default-features = false }
+kura-edit-contract = { workspace = true, default-features = false }
+kura-engine = { workspace = true, default-features = false }
+rand_chacha.workspace = true
+rayon.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+kura-core-test-support.workspace = true
+kura-test-support.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

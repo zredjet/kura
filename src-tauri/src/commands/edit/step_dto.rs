@@ -1,6 +1,6 @@
 //! 画像・音声エディタ編集ステップ DTO（`EditPaintTargetDto`・`EditStepDto` と `Step` への変換）。
 
-use kura_core::edit::editor::{PaintTarget, Step};
+use kura_editor_runtime::{PaintTarget, Step};
 use kura_engine::doc::NodeId;
 use kura_engine::geom::IPoint;
 use kura_engine::session::{CommitMode, Edit};

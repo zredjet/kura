@@ -1,10 +1,5 @@
-import {
-  commands,
-  type DragOutEnded,
-  type DragOutStartDto,
-  type DragOutTargetDto,
-  events,
-} from './bindings';
+import { commands, type DragOutStartDto, type DragOutTargetDto } from './generated/dragout';
+import { type DragOutEnded, events } from './generated/events';
 import { unwrap } from './result';
 
 export type { DragOutEnded, DragOutStartDto, DragOutTargetDto };

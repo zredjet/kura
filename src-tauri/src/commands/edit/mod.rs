@@ -70,10 +70,10 @@ pub use selection_dto::{
 #[allow(unused_imports)]
 pub use step_dto::{EditPaintTargetDto, EditStepDto};
 
-use kura_core::edit::editor::{
-    self, EditorEnv, HistogramTarget, ImageViewport, OpenRequest, Step, Viewport,
-};
 use kura_core::edit::save::pending_saves;
+use kura_editor_runtime::{
+    self as editor, EditorEnv, HistogramTarget, ImageViewport, OpenRequest, Step, Viewport,
+};
 use kura_engine::doc::{FormatChoice, NodeId};
 use tauri::State;
 
@@ -315,7 +315,7 @@ pub async fn edit_measure(
     blocking(move || {
         let env = EditorEnv::of(&lib)?;
         let target = target.map_or(
-            kura_core::edit::editor::audio::measure::MeasureTarget::Output,
+            kura_editor_runtime::audio::measure::MeasureTarget::Output,
             Into::into,
         );
         Ok(editor::audio::measure::measure_target(&env, &session, target)?.into())

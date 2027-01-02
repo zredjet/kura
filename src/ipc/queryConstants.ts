@@ -5,6 +5,6 @@
  * `QUERY_SYMBOLS`）を独立モジュールへ切り出して `bindings.ts` からの直接 import をなくす。
  */
 
-import { QUERY_FIELD_NAMES, QUERY_SYMBOLS } from './bindings';
+import { QUERY_FIELD_NAMES, QUERY_SYMBOLS } from './generated/constants';
 
 export { QUERY_FIELD_NAMES, QUERY_SYMBOLS };

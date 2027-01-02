@@ -1,10 +1,4 @@
-/**
- * 類似画像整理オーバーレイ（M30。ADR-285）のストア。
- * - `sessionId` / `sessionSeq` / `openSeq` / 系統別 `reqSeq` でクロスライブラリ誤操作と遅延応答上書きを防ぐ。
- * - Triage / Font Compare と相互排他で開き、`onLibraryReset` で全状態を破棄する。
- * - `createSetUnit` / `keepBestTrashRest` 後は `itemCache` 無効化・`bumpRevision()`・`dirty = true` を設定し、
- *   閉じるときに背後のライブラリ一覧・サイドバー件数を再読込する。
- */
+/** 類似画像整理オーバーレイ（M30・ADR-285）のストア。 */
 
 import { create } from 'zustand';
 
@@ -22,6 +16,7 @@ import {
 import { createSetUnit } from '../../ipc/units';
 import { formatCount } from '../../lib/format';
 import { invalidateItems, invalidateUnits } from '../../stores/itemCache';
+import { onAnyJob } from '../../stores/jobsStore';
 import { onLibraryReset } from '../../stores/libraryReset';
 import { useLibraryStore } from '../../stores/libraryStore';
 import { notify } from '../../stores/noticeStore';
@@ -55,9 +50,7 @@ function messageOf(error: unknown): string {
 }
 
 function sharesSingleUnit(group: NearDupGroupDto): boolean {
-  if (group.items.length === 0) {
-    return false;
-  }
+  if (group.items.length === 0) return false;
   const first = group.items[0]!;
   if (first.unitIds.length > 0) {
     return first.unitIds.some((uid) => group.items.every((item) => item.unitIds.includes(uid)));
@@ -584,10 +577,16 @@ export const useNearDupStore = create<NearDupState>((set, get) => ({
   },
 }));
 
-registerNearDupCloser(() => {
-  useNearDupStore.getState().closeNearDup();
-});
-
-onLibraryReset(() => {
-  useNearDupStore.getState().resetForLibrary();
+registerNearDupCloser(() => useNearDupStore.getState().closeNearDup());
+onLibraryReset(() => useNearDupStore.getState().resetForLibrary());
+// open 中（遅延ロード待機中を含む）は即座に onAnyJob を購読し、マウント前の phash 完了取りこぼしを防ぐ
+let unsubPhashJobs: (() => void) | null = null;
+useNearDupStore.subscribe((now, prev) => {
+  if (now.open === prev.open) return;
+  if (now.open && !unsubPhashJobs) {
+    unsubPhashJobs = onAnyJob((ev) => useNearDupStore.getState().handlePhashJobEvent(ev));
+  } else if (!now.open && unsubPhashJobs) {
+    unsubPhashJobs();
+    unsubPhashJobs = null;
+  }
 });

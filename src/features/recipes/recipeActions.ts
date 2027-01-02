@@ -21,7 +21,7 @@ import { notify } from '../../stores/noticeStore';
 import { useViewStore } from '../../stores/viewStore';
 import { requestCloseEditor } from '../editor/editorSave';
 import { openEditor } from '../editor/editorKinds';
-import { outputFormat, recipeMedia, type RecipeMedia } from './recipeModel';
+import { outputFormat, recipeMedia, type RecipeMedia } from './recipeMeta';
 import { useRecipeStore } from './recipeStore';
 
 const t = ja.recipes;

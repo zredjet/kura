@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import peaksRs from '../../../../crates/kura-core/src/edit/editor/audio/peaks.rs?raw';
+import peaksRs from '../../../../crates/kura-editor-runtime/src/audio/peaks.rs?raw';
 import vectorText from '../../../../crates/kura-core/tests/vectors/edit/peaks_tile.json?raw';
 
 import {

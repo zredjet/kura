@@ -3,7 +3,8 @@
  * 置き方・範囲の収め方。範囲と既定は bindings の `EQ_LIMITS` を読む：手動でコピーしない）。
  */
 
-import { EQ_LIMITS, type EditSpecChannelDto, type JsonValue } from '../../../ipc/edit';
+import type { EditSpecChannelDto, JsonValue } from '../../../ipc/edit';
+import { EQ_LIMITS } from '../../../ipc/editConstants';
 import { freqParts } from './spectrumMath';
 
 export type BandType =

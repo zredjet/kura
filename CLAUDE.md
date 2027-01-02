@@ -17,15 +17,18 @@
 - macOS ネイティブ：Swift ヘルパー（ImageIO / AVFoundation / AudioToolbox / CoreText / WebKit）を C API（`extern "C"`。編集のコーデックは `kura_mac_ffi.h`）で呼ぶ。swift-rs はビルド時のリンクだけ（`crates/kura-mac`）
 - 編集の操作エンジン：`crates/kura-engine`（OS・DB 非依存。正本は `docs/editing.md`、規則は `.claude/rules/engine.md`）
 - フロント：React + TypeScript + Vite、状態は Zustand、仮想スクロールは TanStack Virtual、スタイルは CSS Modules + CSS 変数
-- 型付き IPC：tauri-specta（デバッグ起動時に `src/ipc/bindings.ts` を自動出力）
+- 型付き IPC：tauri-specta＋`src-tauri/src/ipc_split/`（デバッグ起動・`export_bindings` テストで `src/ipc/generated/*.ts` へドメイン別 2 層 DAG 出力）
 - 外部ツール（同梱しない）：yt-dlp、gallery-dl、deno、ffmpeg / ffprobe、Google Chrome（キャプチャ用）、mpv（任意）
 
 ## リポジトリ構成
 
 ```
 Cargo.toml                 # workspace
-crates/kura-core/          # OS 非依存のドメインロジック（DB, 取り込み, 検索, ユニット, プレイリスト, ジョブ, 編集の ffmpeg の段・実行コンテキスト, SVG を別のプロセスで読むワーカー）
+crates/kura-core/          # OS 非依存のドメインロジック（DB, 取り込み, 検索, ユニット, プレイリスト, ジョブ, 編集の保存/GC/一括/ffmpeg・実行コンテキスト, SVG ワーカー）
 crates/kura-core/migrations/  # SQL マイグレーション（連番、既存は編集禁止）
+crates/kura-edit-contract/ # ゼロ DB・ゼロ kura-core のエディタ共有契約（ActiveEditor, Reservation, タイル/レイヤ/トリム契約型）
+crates/kura-editor-runtime/# 対話型エディタ実行層（セッション, 表示, タイル, 音声, レイヤ, 選択, ML 対話。OS 非依存）
+crates/kura-core-test-support/ # kura-core 公開 API 上のテスト支援（kura-editor-runtime dev-dependencies 専用）
 crates/kura-engine/        # 編集の操作エンジン：文書・操作・描画・解析・コーデック・3D（glb）のリーダーと描画・エディタのセッション（OS・DB 非依存）
 crates/kura-test-support/  # エンジン系テスト支援（testing::*・testfiles・model_build。本番アプリには入らない）
 crates/kura-engine-tests/  # エンジン結合テスト一式（suite・ゴールデン 5 本・ヒープ計測 4 本。不動の goldens*/fixtures/vectors は kura-engine/ 配下に維持）
@@ -33,8 +36,8 @@ crates/vorbis-tables/      # Ogg Vorbis のエンコーダの表（aoTuV から�
 crates/aac-tables/         # AAC の符号表とバンドの区切り（symphonia-codec-aac から値を変えずにコピーしたもの。MPL-2.0）
 crates/kura-mac/           # macOS 専用：サムネイル, メディア情報, スナップショット, 編集の Platform のコーデック（Swift ヘルパー）, 大きな確保を OS へすぐ返す確保器（アプリの global_allocator）
 crates/kura-devtools/      # ダミーライブラリ生成・ベンチマーク
-src-tauri/                 # Tauri アプリ本体：main.rs（--kura-svg-worker で起動されたら SVG のワーカー）, commands/, protocol.rs（kura://）, navigation.rs（main の窓と移動の制限）, engine.rs（エンジンの部品を作る API）, state.rs（開いているライブラリ）, dto.rs（型とイベント）, error.rs（AppError と code）, config.rs, shortcut.rs, logging.rs
-src/                       # React フロント：features/, components/, styles/, ipc/, stores/
+src-tauri/                 # Tauri アプリ本体：main.rs（--kura-svg-worker で起動されたら SVG のワーカー）, commands/, dto/（ドメイン別 DTO）, ipc_split/（TS 2 層 DAG 分割生成）, protocol.rs（kura://）, navigation.rs（main の窓と移動の制限）, engine.rs（エンジンの部品を作る API）, state.rs（開いているライブラリ）, error.rs（AppError と code）, config.rs, shortcut.rs, logging.rs
+src/                       # React フロント：features/, components/, styles/, ipc/（generated/*.ts は自動生成）, stores/
 docs/                      # 仕様・設計（下記）
 ```
 
@@ -52,7 +55,10 @@ docs/                      # 仕様・設計（下記）
 | 型チェック | `pnpm run typecheck` |
 | フロントのテスト | `pnpm test` |
 | 構造ラチェット検査 | `pnpm run ratchet:check`（改善時は `pnpm run ratchet:down`） |
-| ドキュメント索引・整合検査 | `pnpm run docs:check`（更新は `pnpm run docs:index`、最小コンテキスト抽出は `pnpm run docs:brief -- --diff`） |
+| フォーカス検証（反復用） | `pnpm run verify:focus <domain>` / `pnpm run verify:changed`（履歴 Recall 計測は `pnpm run verify:eval-focus`） |
+| ドキュメント索引・整合検査 | `pnpm run docs:check`（更新は `pnpm run docs:index`、ブリーフは `pnpm run docs:brief -- --diff` または `--feature <domain>`） |
+| target/incremental GC | `pnpm run target:gc`（dry-run。適用は `pnpm run target:gc -- --apply`） |
+| 変更コスト台帳（摩擦分析） | `pnpm run friction:report` |
 | 依存のライセンス一覧 | `pnpm run licenses`（依存を変えたら実行。`THIRD_PARTY_LICENSES.md` を作り直す。要 cargo-about） |
 | ダミーデータ生成 | `cargo run -p kura-devtools -- seed --items 100000 --out /tmp/bench.kuralib` |
 | リリースビルド | `pnpm tauri build` |
@@ -85,7 +91,7 @@ docs/                      # 仕様・設計（下記）
 - 終える前に `/verify` を実行し、すべて通るまで完了としない。
 - UI を変更したら `pnpm tauri dev` で表示を確認する（できない環境ならその旨を報告する）。
 - 仕様判断が必要な点は推測で実装せず質問する。決まったことは `docs/decisions/NNNN-<slug>.md` に起票し、`pnpm run docs:index` で索引を更新する（`docs/decisions.md` は ADR-01〜296 で凍結済み）。
-- 変更着手前に `pnpm run docs:brief -- <ファイル...>`（または `--diff`）で該当する現行仕様・有効 ADR・ラチェット上限を確認できる。
+- 変更着手前に `pnpm run docs:brief -- <ファイル...>`（または `--diff`・`--feature <domain>`）で該当する現行仕様・有効 ADR・フォーカス検証コマンド・ラチェット上限を確認できる。
 - コミットは小さく、`feat(playlist): ユニット単位のシャッフルを追加` の形式で書く。
 
 ## ドキュメント（必要なときに読む）

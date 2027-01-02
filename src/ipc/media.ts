@@ -3,7 +3,7 @@
  * `kura://` の文字列はこのファイルの外に書かない（media.test.ts が監視する。.claude/rules/frontend.md）。
  */
 
-import type { EditSpecChannelDto } from './bindings';
+import type { EditSpecChannelDto } from './generated/edit';
 
 const BASE = 'kura://localhost';
 

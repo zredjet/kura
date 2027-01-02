@@ -20,6 +20,7 @@ import { ContextPool } from '../../../lib/assetAudio';
 import { useNoticeStore } from '../../../stores/noticeStore';
 import { fakeFactory } from '../../../test/fakeAudio';
 import { type AudioRuntime, setAudioRuntimeForTest } from '../../asset/audioRuntime';
+import './audioKind';
 import { handleEditorKey } from '../editorKeys';
 import { closeEditor, editorUndo, openEditorAs, useEditorStore } from '../editorStore';
 import {

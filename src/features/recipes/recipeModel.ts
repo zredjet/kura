@@ -8,14 +8,8 @@
 
 import { ja } from '../../i18n/ja';
 import type { RangePart, SettingKey, Source as BindSource, TimeAnchor } from '../../ipc/recipes';
-import {
-  EDIT_CATALOG,
-  type EditNodeDto,
-  type JsonValue,
-  type OpDescriptor,
-  type PortRef,
-} from '../../ipc/edit';
-import type { ItemKind } from '../../ipc/kinds';
+import type { EditNodeDto, JsonValue, OpDescriptor, PortRef } from '../../ipc/edit';
+import { EDIT_CATALOG } from '../../ipc/editConstants';
 import type { RecipeBinding } from '../../ipc/recipes';
 import {
   type GraphOutputLike,
@@ -26,10 +20,17 @@ import {
 } from '../editor/backboneUnits';
 import { editableSpec, opName, opSpec, paramLabel, summarizeNode } from '../editor/opsCatalog';
 
-const t = ja.recipes;
+import {
+  DEFAULT_AUDIO_TRIM_PRE_STEP,
+  formatLabel,
+  outputFormat,
+  recipeMedia,
+  type RecipeMedia,
+} from './recipeMeta';
 
-/** レシピが扱う種類（音声の操作があれば音声、ほかは画像）。 */
-export type RecipeMedia = Extract<ItemKind, 'image'> | Extract<ItemKind, 'audio'>;
+export { DEFAULT_AUDIO_TRIM_PRE_STEP, formatLabel, outputFormat, recipeMedia, type RecipeMedia };
+
+const t = ja.recipes;
 
 /** 文書のノードの、画面に必要な部分。 */
 export interface RecipeNodeLike {
@@ -41,38 +42,9 @@ export interface RecipeNodeLike {
   enabled?: boolean;
 }
 
-const AUDIO_FORMATS = new Set(['wav', 'flac', 'ogg', 'mp3', 'aac', 'm4a', 'aiff']);
-
-/** 操作の列（と任意の事前解析ステップ・出力形式）から、画像のレシピか音声のレシピか。 */
-export function recipeMedia(
-  ops: readonly string[],
-  meta?: {
-    preSteps?: readonly { type: string }[];
-    format?: string | null;
-  },
-): RecipeMedia {
-  if (ops.some((op) => op.startsWith('audio.'))) return 'audio';
-  if (meta?.preSteps?.some((p) => p.type === 'audioTrimSilence')) return 'audio';
-  if (meta?.format && AUDIO_FORMATS.has(meta.format)) return 'audio';
-  return 'image';
-}
-
 /** 記号 ML 生成器識別子の表示バッジ文言（M32a）。 */
 export function mlGeneratorLabel(generator: string): string {
   return t.mlBadge(generator);
-}
-
-/** 音声レシピへ追加する既定の無音自動トリム事前解析ステップ（-60 dBFS / 最小 100 ms / 余白 10 ms）。 */
-export const DEFAULT_AUDIO_TRIM_PRE_STEP = {
-  type: 'audioTrimSilence' as const,
-  thresholdDb: -60,
-  minSilenceMs: 100,
-  padMs: 10,
-};
-
-/** 形式の ID の表示名（PNG など）。 */
-export function formatLabel(format: string): string {
-  return (ja.editor.formats as Record<string, string>)[format] ?? format.toUpperCase();
 }
 
 /** ミリ秒を秒の表記に（小数 3 桁まで、末尾の 0 は落とす）。 */
@@ -183,14 +155,6 @@ export function recipeRows(
     if (n) rows.push(singleNodeRow(n, bindings));
   }
   return rows;
-}
-
-/** 出力の形式を決めていれば、その形式の ID（「元と同じ」なら null）。 */
-export function outputFormat(
-  outputs: readonly { format?: { type: string; format?: string } }[],
-): string | null {
-  const f = outputs[0]?.format;
-  return f?.type === 'to' && f.format ? f.format : null;
 }
 
 /** 名前の既定（操作の名前を 3 つまで「→」でつなぐ）。 */

@@ -8,7 +8,7 @@ dist/
 pnpm-lock.yaml
 src-tauri/gen/
 src-tauri/icons/
-src/ipc/bindings.ts
+src/ipc/generated/
 # docs/design/tokens.css のそのままのコピー（テストで一致を確認する）
 src/styles/tokens.css
 # 第三者のクレートのコピー（変更を加えない。third_party/*/KURA.md）

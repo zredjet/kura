@@ -1,5 +1,6 @@
 /** 素材の欄・アニメのストリップ・解析の関数（M11。docs/architecture.md §3）。 */
 
+import { commands as analysisCommands } from './generated/analysis';
 import {
   type AnimDto,
   type AnimTagDto,
@@ -18,9 +19,9 @@ import {
   type ModelDetailsDto,
   type ModelMaterialDetailDto,
   type ModelMeshDetailDto,
-  ANALYSIS_ERROR_CODES,
   commands,
-} from './bindings';
+} from './generated/asset';
+import { ANALYSIS_ERROR_CODES } from './generated/constants';
 import { unwrap } from './result';
 
 /**
@@ -83,10 +84,10 @@ export function getModelDetails(
 
 /** まだ解析していないものを先に解析する（待つものがあれば true）。 */
 export function requestAnalysis(ids: number[]): Promise<boolean> {
-  return unwrap(commands.requestAnalysis(ids));
+  return unwrap(analysisCommands.requestAnalysis(ids));
 }
 
 /** 解析できなかったものを、もう一度解析する（解き直すことにした数）。 */
 export function retryAnalysis(ids: number[]): Promise<number> {
-  return unwrap(commands.retryAnalysis(ids));
+  return unwrap(analysisCommands.retryAnalysis(ids));
 }

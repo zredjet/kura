@@ -41,7 +41,7 @@ import type {
   PlacedRecord,
 } from '../features/editor/audio/playback';
 import type { WaveController } from '../features/editor/audio/waveController';
-import { commands } from '../ipc/bindings';
+import { commands } from '../ipc/generated/bench';
 import type { ContextLike } from '../lib/assetAudio';
 import { eqCurve, type EditStepDto } from '../ipc/edit';
 import { runCrossfadeCheck, runEditorSeamCheck } from './seamCheck';

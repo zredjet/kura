@@ -1,0 +1,30 @@
+[package]
+name = "kura-core-test-support"
+description = "Kura コア向けテスト支援（FakeEngineFactory・FakeBackend・FakeTools・EditTestEnv。本番非依存）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+# 本クレートは specta を使わず default-features = false で依存する（--no-default-features への specta 漏洩防止）。
+blake3.workspace = true
+kura-core = { workspace = true, default-features = false }
+kura-edit-contract = { workspace = true, default-features = false }
+kura-engine = { workspace = true, default-features = false }
+rusqlite.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+walkdir.workspace = true
+
+[dev-dependencies]
+# 単独の `cargo test -p kura-core-test-support` でも `--workspace` と同じ feature 集合
+# （default,specta）に揃え、再コンパイルを防ぐ（依存側には伝搬しない）。
+kura-core = { workspace = true }
+kura-edit-contract = { workspace = true }
+kura-engine = { workspace = true }
+
+[lints]
+workspace = true

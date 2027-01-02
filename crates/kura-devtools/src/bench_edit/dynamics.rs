@@ -18,8 +18,8 @@
 
 use std::time::Instant;
 
-use kura_core::edit::editor::AudioViewInfo;
-use kura_core::edit::editor::audio::dynamics::{DYN_TILE_BINS, DynamicsRequest};
+use kura_editor_runtime::AudioViewInfo;
+use kura_editor_runtime::audio::dynamics::{DYN_TILE_BINS, DynamicsRequest};
 use kura_engine::Graph;
 use kura_engine::doc::NodeId;
 use kura_test_support::testing::bench::Stats;

@@ -9,7 +9,8 @@ import { ja } from '../../i18n/ja';
 import { ItemInspector } from '../library/inspector/ItemInspector';
 import styles from './Editor.module.css';
 import { useEditorKeys } from './editorKeys';
-import { type EditorKindUi, editorKindModule } from './editorKinds';
+import { type EditorKindUi, loadEditorKind, useEditorKindModule } from './editorKinds';
+import { useImageRulersVisible } from './editorMenuBridge';
 import {
   cancelEditorSave,
   openRevert,
@@ -31,7 +32,6 @@ import {
   toggleEditorInfo,
   useEditorStore,
 } from './editorStore';
-import { useToolStore } from './image/toolStore';
 
 const t = ja.editor;
 
@@ -45,16 +45,52 @@ export function Editor() {
   const phase = useEditorStore((s) => s.phase);
   const openId = useEditorStore((s) => s.openId);
   const kind = useEditorStore((s) => s.kind);
-  const rulersVisible = useToolStore((s) => s.rulersVisible);
+  const adapterPending = useEditorStore((s) => s.adapterPending);
+  const rulersVisible = useImageRulersVisible();
   const stageRef = useRef<HTMLElement>(null);
+  const mod = useEditorKindModule(kind);
   useEditorKeys(phase !== 'closed');
-  // 開いたらフォーカスをエディタに移す（下のライブラリを Tab でたどらない。閉じたら開く前の箇所へ戻す）
+  // 開いたらフォーカスをエディタに移す（すでにシート・ダイアログが開いていれば奪わない）
   useEffect(() => {
-    if (openId > 0) stageRef.current?.focus({ preventScroll: true });
+    if (openId <= 0) return;
+    if (
+      useEditorStore.getState().sheet !== null ||
+      document.querySelector('[data-sheet], [role="dialog"], [role="alertdialog"]') !== null
+    ) {
+      return;
+    }
+    stageRef.current?.focus({ preventScroll: true });
   }, [openId]);
-  const ui = editorKindModule(kind)?.ui;
-  if (phase === 'closed' || !ui) {
+  // ストア直接操作等で open / waiting だけ先に入った場合のみ種類モジュールを読み込む（error / opening では再試行しない）
+  useEffect(() => {
+    if ((phase === 'open' || phase === 'waiting') && kind && !mod) {
+      void loadEditorKind(kind).catch(() => undefined);
+    }
+  }, [phase, kind, mod]);
+  // アダプタ生成完了前（adapterPending）は種類 UI をマウントせず、コントローラ未接続での購読漏れを防ぐ
+  const ui = adapterPending ? undefined : mod?.ui;
+  if (phase === 'closed') {
     return null;
+  }
+  if (!ui) {
+    return (
+      <div
+        className={styles.editor}
+        data-editor=""
+        role="region"
+        aria-label={kind === 'audio' ? t.audio.label : t.label}
+      >
+        <section
+          ref={stageRef}
+          className={styles.stage}
+          data-editor-stage=""
+          aria-label={kind === 'audio' ? t.audio.wave : t.canvas}
+          tabIndex={-1}
+        >
+          <FailureCard />
+        </section>
+      </div>
+    );
   }
   return (
     <div

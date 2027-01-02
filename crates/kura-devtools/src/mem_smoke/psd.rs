@@ -441,7 +441,7 @@ pub(super) fn run_psd_unfold_and_render(
     codecs: &CodecSet,
     psd_path: &Path,
 ) -> Result<(kura_engine::render::Rendered, u64, u64, u64, usize, u64), kura_engine::EngineError> {
-    use kura_core::edit::editor::layers::unfold_initial_layers;
+    use kura_editor_runtime::layers::unfold_initial_layers;
     use kura_engine::render::estimate::{EstimateSpec, Source};
 
     let limits = rt.bulk(|e| e.limits().clone());

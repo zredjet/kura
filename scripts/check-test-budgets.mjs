@@ -58,6 +58,24 @@ export function parseCargoTestTimings(log) {
       activePackage = 'kura-engine-tests';
       return 'kura-engine-tests::suite';
     }
+    if (runningLine.includes('kura_edit_contract-')) {
+      activePackage = 'kura-edit-contract';
+      return 'kura-edit-contract';
+    }
+    if (runningLine.includes('kura_core_test_support-')) {
+      activePackage = 'kura-core-test-support';
+      return 'kura-core-test-support';
+    }
+    if (
+      runningLine.includes('kura_editor_runtime-') ||
+      runningLine.includes('tests/batch_editor.rs') ||
+      runningLine.includes('tests/batch_mask_editor.rs') ||
+      runningLine.includes('tests/batch_ml_editor.rs') ||
+      runningLine.includes('tests/save_stream_editor.rs')
+    ) {
+      activePackage = 'kura-editor-runtime';
+      return 'kura-editor-runtime';
+    }
     if (
       runningLine.includes('kura_core-') ||
       runningLine.includes('pcm_vectors-') ||

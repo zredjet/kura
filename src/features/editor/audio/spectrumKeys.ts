@@ -8,7 +8,7 @@
  * キーの編集操作のあとだけ、選んだバンドの読みを `aria-live` に出す。
  */
 
-import { EQ_LIMITS } from '../../../ipc/edit';
+import { EQ_LIMITS } from '../../../ipc/editConstants';
 import {
   eqInputRate,
   eqTargetParams,

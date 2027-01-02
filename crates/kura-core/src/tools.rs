@@ -255,41 +255,18 @@ pub enum StreamEnd {
     Lingering,
 }
 
-/// `run_streaming`・`terminate_group` で SIGTERM のあと SIGKILL まで待つ時間（docs/architecture.md §5）。
-const STREAM_TERM_GRACE: Duration = Duration::from_secs(5);
-/// `run_streaming` で親プロセスが終わったあともパイプを開いたままの子孫が残っているときに、SIGKILL まで待つ時間。
-const STREAM_EXIT_GRACE: Duration = Duration::from_secs(2);
-/// `run_streaming`・`terminate_group` で SIGKILL のあとパイプの閉じを待つ上限（または SIGKILL 起動失敗時の再試行上限）。
-const STREAM_LINGER_GRACE: Duration = Duration::from_secs(2);
+use crate::tools_grace::{BinaryGrace, STREAM_LINGER_GRACE, STREAM_TERM_GRACE, StreamGrace};
+
 /// `run_streaming` の行の受け渡しの列の容量（読み取り側が先に進みすぎるのを抑える）。
 const STREAM_QUEUE: usize = 256;
 /// `terminate_group` で親の終了を確認する間隔。
 const GROUP_POLL_TICK: Duration = Duration::from_millis(50);
-/// 親未回収のまま送った 1 回目の SIGKILL の瞬間に `fork()` 中だった子孫が取りこぼされた場合、
-/// 親を回収する前にもう 1 回だけ SIGKILL を送るまでの待機時間。
-const REKILL_INTERVAL: Duration = Duration::from_millis(150);
 /// 親プロセス終了後にパイプから読み切る最大バイト数の目安（OS パイプバッファ＋`STREAM_QUEUE` の残量を
 /// 十分に上回る値）。これを超えてもパイプが EOF に達しない場合は異常な残存出力として打ち切る。
 const POST_EXIT_MAX_BYTES: usize = 16 * 1024 * 1024;
 /// 親プロセス終了後にパイプから読み切る最大行数の目安（短い行の高速スパムで `on_line` が数百万回
 /// 回り続けるのを防ぐ）。これを超えてもパイプが EOF に達しない場合は異常な残存出力として打ち切る。
 const POST_EXIT_MAX_LINES: usize = 16_384;
-
-/// `run_streaming_with` の各種猶予時間。
-#[derive(Debug, Clone, Copy)]
-struct StreamGrace {
-    term: Duration,
-    exit: Duration,
-    linger: Duration,
-}
-
-impl StreamGrace {
-    const DEFAULT: Self = Self {
-        term: STREAM_TERM_GRACE,
-        exit: STREAM_EXIT_GRACE,
-        linger: STREAM_LINGER_GRACE,
-    };
-}
 
 /// `run_streaming` の子プロセス・チャネル・プロセスグループの Drop ガード。
 ///
@@ -304,6 +281,7 @@ struct StreamReaper<'a> {
     rx_open: bool,
     group_killed: bool,
     disarmed: bool,
+    rekill: Duration,
     open: &'a OpenCount,
     wake: &'a Wake,
     signal: &'a dyn Fn(u32, &str) -> bool,
@@ -313,6 +291,7 @@ impl<'a> StreamReaper<'a> {
     fn new(
         child: Child,
         rx: mpsc::Receiver<(String, bool)>,
+        rekill: Duration,
         open: &'a OpenCount,
         wake: &'a Wake,
         signal: &'a dyn Fn(u32, &str) -> bool,
@@ -325,6 +304,7 @@ impl<'a> StreamReaper<'a> {
             rx_open: true,
             group_killed: false,
             disarmed: false,
+            rekill,
             open,
             wake,
             signal,
@@ -507,7 +487,7 @@ impl Drop for StreamReaper<'_> {
         if sent {
             self.group_killed = true;
         }
-        let deadline = Instant::now() + REKILL_INTERVAL;
+        let deadline = Instant::now() + self.rekill;
         let mut seen = self.wake.current();
         while self.open.load(Ordering::SeqCst) > 0 {
             let now = Instant::now();
@@ -553,6 +533,17 @@ pub fn run_streaming(
     )
 }
 
+#[cfg(test)]
+pub(crate) fn run_streaming_with_grace(
+    command: &mut Command,
+    on_line: &mut dyn FnMut(&str, bool),
+    stop: &dyn Fn() -> bool,
+    stall: Duration,
+    grace: StreamGrace,
+) -> std::io::Result<StreamEnd> {
+    run_streaming_with(command, on_line, stop, stall, grace, &signal_group)
+}
+
 fn run_streaming_with(
     command: &mut Command,
     on_line: &mut dyn FnMut(&str, bool),
@@ -579,7 +570,7 @@ fn run_streaming_with(
     let open: OpenCount = Arc::new(AtomicUsize::new(0));
     let wake = Arc::new(Wake::default());
     let (tx, rx) = mpsc::sync_channel::<(String, bool)>(STREAM_QUEUE);
-    let mut reaper = StreamReaper::new(child, rx, &open, &wake, signal);
+    let mut reaper = StreamReaper::new(child, rx, grace.rekill, &open, &wake, signal);
 
     if let Some(out) = stdout {
         spawn_line_reader(
@@ -736,8 +727,8 @@ fn stop_streaming_group(reaper: &mut StreamReaper<'_>, grace: StreamGrace) {
                 return;
             }
             // 1 回目の SIGKILL の瞬間に fork() 中だった孫が残っている場合に備え、
-            // 親が未回収のうちに REKILL_INTERVAL 後にもう 1 回だけ SIGKILL を送り、その後で親を回収する。
-            if !rekilled && first_kill_at.is_some_and(|t| t.elapsed() >= REKILL_INTERVAL) {
+            // 親が未回収のうちに grace.rekill 後にもう 1 回だけ SIGKILL を送り、その後で親を回収する。
+            if !rekilled && first_kill_at.is_some_and(|t| t.elapsed() >= grace.rekill) {
                 let _ = (reaper.signal)(pid, "-KILL");
                 rekilled = true;
                 reaper.kill_and_wait_child();
@@ -1049,9 +1040,6 @@ pub const KEEP_LINES: usize = 16;
 pub const KEEP_LINE_BYTES: usize = 512;
 /// 監視が中止・時間を確認する間隔。
 const WATCH_TICK: Duration = Duration::from_millis(20);
-/// SIGTERM のあと SIGKILL にするまでの時間。子を待ち終えたのにパイプを開いたままの子孫が残っているときは、これだけ
-/// たってグループに SIGKILL、さらにこれだけたっても閉じなければ、パイプを持つスレッドを見捨てて戻る。
-const KILL_GRACE: Duration = Duration::from_secs(2);
 /// 標準出力を読む区切り。
 const READ_CHUNK: usize = 256 * 1024;
 /// 標準出力の読み取り側が受け手に渡して待たせる区切りの数（読み取り側が先に進むのは `READ_CHUNK` × これまで）。
@@ -1487,7 +1475,7 @@ fn stop_from_code(c: u8) -> Option<Stopped> {
 
 /// 起動する（[`spawn`]。起動のロックの中で）。書いたばかりの実行ファイルを、別のスレッドの fork が書き込みのまま持っている
 /// （ETXTBSY）ときは少し待ってやり直す（ダミーのツールを書いてすぐ動かすテストで起きる。待つのはロックの外）。
-pub(crate) fn spawn_retrying(cmd: &mut Command) -> std::io::Result<Child> {
+pub fn spawn_retrying(cmd: &mut Command) -> std::io::Result<Child> {
     let mut tries = 0;
     loop {
         match spawn(cmd) {
@@ -1550,6 +1538,7 @@ pub fn run_binary(
         canceled,
         feed,
         Consumer::Thread(on_chunk),
+        BinaryGrace::DEFAULT,
         &signal_group,
     )
 }
@@ -1576,6 +1565,7 @@ pub fn run_binary_pull(
         canceled,
         None,
         Consumer::Here(on_chunk),
+        BinaryGrace::DEFAULT,
         &signal_group,
     )
 }
@@ -1599,6 +1589,7 @@ pub fn run_binary_kill(
         canceled,
         feed,
         Consumer::Thread(on_chunk),
+        BinaryGrace::DEFAULT,
         &|pid, sig| signal_group(pid, if sig == "-TERM" { "-KILL" } else { sig }),
     )
 }
@@ -1614,6 +1605,7 @@ fn run_binary_with(
     canceled: &(dyn Fn() -> bool + Sync),
     feed: Option<Feed<'_>>,
     consumer: Consumer<'_>,
+    grace: BinaryGrace,
     signal: &(dyn Fn(u32, &str) -> bool + Sync),
 ) -> Result<RunOutcome, RunError> {
     let mut cmd = Command::new(exe);
@@ -1810,7 +1802,7 @@ fn run_binary_with(
                         done_seen.get_or_insert(now);
                     }
                     let over = |t: Option<Instant>| {
-                        t.is_some_and(|t| now.saturating_duration_since(t) > KILL_GRACE)
+                        t.is_some_and(|t| now.saturating_duration_since(t) > grace.kill)
                     };
                     // 子を待ち終えたのに、パイプを開いたままの子孫が残っている
                     let lingering = done_seen.is_some() && open.load(Ordering::SeqCst) > 0;
@@ -1954,6 +1946,7 @@ pub fn run_capped(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tools_grace::REKILL_INTERVAL;
 
     #[test]
     fn finds_tools_on_path_and_misses_unknown_ones() {
@@ -2049,6 +2042,7 @@ mod tests {
             term: Duration::from_millis(400),
             exit: Duration::from_millis(400),
             linger: Duration::from_secs(2),
+            rekill: REKILL_INTERVAL,
         };
         let started = Instant::now();
         let end = run_streaming_with(
@@ -2101,6 +2095,7 @@ mod tests {
             term: Duration::from_millis(400),
             exit: Duration::from_millis(400),
             linger: Duration::from_secs(2),
+            rekill: REKILL_INTERVAL,
         };
         let started = Instant::now();
         let end = run_streaming_with(
@@ -2181,6 +2176,7 @@ mod tests {
             term: Duration::from_millis(300),
             exit: Duration::from_millis(300),
             linger: Duration::from_secs(2),
+            rekill: REKILL_INTERVAL,
         };
         let end = run_streaming_with(
             Command::new(SH).arg(&s),
@@ -2210,11 +2206,13 @@ mod tests {
     fn streaming_slow_consumer_after_exit_is_not_lingering() {
         let d = tempfile::tempdir().unwrap();
         let total = 320usize;
+        let exited = d.path().join("exited");
         let s = script(
             d.path(),
             "burst-320",
             &format!(
-                "i=0; while [ $i -lt {total} ]; do echo \"line-$i\"; i=$((i+1)); done; exit 0"
+                "i=0; while [ $i -lt {total} ]; do echo \"line-$i\"; i=$((i+1)); done; : > '{}'; exit 0",
+                exited.display()
             ),
         );
         let sig = Signals::default();
@@ -2222,13 +2220,28 @@ mod tests {
             term: Duration::from_millis(300),
             exit: Duration::from_millis(300),
             linger: Duration::from_secs(2),
+            rekill: REKILL_INTERVAL,
         };
         let mut lines = Vec::new();
+        let mut blocked_after_exit = false;
         let started = Instant::now();
+        let per_cb_nap = grace.exit / 3 + Duration::from_millis(30);
         let end = run_streaming_with(
             Command::new(SH).arg(&s),
             &mut |line, _| {
-                std::thread::sleep(Duration::from_millis(10));
+                if lines.is_empty() {
+                    // 親が出力を出し切って終了する（STREAM_QUEUE 詰まり）のを観測してから複数コールバックに跨って眠る
+                    let wait = Instant::now();
+                    while !exited.is_file() && wait.elapsed() < Duration::from_secs(5) {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    blocked_after_exit = exited.is_file();
+                }
+                // 親終了後の複数コールバック（5 回 × ~130ms > grace.exit）で遅延し、
+                // finish_after_exit の waited 計測がコールバック実行時間を誤算入しないことを検証する
+                if lines.len() < 5 {
+                    std::thread::sleep(per_cb_nap);
+                }
                 lines.push(line.to_string());
             },
             &|| false,
@@ -2241,11 +2254,12 @@ mod tests {
             matches!(end, StreamEnd::Exited(ref s) if s.success()),
             "{end:?}"
         );
+        assert!(blocked_after_exit, "親終了前に待機が終わりました");
         assert_eq!(lines.len(), total);
         assert_eq!(lines.first().map(String::as_str), Some("line-0"));
         assert_eq!(lines.last().map(String::as_str), Some("line-319"));
         assert!(
-            started.elapsed() >= Duration::from_secs(3),
+            started.elapsed() >= grace.exit + Duration::from_millis(200),
             "{:?}",
             started.elapsed()
         );
@@ -2267,6 +2281,7 @@ mod tests {
             term: Duration::from_millis(300),
             exit: Duration::from_millis(300),
             linger: Duration::from_secs(2),
+            rekill: REKILL_INTERVAL,
         };
         let mut saw_parent_done = false;
         let started = Instant::now();
@@ -2315,6 +2330,7 @@ mod tests {
             term: Duration::from_millis(300),
             exit: Duration::from_millis(300),
             linger: Duration::from_secs(2),
+            rekill: REKILL_INTERVAL,
         };
         let mut count = 0usize;
         let end = run_streaming_with(
@@ -2359,6 +2375,7 @@ mod tests {
             // 長めの exit 猶予を与え、grace.exit ではなく POST_EXIT_MAX_LINES で打ち切られることを確認する
             exit: Duration::from_secs(5),
             linger: Duration::from_secs(2),
+            rekill: REKILL_INTERVAL,
         };
         let mut count = 0usize;
         let started = Instant::now();
@@ -2405,6 +2422,7 @@ mod tests {
             term: Duration::from_millis(400),
             exit: Duration::from_millis(400),
             linger: Duration::from_secs(2),
+            rekill: REKILL_INTERVAL,
         };
         let mut lines = Vec::new();
         let started = Instant::now();
@@ -2437,9 +2455,10 @@ mod tests {
     fn streaming_abandons_an_escaped_descendant_without_hanging() {
         let d = tempfile::tempdir().unwrap();
         let grace = StreamGrace {
-            term: Duration::from_millis(400),
-            exit: Duration::from_millis(400),
-            linger: Duration::from_millis(400),
+            term: Duration::from_millis(250),
+            exit: Duration::from_millis(250),
+            linger: Duration::from_millis(250),
+            rekill: Duration::from_millis(50),
         };
 
         // 1. 通常終了後にグループ外の子孫が残る → Lingering（SIGKILL は最大 1 回）
@@ -2514,6 +2533,7 @@ mod tests {
             term: Duration::from_millis(300),
             exit: Duration::from_millis(300),
             linger: Duration::from_secs(2),
+            rekill: REKILL_INTERVAL,
         };
         let started = Instant::now();
         let end = run_streaming_with(
@@ -2759,6 +2779,29 @@ mod tests {
         signal: &(dyn Fn(u32, &str) -> bool + Sync),
         on_chunk: OnChunk<'_>,
     ) -> Result<RunOutcome, RunError> {
+        run_in_with_grace(
+            mode,
+            script,
+            cwd,
+            b,
+            canceled,
+            BinaryGrace::DEFAULT,
+            signal,
+            on_chunk,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_in_with_grace(
+        mode: Mode,
+        script: &Path,
+        cwd: &Path,
+        b: &Budget,
+        canceled: &(dyn Fn() -> bool + Sync),
+        grace: BinaryGrace,
+        signal: &(dyn Fn(u32, &str) -> bool + Sync),
+        on_chunk: OnChunk<'_>,
+    ) -> Result<RunOutcome, RunError> {
         let consumer = match mode {
             Mode::Thread => Consumer::Thread(on_chunk),
             Mode::Here => Consumer::Here(on_chunk),
@@ -2771,6 +2814,7 @@ mod tests {
             canceled,
             None,
             consumer,
+            grace,
             signal,
         )
     }
@@ -3042,7 +3086,7 @@ mod tests {
         }
     }
 
-    /// 子が終わったあと、グループの中の孫が標準出力を持ったまま残る：KILL_GRACE で片付けて成功を返す（受け手を呼び出し側の
+    /// 子が終わったあと、グループの中の孫が標準出力を持ったまま残る：`grace.kill` で片付けて成功を返す（受け手を呼び出し側の
     /// スレッドで回す形でも、無出力の上限まで待たない。M13 段 2 の検証後の修正）。
     #[test]
     fn a_grandchild_holding_the_pipe_after_exit_is_killed() {
@@ -3053,14 +3097,18 @@ mod tests {
             "orphan",
             &format!("head -c 10 /dev/zero; ({}) & exit 0", sleep_mark(33)),
         );
+        let grace = BinaryGrace {
+            kill: Duration::from_millis(250),
+        };
         for mode in MODES {
             let t = Instant::now();
-            let r = run_in(
+            let r = run_in_with_grace(
                 mode,
                 &s,
                 Path::new("/"),
                 &budget(1 << 20, 30_000),
                 &|| false,
+                grace,
                 &signal_group,
                 &mut |_: &[u8]| Ok(()),
             );
@@ -3134,16 +3182,21 @@ mod tests {
         let mut late = Vec::new();
         for mode in MODES {
             let mut checked = false;
-            for (attempt, secs) in [3u64, 6, 12].into_iter().enumerate() {
+            for (attempt, ms) in [600u64, 1_500, 3_000, 6_000, 12_000]
+                .into_iter()
+                .enumerate()
+            {
                 let (s, pidfile) = escaping_tool(
                     d.path(),
                     &format!("escape-{mode:?}-{attempt}"),
                     "printf 'x'",
                 );
                 let sig = Signals::default();
-                let deadline = Duration::from_secs(secs);
+                let deadline = Duration::from_millis(ms);
+                // `Lingering`（子終了後 2 × grace.kill）より先に `deadline` が発火するよう grace.kill >= deadline を保つ
+                let grace = BinaryGrace { kill: deadline };
                 let t = Instant::now();
-                let r = run_in(
+                let r = run_in_with_grace(
                     mode,
                     &s,
                     d.path(),
@@ -3153,6 +3206,7 @@ mod tests {
                         deadline,
                     },
                     &|| false,
+                    grace,
                     &|pid, s| sig.send(pid, s),
                     &mut |_: &[u8]| Ok(()),
                 );
@@ -3268,11 +3322,14 @@ mod tests {
         }
     }
 
-    /// 子が終わったあと、グループの外の子孫がパイプを持ったまま残る（時間切れはまだ）：KILL_GRACE でグループに SIGKILL を
-    /// 1 回、さらに KILL_GRACE で見捨てて `Lingering` で戻る。
+    /// 子が終わったあと、グループの外の子孫がパイプを持ったまま残る（時間切れはまだ）：`grace.kill` でグループに SIGKILL を
+    /// 1 回、さらに `grace.kill` で見捨てて `Lingering` で戻る。
     #[test]
     fn a_lingering_descendant_is_abandoned_after_the_grace() {
         let d = tempfile::tempdir().unwrap();
+        let grace = BinaryGrace {
+            kill: Duration::from_millis(250),
+        };
         for mode in MODES {
             let exited = d.path().join(format!("linger-exited-{mode:?}"));
             let (s, pidfile) = escaping_tool(
@@ -3292,12 +3349,13 @@ mod tests {
                 false
             };
             let t = Instant::now();
-            let r = run_in(
+            let r = run_in_with_grace(
                 mode,
                 &s,
                 d.path(),
                 &budget(1 << 20, 30_000),
                 &canceled,
+                grace,
                 &|pid, s| sig.send(pid, s),
                 &mut |_: &[u8]| Ok(()),
             );
@@ -3308,11 +3366,11 @@ mod tests {
                 matches!(r, Err(RunError::Stopped(Stopped::Lingering))),
                 "{mode:?}: {r:?}"
             );
-            // 子が終わってから 2 × KILL_GRACE（下限は開始から、上限はフラグを見た時刻から。見るのは問い合わせの間隔だけ
+            // 子が終わってから 2 × grace.kill（下限は開始から、上限はフラグを見た時刻から。見るのは問い合わせの間隔だけ
             // 遅れうるので、下限には使わない）
             let since = since.unwrap();
             assert!(
-                took >= 2 * KILL_GRACE && since < 2 * KILL_GRACE + Duration::from_millis(1500),
+                took >= 2 * grace.kill && since < 2 * grace.kill + Duration::from_millis(1500),
                 "{mode:?}: {took:?} {since:?}"
             );
             assert_eq!(sig.counts(), (0, 1), "{mode:?}");
@@ -3324,12 +3382,12 @@ mod tests {
     fn a_descendant_holding_stdin_does_not_block_the_feed() {
         let d = tempfile::tempdir().unwrap();
         let data = vec![7u8; 3_000_000];
-        // 書き始めにパイプへ入る部分も「進んだ」になるので、無出力の期限は外に出るまでの時間より長くする。外に出るまでの
-        // 時間は負荷で数秒かかることがある（全体のテストの最中に 3 秒を超えた）。外に出る前に止まったら確認したい場面が
-        // 起きていないので、長い期限でやり直す。時間は外に出たのを見た時刻から測る
         let mut late = Vec::new();
         let mut checked = false;
-        for (attempt, secs) in [3u64, 6, 12].into_iter().enumerate() {
+        for (attempt, ms) in [600u64, 1_500, 3_000, 6_000, 12_000]
+            .into_iter()
+            .enumerate()
+        {
             let (s, pidfile) = escaping_tool(
                 d.path(),
                 &format!("stdin-escape-{attempt}"),
@@ -3337,7 +3395,9 @@ mod tests {
             );
             let sig = Signals::default();
             let mut feed = |w: &mut dyn std::io::Write| w.write_all(&data);
-            let stall = Duration::from_secs(secs);
+            let stall = Duration::from_millis(ms);
+            // `Lingering`（子終了後 2 × grace.kill）より先に `stall` が発火するよう grace.kill >= stall を保つ
+            let grace = BinaryGrace { kill: stall };
             let seen: Mutex<Option<Instant>> = Mutex::new(None);
             let canceled = || {
                 let mut seen = seen.lock().unwrap();
@@ -3351,10 +3411,11 @@ mod tests {
                 Path::new(SH),
                 &sh(&s),
                 d.path(),
-                &budget(1 << 20, secs * 1_000),
+                &budget(1 << 20, ms),
                 &canceled,
                 Some(&mut feed),
                 Consumer::Thread(&mut |_: &[u8]| Ok(())),
+                grace,
                 &|pid, s| sig.send(pid, s),
             );
             let took = t.elapsed();
@@ -3388,43 +3449,62 @@ mod tests {
     }
 
     /// グループへの KILL を送れなかったら（`kill` を起動できない）、次の刻みで送り直す。TERM を無視する子でも、時間切れから
-    /// KILL_GRACE ほどで戻る。
+    /// `grace.kill` ほどで戻る。
     #[test]
     fn a_kill_that_could_not_be_sent_is_sent_again() {
         let d = tempfile::tempdir().unwrap();
-        let s = script(d.path(), "ignore-term", "trap '' TERM\nsleep 30");
-        let sig = Signals {
-            drop_kills: 1,
-            ..Signals::default()
+        let grace = BinaryGrace {
+            kill: Duration::from_millis(500),
         };
-        // sh が trap を実行するまでの時間（重い環境では 1 秒ほどかかることがある）より長くする
-        let deadline = Duration::from_secs(3);
-        let t = Instant::now();
-        let r = run_binary_with(
-            Path::new(SH),
-            &sh(&s),
-            d.path(),
-            &Budget {
-                max_stdout: 1 << 20,
-                stall: Duration::from_secs(30),
-                deadline,
-            },
-            &|| false,
-            None,
-            Consumer::Thread(&mut |_: &[u8]| Ok(())),
-            &|pid, s| sig.send(pid, s),
-        );
-        let took = t.elapsed();
-        assert!(
-            matches!(r, Err(RunError::Stopped(Stopped::Deadline))),
-            "{r:?}"
-        );
-        // 下限は時間切れ ＋ KILL_GRACE。上限は重い環境を見込む（送り直さなければ sleep の 30 秒まで戻らない）
-        assert!(
-            took >= deadline + KILL_GRACE && took < deadline + KILL_GRACE + Duration::from_secs(5),
-            "{took:?}"
-        );
-        assert_eq!(sig.counts(), (1, 2));
+        let mut checked = false;
+        for (attempt, ms) in [600u64, 1_500, 3_000, 6_000].into_iter().enumerate() {
+            let ready = d.path().join(format!("trap-ready-{attempt}"));
+            let s = script(
+                d.path(),
+                &format!("ignore-term-{attempt}"),
+                &format!("trap '' TERM\n: > '{}'\nsleep 30", ready.display()),
+            );
+            let sig = Signals {
+                drop_kills: 1,
+                ..Signals::default()
+            };
+            let deadline = Duration::from_millis(ms);
+            let t = Instant::now();
+            let r = run_binary_with(
+                Path::new(SH),
+                &sh(&s),
+                d.path(),
+                &Budget {
+                    max_stdout: 1 << 20,
+                    stall: Duration::from_secs(30),
+                    deadline,
+                },
+                &|| false,
+                None,
+                Consumer::Thread(&mut |_: &[u8]| Ok(())),
+                grace,
+                &|pid, s| sig.send(pid, s),
+            );
+            let took = t.elapsed();
+            if !ready.is_file() {
+                // trap 実行前に時間切れになった場合は長い期限で再試行する
+                continue;
+            }
+            assert!(
+                matches!(r, Err(RunError::Stopped(Stopped::Deadline))),
+                "{r:?}"
+            );
+            // 下限は時間切れ ＋ grace.kill。上限は重い環境を見込む（送り直さなければ sleep の 30 秒まで戻らない）
+            assert!(
+                took >= deadline + grace.kill
+                    && took < deadline + grace.kill + Duration::from_secs(5),
+                "{took:?}"
+            );
+            assert_eq!(sig.counts(), (1, 2));
+            checked = true;
+            break;
+        }
+        assert!(checked, "期限を 6 秒まで延ばしても trap 設定前に終了した");
     }
 
     /// `flush` は、渡した区切りをパイプに書き終えるまで待つ（書き込み側が取り出しただけでは戻らない）。
@@ -3465,31 +3545,46 @@ mod tests {
         );
     }
 
-    /// 受け手が遅くても（子が終わったあと、読み取り側が受け手に渡すのを KILL_GRACE の 2 倍より長く待っていても）、パイプを
+    /// 受け手が遅くても（子が終わったあと、読み取り側が受け手に渡すのを `grace.kill` の 2 倍より長く待っていても）、パイプを
     /// 開いたままの子孫とはみなさない。
     #[test]
     fn a_slow_consumer_after_exit_is_not_lingering() {
         let d = tempfile::tempdir().unwrap();
-        // 8 回に分けて書く：受け手が最初の区切りで眠るあいだに渡す列が埋まり、読み取り側は渡すのを待ったまま子が終わる
-        let s = script(
-            d.path(),
-            "bursts",
-            "i=0; while [ $i -lt 8 ]; do printf 'x'; sleep 0.02; i=$((i+1)); done",
-        );
-        let nap = 2 * KILL_GRACE + Duration::from_secs(3);
+        let grace = BinaryGrace {
+            kill: Duration::from_millis(250),
+        };
+        let post_exit_nap = 2 * grace.kill + Duration::from_millis(300);
         for mode in MODES {
+            let exited = d.path().join(format!("slow-exited-{mode:?}"));
+            // 8 回に分けて書く：受け手が最初の区切りで眠るあいだに渡す列が埋まり、読み取り側は渡すのを待ったまま子が終わる
+            let s = script(
+                d.path(),
+                &format!("bursts-{mode:?}"),
+                &format!(
+                    "i=0; while [ $i -lt 8 ]; do printf 'x'; sleep 0.02; i=$((i+1)); done; : > '{}'",
+                    exited.display()
+                ),
+            );
             let mut n = 0u64;
+            let mut waited_after_exit = false;
             let t = Instant::now();
-            let r = run_in(
+            let r = run_in_with_grace(
                 mode,
                 &s,
                 Path::new("/"),
                 &budget(1 << 20, 30_000),
                 &|| false,
+                grace,
                 &signal_group,
                 &mut |b: &[u8]| {
                     if n == 0 {
-                        std::thread::sleep(nap);
+                        // 子が出力し終えて終了するのを観測してから、2 * grace.kill を確実に超えて眠る
+                        let wait = Instant::now();
+                        while !exited.is_file() && wait.elapsed() < Duration::from_secs(5) {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        waited_after_exit = exited.is_file();
+                        std::thread::sleep(post_exit_nap);
                     }
                     n += b.len() as u64;
                     Ok(())
@@ -3497,8 +3592,9 @@ mod tests {
             );
             let r = r.unwrap();
             assert!(r.status.success(), "{mode:?}");
+            assert!(waited_after_exit, "{mode:?}: 子終了前に待機が終わりました");
             assert_eq!((r.stdout_bytes, n), (8, 8), "{mode:?}");
-            assert!(t.elapsed() >= nap, "{mode:?}: {:?}", t.elapsed());
+            assert!(t.elapsed() >= post_exit_nap, "{mode:?}: {:?}", t.elapsed());
         }
     }
 
@@ -3513,31 +3609,44 @@ mod tests {
         // 区切りで眠るあいだに、渡す列（4 つ）が埋まって読み取り側は渡すのを待つ
         let s = script(d.path(), "steady", "head -c 600000 /dev/zero");
         for mode in MODES {
-            let (mut n, mut calls) = (0u64, 0u32);
-            let nap = Duration::from_secs(5);
-            let t = Instant::now();
-            let r = run_in(
-                mode,
-                &s,
-                Path::new("/"),
-                &budget(1 << 20, 4_000),
-                &|| false,
-                &signal_group,
-                &mut |b: &[u8]| {
-                    if calls < 2 {
-                        std::thread::sleep(nap);
-                    }
-                    calls += 1;
-                    n += b.len() as u64;
-                    Ok(())
-                },
+            let mut checked = false;
+            for (stall_ms, nap_ms) in [(800u64, 1_100u64), (2_000, 2_500), (4_000, 5_000)] {
+                let (mut n, mut calls) = (0u64, 0u32);
+                let nap = Duration::from_millis(nap_ms);
+                let t = Instant::now();
+                let r = run_in(
+                    mode,
+                    &s,
+                    Path::new("/"),
+                    &budget(1 << 20, stall_ms),
+                    &|| false,
+                    &signal_group,
+                    &mut |b: &[u8]| {
+                        if calls < 2 {
+                            std::thread::sleep(nap);
+                        }
+                        calls += 1;
+                        n += b.len() as u64;
+                        Ok(())
+                    },
+                );
+                if calls == 0 && matches!(r, Err(RunError::Stopped(Stopped::Stalled))) {
+                    // 高負荷環境で最初のチャンク到着前に stall 期限が切れた場合のみ長い期限で再試行する
+                    continue;
+                }
+                let r = r.unwrap_or_else(|e| panic!("{mode:?}: {e:?}"));
+                assert!(r.status.success(), "{mode:?}");
+                assert_eq!((r.stdout_bytes, n), (600_000, 600_000), "{mode:?}");
+                assert!(calls > 6, "{mode:?}: 区切り {calls}");
+                // 無出力の上限より長く眠った
+                assert!(t.elapsed() >= 2 * nap, "{mode:?}");
+                checked = true;
+                break;
+            }
+            assert!(
+                checked,
+                "{mode:?}: 最初のチャンク到着前に stall 上限へ達し続けました"
             );
-            let r = r.unwrap_or_else(|e| panic!("{mode:?}: {e:?}"));
-            assert!(r.status.success(), "{mode:?}");
-            assert_eq!((r.stdout_bytes, n), (600_000, 600_000), "{mode:?}");
-            assert!(calls > 6, "{mode:?}: 区切り {calls}");
-            // 無出力の上限より長く眠った
-            assert!(t.elapsed() >= 2 * nap, "{mode:?}");
         }
     }
 
@@ -3694,14 +3803,18 @@ mod tests {
             let mut feed = |_: &mut dyn std::io::Write| -> std::io::Result<()> {
                 panic!("feed が落ちた");
             };
-            run_binary(
+            run_binary_with(
                 Path::new(SH),
                 &sh(&s),
                 d.path(),
                 &budget(1 << 20, 60_000),
                 &|| false,
                 Some(&mut feed),
-                &mut |_: &[u8]| Ok(()),
+                Consumer::Thread(&mut |_: &[u8]| Ok(())),
+                BinaryGrace {
+                    kill: Duration::from_millis(250),
+                },
+                &signal_group,
             )
         }));
         assert!(r.is_err());
@@ -3782,7 +3895,9 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut files = Vec::new();
         for dir in [
+            "crates/kura-edit-contract/src",
             "crates/kura-core/src",
+            "crates/kura-editor-runtime/src",
             "crates/kura-mac/src",
             "src-tauri/src",
         ] {

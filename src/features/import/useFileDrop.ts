@@ -2,6 +2,7 @@ import { isTauri } from '@tauri-apps/api/core';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { useEffect } from 'react';
 
+import { isNearDupOrFontCompareOpen } from '../../app/overlayGuard';
 import { ja } from '../../i18n/ja';
 import { pickImportFiles, RECIPE_EXTENSION } from '../../ipc/dialogs';
 import { useImportStore } from '../../stores/importStore';
@@ -27,10 +28,7 @@ export type DropPayload =
 
 /** ドラッグ＆ドロップ・⌘O 取り込みを遮断すべきオーバーレイが開いているか。 */
 function isImportBlocked(): boolean {
-  return (
-    typeof document !== 'undefined' &&
-    document.querySelector('[data-font-compare], [data-near-dup]') !== null
-  );
+  return isNearDupOrFontCompareOpen();
 }
 
 /** ドラッグ＆ドロップのイベントを取り込みの状態に反映する。シート・フォント比較を開いている間と、Kura から出したドラッグは受け付けない。 */

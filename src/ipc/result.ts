@@ -1,4 +1,4 @@
-import type { AppError, AppErrorCode } from './bindings';
+import type { AppError, AppErrorCode } from './generated/common';
 
 /** tauri-specta のコマンドが返す結果の形。 */
 export type CommandResult<T> = { status: 'ok'; data: T } | { status: 'error'; error: AppError };

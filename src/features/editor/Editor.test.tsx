@@ -3,10 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type MenuAction, type MenuEntry, useMenuStore } from '../../components/Menu/menuStore';
 import { ja } from '../../i18n/ja';
-import { EDIT_OPS, type IssueCode } from '../../ipc/edit';
+import type { IssueCode } from '../../ipc/edit';
+import { EDIT_OPS } from '../../ipc/editConstants';
 import type { ItemSummaryDto } from '../../ipc/items';
 import { cancelJob, pauseJob, resumeJob } from '../../ipc/jobs';
 import { useJobsStore } from '../../stores/jobsStore';
+import './audio/audioKind';
+import './image/imageKind';
 import { Editor } from './Editor';
 import { useEditorStore } from './editorStore';
 import { useImageStore } from './image/imageStore';

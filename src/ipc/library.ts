@@ -1,17 +1,16 @@
+import { events, type LibraryUpgradeEvent } from './generated/events';
 import {
   type AppError,
   type BackupDto,
   commands,
-  events,
   type IntegrityDto,
   type LibraryCacheUsageDto,
   type LibraryUsageDto,
   type LibraryInfoDto,
   type LibraryRestoreDto,
-  type LibraryUpgradeEvent,
   type LocationCheckDto,
   type RecentLibraryDto,
-} from './bindings';
+} from './generated/library';
 import { unwrap } from './result';
 
 export type {

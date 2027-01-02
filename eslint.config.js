@@ -16,7 +16,7 @@ export default defineConfig([
     'fuzz',
     '**/*.local',
     'third_party',
-    'src/ipc/bindings.ts',
+    'src/ipc/generated',
   ]),
   {
     files: ['**/*.{ts,tsx}'],

@@ -1,8 +1,9 @@
 //! 出力形式・PSD 書き出し・ML マスク生成 DTO（M13 / M22 / M26）。
 
-use kura_core::edit::editor::formats::EditFormats;
-use kura_core::edit::editor::{self, MlRemoveBgTarget, MlSelectOutcome, MlStepOutcome};
 use kura_core::ml_worker::MlGenerator;
+use kura_editor_runtime as editor;
+use kura_editor_runtime::formats::EditFormats;
+use kura_editor_runtime::{MlRemoveBgTarget, MlSelectOutcome, MlStepOutcome};
 use kura_engine::doc::NodeId;
 use serde::{Deserialize, Serialize};
 use specta::Type;

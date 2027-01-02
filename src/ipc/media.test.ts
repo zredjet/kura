@@ -242,7 +242,7 @@ const sources = Object.entries(
     import: 'default',
     eager: true,
   }),
-).filter(([path]) => !/\.test\.tsx?$/.test(path) && path !== '/src/ipc/bindings.ts');
+).filter(([path]) => !/\.test\.tsx?$/.test(path) && !path.startsWith('/src/ipc/generated/'));
 
 /** コメントを除いた内容（`/* … *\/` と、行頭の `//`。文字列の中の `//` は残す）。 */
 function code(text: string): string {

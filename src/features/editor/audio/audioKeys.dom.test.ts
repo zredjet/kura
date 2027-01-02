@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { markReplayed } from '../../../lib/keys';
+import '../image/imageKind';
+import './audioKind';
 import { editorSelectAll, handleEditorKey } from '../editorKeys';
 import { useEditorStore } from '../editorStore';
 import * as store from './audioStore';

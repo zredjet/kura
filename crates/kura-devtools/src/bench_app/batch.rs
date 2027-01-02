@@ -35,10 +35,10 @@ use std::time::{Duration, Instant};
 use kura_core::edit::batch::{
     BatchMode, BatchRequest, DEFAULT_SAVE_AS_NAME, RecipeSource, start_batch,
 };
-use kura_core::edit::editor::{self, EditorEnv, OpenRequest, SaveMode, Step, Viewport};
 use kura_core::edit::{recipes, versions};
 use kura_core::jobs::JobState;
 use kura_core::library::LibrarySession;
+use kura_editor_runtime::{self as editor, EditorEnv, OpenRequest, SaveMode, Step, Viewport};
 use kura_engine::recipe::{Recipe, RecipeKind};
 use kura_engine::session::{CommitMode, Edit};
 use kura_engine::{Graph, NoMonitor};

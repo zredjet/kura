@@ -9,17 +9,13 @@
  */
 
 import { ja } from '../../i18n/ja';
-import {
-  EDIT_CATALOG,
-  type EditNodeDto,
-  type JsonValue,
-  type OpDescriptor,
-  type ParamSpec,
-} from '../../ipc/edit';
+import type { EditNodeDto, JsonValue, OpDescriptor, ParamSpec } from '../../ipc/edit';
+import { EDIT_CATALOG } from '../../ipc/editConstants';
 import { formatCount } from '../../lib/format';
 import type { EditorDoc } from './editorStore';
 import { toHex } from './image/color';
 import { type EditorKind, opInputsOf } from './kindTraits';
+import { registerOpsCatalog } from './opsCatalogBridge';
 
 const t = ja.editor;
 
@@ -799,3 +795,5 @@ export function hasLaterPaint(doc: EditorDoc, id: number): boolean {
   if (i < 0) return false;
   return doc.order.slice(i + 1).some((n) => doc.nodes[n]?.op === 'paint.actions');
 }
+
+registerOpsCatalog({ opSpec, defaultParams });

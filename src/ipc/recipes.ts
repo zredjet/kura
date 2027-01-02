@@ -14,7 +14,7 @@ import {
   type StarterMediaKindDto,
   type StarterRecipeMetaDto,
   type TimeAnchor,
-} from './bindings';
+} from './generated/recipes';
 import { unwrap } from './result';
 
 /** 1 件のレシピ（文書・結び付け・ML 入力・事前解析・旧バージョンのマーク）。 */

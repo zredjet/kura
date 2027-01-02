@@ -40,10 +40,9 @@ import {
 import styles from './Editor.module.css';
 import { formatUnavailableText, outputChoice, unavailableNote } from './formats';
 import { type EditorKind, formatsFor } from './kindTraits';
+import { LazyAddImageLayerSheet, LazySaveRecipeSheet } from './EditorLazySheets';
 import { opName } from './opsCatalog';
 import { issueText } from './ParamFields';
-import { AddImageLayerSheet } from './image/AddImageLayerSheet';
-import { SaveRecipeSheet } from '../recipes/SaveRecipeSheet';
 
 const t = ja.editor;
 
@@ -72,10 +71,7 @@ function useVersions(): EditVersionDto[] | null {
   return versions;
 }
 
-/**
- * 下書きのシート：「前回の編集の下書きがあります（日時）」［捨てる］［下書きから開く］。土台が変わっていれば捨てるだけ（同じアイテムの
- * 保存が待っている間はここへ来ない：前の保存のシートで止める）。
- */
+/** 下書きのシート（捨てる／下書きから開く）。 */
 function DraftSheet() {
   const draft = useEditorStore((s) => s.draft);
   const titleId = useId();
@@ -105,11 +101,7 @@ function DraftSheet() {
   );
 }
 
-/**
- * 前の保存が終わっていないアイテムを開いたとき（ADR-189）：そのジョブの進捗と操作だけを出す（動いていれば［一時停止］、止まっていれば
- * ［再開］、［中止］、［閉じる］）。文言と進捗はカプセルと同じ。終わる・中止すると開き直す（`editorSave`）。［閉じる］・esc はエディタを
- * 閉じるだけで、ジョブはそのまま（カプセルから続けられる）。ジョブを読めないうちは［閉じる］だけ。
- */
+/** 前の保存が終わっていないアイテムを開いたときの待機シート（ADR-189）。 */
 function PendingSaveSheet() {
   const itemId = useEditorStore((s) => s.item?.id);
   const job = useJobsStore((s) => (itemId === undefined ? null : selectItemSave(s.saves, itemId)));
@@ -415,11 +407,7 @@ function formatUnavailableBody(
   return formatUnavailableText(formatName(format), row, kind);
 }
 
-/**
- * 保存が書けない形式で拒否されたとき（M13）：「MP3 では保存できません」と理由、書ける形式の選択（既定は代わりの既定。
- * 書けない形式は押せず、ツール（ffmpeg）がないものはそう添える）、選んだ形式で失うもの（種類の部品）。［保存］で選んだ形式で
- * 再投入する。
- */
+/** 保存が書けない形式で拒否されたときの形式選択シート（M13）。 */
 function FormatSheet({ sheet }: { sheet: Extract<EditorSheet, { kind: 'format' }> }) {
   const item = useEditorStore((s) => s.item);
   const kind = useEditorStore((s) => s.kind);
@@ -515,7 +503,7 @@ function SheetOf({ sheet }: { sheet: EditorSheet }) {
       return <SaveAsSheet />;
     case 'saveRecipe':
       return (
-        <SaveRecipeSheet closeAfter={sheet.closeAfter} presetDefaults={sheet.presetDefaults} />
+        <LazySaveRecipeSheet closeAfter={sheet.closeAfter} presetDefaults={sheet.presetDefaults} />
       );
     case 'revert':
       return <RevertSheet to={0} />;
@@ -526,7 +514,7 @@ function SheetOf({ sheet }: { sheet: EditorSheet }) {
     case 'saveFailed':
       return <FailedSheet sheet={sheet} />;
     case 'addImageLayer':
-      return <AddImageLayerSheet target={sheet.target} at={sheet.at} />;
+      return <LazyAddImageLayerSheet target={sheet.target} at={sheet.at} />;
     case 'reopenFlattened':
       return <ReopenFlattenedSheet />;
     case 'format':
@@ -534,11 +522,7 @@ function SheetOf({ sheet }: { sheet: EditorSheet }) {
   }
 }
 
-/**
- * エディタの上に出すシート（下書き・前の保存・未保存で閉じる・警告・別名・元に戻す・バージョンの一覧・失敗・形式を選ぶ）。エディタの層（z-index 16）の
- * 中に描くと、ルートのシート（設定など）の下に隠れるので、body に出す（設定のシートからライブラリを切り替えるとき・
- * 設定を開いたままウインドウを閉じるときも、未保存のシートがいちばん上に出る）。
- */
+/** エディタの上に出すシート群（他シートより前面に出すため body へポータルする）。 */
 export function EditorSheets() {
   const sheet = useEditorStore((s) => s.sheet);
   if (!sheet) return null;

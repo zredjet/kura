@@ -10,15 +10,7 @@ import type { NearDupCreditDto, NearDupGroupDto, NearDupItemDto } from '../../ip
 import { formatBytes, formatCount } from '../../lib/format';
 import { isImeKey } from '../../lib/ime';
 import { isReplayed } from '../../lib/keys';
-import { onAnyJob } from '../../stores/jobsStore';
-import { useFontCompareStore } from '../fontCompare/fontCompareStore';
-import { useTriageStore } from '../triage/triageStore';
-import {
-  NEAR_DUP_THRESHOLDS,
-  type NearDupThreshold,
-  registerNearDupPeerClosers,
-  useNearDupStore,
-} from './nearDupStore';
+import { NEAR_DUP_THRESHOLDS, type NearDupThreshold, useNearDupStore } from './nearDupStore';
 import styles from './NearDupOverlay.module.css';
 
 const t = ja.nearDup;
@@ -31,12 +23,6 @@ const THRESHOLD_LABELS: Record<NearDupThreshold, string> = {
   6: t.thresholdStandard,
   8: t.thresholdWide,
 };
-
-// 循環依存なしで Triage / Font Compare と相互排他にする
-registerNearDupPeerClosers(() => {
-  useTriageStore.getState().closeTriage();
-  useFontCompareStore.getState().closeCompare();
-});
 
 function collectTabStops(root: HTMLElement): {
   inside: HTMLElement[];
@@ -266,7 +252,6 @@ export function NearDupOverlay() {
   const setIncludeLowVar = useNearDupStore((s) => s.setIncludeLowVar);
   const refreshStatus = useNearDupStore((s) => s.refreshStatus);
   const loadGroups = useNearDupStore((s) => s.loadGroups);
-  const handlePhashJobEvent = useNearDupStore((s) => s.handlePhashJobEvent);
   const startBackfill = useNearDupStore((s) => s.startBackfill);
   const groupIntoSetUnit = useNearDupStore((s) => s.groupIntoSetUnit);
   const dismissGroup = useNearDupStore((s) => s.dismissGroup);
@@ -306,10 +291,11 @@ export function NearDupOverlay() {
     wasOpenRef.current = open;
   }, [open]);
 
-  // アンマウント時のフォーカス復元
+  // アンマウント時のフォーカス復元（StrictMode の再マウント時に再フォーカスできるようフラグも戻す）
   useEffect(() => {
     return () => {
       if (wasOpenRef.current) {
+        wasOpenRef.current = false;
         const opener = openerRef.current;
         openerRef.current = null;
         if (opener && opener.isConnected) {
@@ -342,16 +328,6 @@ export function NearDupOverlay() {
       }
     }
   }, [open, openSeq, threshold, includeLowVar, groups, virtualizer]);
-
-  // jobsStore の onAnyJob 経由で sessionId 隔離済みの phash 進捗を受ける（running 中は DB 全走査しない）
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-    return onAnyJob((event) => {
-      handlePhashJobEvent(event);
-    });
-  }, [open, handlePhashJobEvent]);
 
   // フォーカストラップ（通知 Undo 含む）＋上位オーバーレイに譲る Escape
   useEffect(() => {

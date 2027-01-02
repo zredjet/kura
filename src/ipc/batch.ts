@@ -9,14 +9,12 @@ import {
   type BatchGroupDto,
   type BatchModeDto,
   type BatchPrecheckDto,
-  type BatchPrecheckProgress,
   type BatchRequestDto,
   type BatchResultDto_Serialize,
   type BatchRowDto,
   type BoundExampleDto,
   commands,
   type DiskEstimateDto,
-  events,
   type LossDto,
   type LossGroupDto,
   type MergeRequestDto,
@@ -27,7 +25,8 @@ import {
   type ShapeInfoDto,
   type SheetInfoDto,
   type SheetParams,
-} from './bindings';
+} from './generated/batch';
+import { type BatchPrecheckProgress, events } from './generated/events';
 import { unwrap } from './result';
 
 export type BatchResultDto = BatchResultDto_Serialize;

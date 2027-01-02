@@ -1,15 +1,16 @@
 use super::*;
 use crate::error::AppErrorCode;
-use kura_core::edit::editor::audio::handles::{AudioNodeView, Handle, HandleMode, Marks};
-use kura_core::edit::editor::audio::measure::{LoudnessState, LoudnessValues};
-use kura_core::edit::editor::audio::peaks::PeaksInfo;
-use kura_core::edit::editor::audio::spec::{SpecPortInfo, SpecRequest, SpecSide};
-use kura_core::edit::editor::audio::spec_average::{
+use kura_core::ml_worker::MlGenerator;
+use kura_editor_runtime::audio::handles::{AudioNodeView, Handle, HandleMode, Marks};
+use kura_editor_runtime::audio::measure::{LoudnessState, LoudnessValues};
+use kura_editor_runtime::audio::peaks::PeaksInfo;
+use kura_editor_runtime::audio::spec::{SpecPortInfo, SpecRequest, SpecSide};
+use kura_editor_runtime::audio::spec_average::{
     SpecAveragePhase, SpecAverageRequest, SpecAverageState, SpecAverageStatus, SpecAverageValues,
 };
-use kura_core::edit::editor::audio::spectro::{SpectroChannels, SpectroInfo, SpectroRequest};
-use kura_core::edit::editor::audio::timeline::SourcePiece;
-use kura_core::edit::editor::{
+use kura_editor_runtime::audio::spectro::{SpectroChannels, SpectroInfo, SpectroRequest};
+use kura_editor_runtime::audio::timeline::SourcePiece;
+use kura_editor_runtime::{
     AudioSourceInfo, AudioViewInfo, AudioViewport, ChainTarget, ChangedSpans, ChangedTiles,
     DisplayColorSpace, DocDelta, EditorError, FrameInfo, ImageViewInfo, LayerKind, LayerMode,
     LayerSummary, LayerThumbInfo, LayerThumbOutcome, LayerTree, MlRemoveBgTarget, MlSelectOutcome,
@@ -17,7 +18,6 @@ use kura_core::edit::editor::{
     SelectionOp, SelectionOpOutcome, SelectionRefineSummary, SelectionSummary, SourceInfo, Status,
     Step, StepOutcome, ViewInfo, ViewOutcome, Viewport,
 };
-use kura_core::ml_worker::MlGenerator;
 use kura_engine::Issue;
 use kura_engine::audio::spec::SpecChannel;
 use kura_engine::doc::{FormatChoice, NodeId, PortRef};
@@ -155,7 +155,7 @@ fn steps_are_read_from_the_front_json() {
     };
     assert_eq!(
         a.dynamics,
-        Some(kura_core::edit::editor::audio::dynamics::DynamicsRequest {
+        Some(kura_editor_runtime::audio::dynamics::DynamicsRequest {
             node: NodeId(3),
             width: 800,
             anchor: Some(4_800),
@@ -179,7 +179,7 @@ fn steps_are_read_from_the_front_json() {
     };
     assert_eq!(
         a.audition,
-        Some(kura_core::edit::editor::audio::audition::AuditionRequest {
+        Some(kura_editor_runtime::audio::audition::AuditionRequest {
             bypass: NodeId(4),
             spans: vec![(0, 65_536)],
         })
@@ -396,7 +396,7 @@ fn results_serialize_for_the_front() {
         },
         original_format: "heic".into(),
         pixel_art: false,
-        draft: kura_core::edit::editor::DraftInfo {
+        draft: kura_editor_runtime::DraftInfo {
             exists: false,
             fresh: true,
             updated_at: None,
@@ -524,7 +524,7 @@ fn results_serialize_for_the_front() {
                 wanted: 2,
                 built: 1,
             }),
-            dynamics: Some(kura_core::edit::editor::audio::dynamics::DynamicsInfo {
+            dynamics: Some(kura_editor_runtime::audio::dynamics::DynamicsInfo {
                 node: NodeId(3),
                 key: "00112233445566778899aabbccddeeff".into(),
                 rate: 48_000,
@@ -563,9 +563,9 @@ fn results_serialize_for_the_front() {
                 phase: SpecAveragePhase::Measuring { progress: 0.25 },
             }],
             audition_id: "fedcba9876543210".into(),
-            audition: Some(kura_core::edit::editor::audio::audition::AuditionInfo {
+            audition: Some(kura_editor_runtime::audio::audition::AuditionInfo {
                 node: NodeId(3),
-                phase: kura_core::edit::editor::audio::audition::AuditionPhase::Solving(0.5),
+                phase: kura_editor_runtime::audio::audition::AuditionPhase::Solving(0.5),
                 valid: vec![(0, 65_536)],
                 loudness: LoudnessState::Idle,
             }),
@@ -687,7 +687,7 @@ fn results_serialize_for_the_front() {
 /// 書ける形式の一覧の JSON の形（camelCase。保存できるものは形式の表の値。今の出力の形式と、書けない理由のツール）。
 #[test]
 fn formats_serialize_for_the_front() {
-    use kura_core::edit::editor::formats::formats_for;
+    use kura_editor_runtime::formats::formats_for;
     use kura_engine::codec::CodecSet;
     let shape = kura_engine::Shape::Audio {
         rate: 44_100,

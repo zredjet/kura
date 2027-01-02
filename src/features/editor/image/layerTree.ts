@@ -1,7 +1,7 @@
 /**
  * レイヤーツリー表示順・操作可否・階層跨ぎ D&D 計算の純粋関数（M22 段 6）。
  *
- * Rust 側 `kura-core/src/edit/editor/layers/{tree,ops,merge}.rs` と 1:1 の規則に従う：
+ * Rust 側 `kura-editor-runtime/src/layers/{tree,ops,merge}.rs` と 1:1 の規則に従う：
  * - 画面表示順は Photoshop / Pixelmator 標準の「上＝前面・下＝背面」。
  *   クリッピング子レイヤー（`chain.type === 'clip'`）は基底レイヤーの上（前面側）に `↳` 付きで並び、
  *   グループ子レイヤー（`chain.type === 'group'`）はグループ行の下にインデントして並ぶ。

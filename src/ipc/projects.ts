@@ -25,7 +25,7 @@ import {
   type UnresolvedAssetDto,
   type UnusedCandidateDto,
   type UnusedScanStatusDto,
-} from './bindings';
+} from './generated/projects';
 import { unwrap } from './result';
 
 export type {

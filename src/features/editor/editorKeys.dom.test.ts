@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { markReplayed } from '../../lib/keys';
 import { openSaveAs, requestCloseEditor, requestSave } from './editorSave';
+import './image/imageKind';
 import { handleEditorKey, handleEditorKeyUp, editorSelectAll } from './editorKeys';
 import {
   editorRedo,

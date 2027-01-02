@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/kura-core", "crates/kura-engine", "crates/kura-test-support", "crates/kura-engine-tests", "crates/kura-mac", "crates/kura-devtools", "crates/vorbis-tables", "crates/aac-tables", "src-tauri"]
+members = ["crates/kura-edit-contract", "crates/kura-core", "crates/kura-editor-runtime", "crates/kura-core-test-support", "crates/kura-engine", "crates/kura-test-support", "crates/kura-engine-tests", "crates/kura-mac", "crates/kura-devtools", "crates/vorbis-tables", "crates/aac-tables", "src-tauri"]
 
 [workspace.package]
 version = "0.4.0"
@@ -11,7 +11,10 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/zredjet/kura"
 
 [workspace.dependencies]
+kura-edit-contract = { path = "crates/kura-edit-contract" }
 kura-core = { path = "crates/kura-core" }
+kura-editor-runtime = { path = "crates/kura-editor-runtime" }
+kura-core-test-support = { path = "crates/kura-core-test-support" }
 kura-engine = { path = "crates/kura-engine" }
 kura-test-support = { path = "crates/kura-test-support" }
 kura-mac = { path = "crates/kura-mac" }

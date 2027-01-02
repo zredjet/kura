@@ -7,11 +7,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use kura_core::edit::EngineRuntime;
-use kura_core::edit::editor::{self, EditorEnv};
 use kura_core::edit::recipes::{self, EditorPick, RecipeSummary, StoredRecipe};
 use kura_core::edit::starter_recipes::{self, StarterMediaKind, StarterRecipeMeta};
 use kura_core::library::LibrarySession;
 use kura_core::time::now_ms;
+use kura_editor_runtime as editor;
+use kura_editor_runtime::EditorEnv;
 use kura_engine::Graph;
 use kura_engine::doc::NodeId;
 use kura_engine::recipe::{

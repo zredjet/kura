@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use kura_edit_contract::{ChainTarget, LayerKind, LayerMode};
 use kura_engine::budget::{Class, Lease, MemoryBudget, value_bytes};
 use kura_engine::codec::psd_write::{
     MAX_PSD_DIM, MAX_PSD_FILE_BYTES, PsdCanvasSpec, PsdEncoder, PsdGroupMeta, PsdLayerMeta,
@@ -35,10 +36,9 @@ use kura_engine::render::{InputValue, Plan};
 use kura_engine::value::{Image, ImageMeta, PixelFormat, Value};
 use kura_engine::{EngineError, Monitor, Shape};
 
-use crate::edit::editor::EditorError;
-use crate::edit::editor::layers::import::unfold_initial_layers;
-use crate::edit::editor::layers::tree::{ParsedLayer, ParsedTree, parse_graph, prune_unreachable};
-use crate::edit::editor::layers::{ChainTarget, LayerKind, LayerMode};
+use crate::edit::EditorError;
+use crate::edit::layer_import::unfold_initial_layers;
+use crate::edit::layer_tree::{ParsedLayer, ParsedTree, parse_graph, prune_unreachable};
 use crate::edit::save::{Flow, Saver, UnitCx};
 use crate::edit::{EngineRuntime, EngineServices, batch, from_engine, versions};
 use crate::import::{format_id, hash_file};
@@ -596,7 +596,7 @@ fn resolve_output_meta(
 /// ② `Primary` から最下層背景 `layer.blend`（`composite == Over` かつ `offset == (0, 0)`）に至る
 /// 経路の全有効ノードも `SpaceMap::Identity` である場合に限り継承する（同寸幾何変換・背景移動時の過剰復活を防止）。
 /// 補完によって `meta` が変化しなかった場合は `None` を返す（通常編集や無メタデータ画像では `output_meta_resolved = false` のまま不変）。
-pub(crate) fn resolve_save_output_meta(
+pub fn resolve_save_output_meta(
     graph: &Graph,
     plan: &Plan,
     output: OutputId,

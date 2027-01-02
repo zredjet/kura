@@ -11,7 +11,14 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname, isAbsolute, join, normalize, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -748,27 +755,89 @@ function renderSpecIndex(currentSpecs, specRegistry) {
   return lines.join('\n');
 }
 
+function assertSafeDirWithinRoot(root, relSegments) {
+  const realRoot = realpathSync(root);
+  let cur = root;
+  for (let i = 0; i < relSegments.length; i++) {
+    cur = join(cur, relSegments[i]);
+    const relLabel = relSegments.slice(0, i + 1).join('/');
+    let st;
+    try {
+      st = lstatSync(cur);
+    } catch (err) {
+      if (err && err.code === 'ENOENT') return null;
+      throw err;
+    }
+    if (st.isSymbolicLink()) {
+      throw new Error(`${relLabel}: シンボリックリンクは許可されていません`);
+    }
+    if (!st.isDirectory()) {
+      throw new Error(`${relLabel}: ディレクトリである必要があります`);
+    }
+  }
+  const realDir = realpathSync(cur);
+  if (realDir !== realRoot && !realDir.startsWith(`${realRoot}/`)) {
+    throw new Error(`${relSegments.join('/')}: リポジトリ外を参照しています`);
+  }
+  return cur;
+}
+
+/**
+ * `docs/current/` 配下の現行仕様 Markdown を再帰走査してリポジトリ相対パス一覧（ソート済み）を返す。
+ * 親ディレクトリを含むシンボリックリンク（壊れたリンク含む）はすべて拒否（fail-closed）し、
+ * 直下の `SPEC_INDEX.md`・`README.md` は除外する。
+ */
+export function listCurrentSpecFiles(root = ROOT) {
+  const curDir = assertSafeDirWithinRoot(root, ['docs', 'current']);
+  if (!curDir) return [];
+  const results = [];
+  const walk = (absDir, relPrefix) => {
+    for (const entry of readdirSync(absDir, { withFileTypes: true }).sort((a, b) =>
+      a.name.localeCompare(b.name),
+    )) {
+      const rel = `${relPrefix}/${entry.name}`;
+      const abs = join(absDir, entry.name);
+      if (entry.isSymbolicLink() || lstatSync(abs).isSymbolicLink()) {
+        throw new Error(`${rel}: シンボリックリンクは許可されていません`);
+      }
+      if (entry.isDirectory()) {
+        walk(abs, rel);
+      } else if (entry.isFile()) {
+        if (!entry.name.endsWith('.md')) continue;
+        if (rel === SPEC_INDEX_REL || rel === `${CURRENT_DIR_REL}/README.md`) continue;
+        results.push(rel);
+      }
+    }
+  };
+  walk(curDir, CURRENT_DIR_REL);
+  return results.sort();
+}
+
 export function loadWorkspaceDocsInput(root = ROOT) {
   const legacyContent = readFileSync(join(root, LEGACY_DECISIONS_REL), 'utf8');
 
   const structuredAdrFiles = {};
-  const decDir = join(root, DECISIONS_DIR_REL);
-  if (existsSync(decDir)) {
-    for (const name of readdirSync(decDir).sort()) {
-      if (!name.endsWith('.md') || name === 'INDEX.md' || name === 'README.md') continue;
+  const decDir = assertSafeDirWithinRoot(root, ['docs', 'decisions']);
+  if (decDir) {
+    for (const entry of readdirSync(decDir, { withFileTypes: true }).sort((a, b) =>
+      a.name.localeCompare(b.name),
+    )) {
+      const name = entry.name;
       const rel = `${DECISIONS_DIR_REL}/${name}`;
-      structuredAdrFiles[rel] = readFileSync(join(root, rel), 'utf8');
+      const abs = join(decDir, name);
+      if (entry.isSymbolicLink() || lstatSync(abs).isSymbolicLink()) {
+        throw new Error(`${rel}: シンボリックリンクは許可されていません`);
+      }
+      if (!entry.isFile() || !name.endsWith('.md') || name === 'INDEX.md' || name === 'README.md') {
+        continue;
+      }
+      structuredAdrFiles[rel] = readFileSync(abs, 'utf8');
     }
   }
 
   const currentSpecFiles = {};
-  const curDir = join(root, CURRENT_DIR_REL);
-  if (existsSync(curDir)) {
-    for (const name of readdirSync(curDir).sort()) {
-      if (!name.endsWith('.md') || name === 'SPEC_INDEX.md' || name === 'README.md') continue;
-      const rel = `${CURRENT_DIR_REL}/${name}`;
-      currentSpecFiles[rel] = readFileSync(join(root, rel), 'utf8');
-    }
+  for (const rel of listCurrentSpecFiles(root)) {
+    currentSpecFiles[rel] = readFileSync(join(root, rel), 'utf8');
   }
 
   const allFiles = execFileSync(
@@ -821,7 +890,13 @@ export function loadWorkspaceDocsInput(root = ROOT) {
     const candidate = resolve(absRoot, p);
     const relCheck = relative(absRoot, candidate);
     if (relCheck === '' || relCheck.startsWith('..') || isAbsolute(relCheck)) return false;
-    return existsSync(candidate);
+    if (!existsSync(candidate)) return false;
+    try {
+      const realCandidate = realpathSync(candidate);
+      return realCandidate === absRoot || realCandidate.startsWith(`${absRoot}/`);
+    } catch {
+      return false;
+    }
   };
 
   return {

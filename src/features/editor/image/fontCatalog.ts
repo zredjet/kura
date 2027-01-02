@@ -18,6 +18,7 @@ import {
   listSystemFonts,
   type SystemFontDto,
 } from '../../../ipc/fonts';
+import { onLibraryReset } from '../../../stores/libraryReset';
 
 export function fontErrorMessage(err: unknown): string {
   if (err instanceof Error && err.message) return err.message;
@@ -75,6 +76,8 @@ export function resetFontCatalog(): void {
   systemInFlight = null;
   useFontCatalogStore.setState({ ...INITIAL_STATE });
 }
+
+onLibraryReset(resetFontCatalog);
 
 /** ライブラリ内フォント一覧を取得する（`force` 偽かつ取得済みならキャッシュを即返す）。 */
 export function ensureLibraryFonts(force = false): Promise<LibraryFontDto[]> {

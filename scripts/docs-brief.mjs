@@ -1,13 +1,14 @@
 /**
- * AI / 開発者向け最小コンテキストブリーフ生成 CLI（ADR-299）。
+ * AI / 開発者向け最小コンテキストブリーフ生成 CLI（ADR-299・ADR-302）。
  *
- * 変更対象ファイルから、関連する現行仕様（`docs/current/`）・有効 ADR（`docs/decisions/`）・
- * 構造ラチェット上限（`scripts/ratchet-baselines.json`）・関連テストを 2〜5 KB（上限 4.5 KB）の
- * Markdown ブリーフに要約出力する。
+ * 変更対象ファイルまたは `--feature <domain>` から、関連する現行仕様（`docs/current/**`）・
+ * 有効 ADR（`docs/decisions/`）・推奨フォーカス検証コマンド・構造ラチェット上限（R1/R5/R8）・
+ * 関連テストを 4.5 KB 上限の Markdown ブリーフに要約出力する（節ごと上限配分で末尾欠落を防止）。
  *
  *   node scripts/docs-brief.mjs src/ipc/bench.ts Cargo.toml
  *   node scripts/docs-brief.mjs --diff
  *   node scripts/docs-brief.mjs --base main
+ *   node scripts/docs-brief.mjs --feature editor-audio
  */
 
 import { execFileSync } from 'node:child_process';
@@ -15,7 +16,8 @@ import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { parseCurrentSpec, parseStructuredAdr } from './docs-index.mjs';
+import { listCurrentSpecFiles, parseCurrentSpec, parseStructuredAdr } from './docs-index.mjs';
+import { loadFocusMap, matchFocusPattern, planChangedVerification } from './verify-focus.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 export const MAX_BRIEF_BYTES = 4500;
@@ -68,12 +70,40 @@ export function findRelatedTests(targetPaths, allRepoFiles) {
   return [...found].sort();
 }
 
-function summarizePaths(paths) {
-  if (paths.length === 0) return ['対象ファイル（0 件）: （なし）'];
-  if (paths.length <= MAX_LISTED_PATHS) {
-    return [`対象ファイル（${paths.length} 件）: ${paths.map((p) => `\`${p}\``).join(', ')}`];
+function sliceUtf8ToBytes(text, maxBytes) {
+  if (maxBytes <= 0) return '';
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text;
+  let out = '';
+  let bytes = 0;
+  for (const ch of text) {
+    const cb = Buffer.byteLength(ch, 'utf8');
+    if (bytes + cb > maxBytes) break;
+    out += ch;
+    bytes += cb;
   }
-  // 大規模差分ではディレクトリ別件数＋先頭サンプルで圧縮する
+  return out;
+}
+
+function summarizePaths(paths, requestedFeatures = [], maxLineBytes = 420) {
+  const prefix =
+    requestedFeatures.length > 0
+      ? [`対象ドメイン（\`--feature\`）: ${requestedFeatures.map((f) => `\`${f}\``).join(', ')}`]
+      : [];
+  if (paths.length === 0) return [...prefix, '対象ファイル（0 件）: （なし）'];
+
+  if (paths.length <= MAX_LISTED_PATHS) {
+    const singleLine = `対象ファイル（${paths.length} 件）: ${paths.map((p) => `\`${p}\``).join(', ')}`;
+    if (Buffer.byteLength(singleLine, 'utf8') <= maxLineBytes) {
+      return [...prefix, singleLine];
+    }
+    // 1 行に収まらない 9〜20 件は 1 行 1 パス形式（または上位領域要約）にして全欠落を防ぐ
+    const lines = [...prefix, `対象ファイル（${paths.length} 件）:`];
+    for (const p of paths) {
+      lines.push(`- \`${p}\``);
+    }
+    return lines;
+  }
+
   const byDir = new Map();
   for (const p of paths) {
     const segs = p.split('/');
@@ -82,42 +112,206 @@ function summarizePaths(paths) {
   }
   const topDirs = [...byDir.entries()]
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-    .slice(0, 8)
+    .slice(0, 6)
     .map(([d, n]) => `\`${d}\` (${n})`)
     .join(', ');
   const sample = paths
-    .slice(0, 8)
+    .slice(0, 4)
     .map((p) => `\`${p}\``)
     .join(', ');
   return [
+    ...prefix,
     `対象ファイル（${paths.length} 件・上位領域）: ${topDirs}`,
-    `先頭サンプル: ${sample} …ほか ${paths.length - 8} 件`,
+    `先頭サンプル: ${sample} …ほか ${paths.length - 4} 件`,
   ];
 }
 
-function truncateUtf8(text, maxBytes) {
-  const buf = Buffer.from(text, 'utf8');
-  if (buf.length <= maxBytes) return text;
-  const notice =
-    '\n…（4.5 KB 上限により末尾を省略しました。対象ファイルを絞って再実行してください）\n';
-  const budget = Math.max(256, maxBytes - Buffer.byteLength(notice, 'utf8'));
+function capSectionUtf8(text, maxBytes, notice) {
+  if (maxBytes <= 0) return '';
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text;
+  const suffix = `\n${notice}\n`;
+  const suffixBytes = Buffer.byteLength(suffix, 'utf8');
+  if (suffixBytes >= maxBytes) {
+    return sliceUtf8ToBytes(notice, maxBytes);
+  }
+  const budget = maxBytes - suffixBytes;
   const lines = text.split('\n');
   let out = '';
   for (const line of lines) {
     const next = out ? `${out}\n${line}` : line;
-    if (Buffer.byteLength(next, 'utf8') > budget) break;
+    if (Buffer.byteLength(next, 'utf8') > budget) {
+      if (!out) {
+        out = sliceUtf8ToBytes(line, budget);
+      }
+      break;
+    }
     out = next;
   }
-  return `${out}${notice}`;
+  return `${out}${suffix}`;
 }
 
-/** 変更ファイル群から最小ブリーフ Markdown を合成する（純粋関数・4.5 KB 上限）。 */
+function truncateUtf8(text, maxBytes) {
+  return capSectionUtf8(
+    text,
+    maxBytes,
+    '…（4.5 KB 上限により末尾を省略しました。対象ファイルを絞って再実行してください）',
+  );
+}
+
+/** `verify-focus-map.json` のドメイン名一覧から対象パスを展開する。 */
+export function expandFeaturePaths(featureNames, focusMap, allRepoFiles = []) {
+  const domains = focusMap?.domains ?? {};
+  const available = Object.keys(domains).sort();
+  const expanded = [];
+  for (const name of featureNames) {
+    if (!Object.hasOwn(domains, name)) {
+      throw new Error(`未知の --feature ドメインです: ${name}（候補: ${available.join(', ')}）`);
+    }
+    const spec = domains[name];
+    for (const pat of spec.paths ?? []) {
+      const patMatched = [];
+      for (const file of allRepoFiles) {
+        if (matchFocusPattern(file, pat)) patMatched.push(file);
+      }
+      if (patMatched.length > 0) {
+        expanded.push(...patMatched);
+      } else {
+        // テストや空リポジトリでも仕様・ラチェットと照合できるよう非グロブ接頭辞も補完する
+        const plain = pat.replace(/\*.*$/, '').replace(/\/+$/, '');
+        if (plain) expanded.push(plain);
+      }
+    }
+  }
+  return [...new Set(expanded)].sort();
+}
+
+function buildFocusSection(normalized, focusMap, requestedFeatures) {
+  const lines = ['## 推奨フォーカス検証コマンド', ''];
+  const uniqRequested = [...new Set(requestedFeatures)].sort();
+
+  if (!focusMap) {
+    if (uniqRequested.length > 0) {
+      lines.push(`- 開発反復: \`pnpm run verify:focus ${uniqRequested.join(' ')}\``);
+      lines.push('- 完了前最終ゲート: フル `/verify`（省略禁止）');
+    } else {
+      lines.push('- 差分自動検証: `pnpm run verify:changed`（最終ゲートはフル `/verify`）');
+    }
+    lines.push('');
+    return lines.join('\n');
+  }
+
+  if (normalized.length === 0) {
+    if (uniqRequested.length > 0) {
+      lines.push(`- 開発反復: \`pnpm run verify:focus ${uniqRequested.join(' ')}\``);
+      lines.push('- 完了前最終ゲート: フル `/verify`（省略禁止）');
+    } else {
+      lines.push('- 差分自動検証: `pnpm run verify:changed`（最終ゲートはフル `/verify`）');
+    }
+    lines.push('');
+    return lines.join('\n');
+  }
+
+  const plan = planChangedVerification(normalized, focusMap);
+  const matchedDomains = [...new Set([...(plan.plan?.domains ?? []), ...uniqRequested])].sort();
+
+  if (plan.escalated) {
+    const escalatedItems = [
+      ...(plan.escalatedPaths ?? []).map((e) => e.path),
+      ...(plan.unmatchedPaths ?? []),
+    ];
+    const reasonsPreview = escalatedItems
+      .slice(0, 4)
+      .map((p) => `\`${p}\``)
+      .join(', ');
+    const more = escalatedItems.length > 4 ? ` ほか ${escalatedItems.length - 4} 件` : '';
+    const hasHub = (plan.escalatedPaths ?? []).length > 0;
+    const hasUnmatched = (plan.unmatchedPaths ?? []).length > 0;
+    const label =
+      hasHub && hasUnmatched
+        ? '横断ハブ・未登録パス変更を検出'
+        : hasHub
+          ? '横断ハブ変更を検出'
+          : '未登録パス変更を検出';
+    lines.push(`- ${label}（${reasonsPreview}${more}）: **フル \`/verify\` を推奨**`);
+    if (matchedDomains.length > 0) {
+      lines.push(`- 該当ドメイン反復用: \`pnpm run verify:focus ${matchedDomains.join(' ')}\``);
+    }
+  } else if (matchedDomains.length > 0) {
+    lines.push(`- 開発反復: \`pnpm run verify:focus ${matchedDomains.join(' ')}\``);
+    lines.push('- 差分自動検証: `pnpm run verify:changed`（最終ゲートはフル `/verify`）');
+  } else {
+    lines.push('- 該当フォーカスドメインなし: `pnpm run verify:changed` またはフル `/verify`');
+  }
+  lines.push('');
+  return lines.join('\n');
+}
+
+function buildRatchetLines(normalized, baselines) {
+  const lineCounts = baselines?.lineCounts ?? {};
+  const coreMac = baselines?.coreMacosCfg ?? {};
+  const editorCoupling = baselines?.editorRuntimeCoreCoupling ?? {};
+
+  const entries = [];
+  for (const t of normalized) {
+    const r1 = Object.hasOwn(lineCounts, t) ? lineCounts[t] : null;
+    const r5 = Object.hasOwn(coreMac, t) ? coreMac[t] : null;
+    const r8 = Object.hasOwn(editorCoupling, t) ? editorCoupling[t] : null;
+    if (r1 == null && r5 == null && r8 == null) continue;
+    const tags = [];
+    if (r1 != null) tags.push(`R1 行数上限 **${r1} 行**`);
+    if (r5 != null) tags.push(`R5 macOS cfg 上限 **${r5} 件**`);
+    if (r8 != null) tags.push(`R8 DB/Library 結合上限 **${r8} 件**`);
+    entries.push({
+      path: t,
+      hasR1: r1 != null,
+      hasR5: r5 != null,
+      hasR8: r8 != null,
+      line: `- \`${t}\`: ${tags.join(' / ')}（純増禁止）`,
+    });
+  }
+
+  const ratchetLines = ['## 構造ラチェット上限（該当ファイル）', ''];
+  if (entries.length === 0) {
+    ratchetLines.push(
+      '- 既存超過ベースライン該当なし（新規上限: Rust 本番 800 / Rust テスト 1000 / TS 本番 500 / TS テスト 800 / 新規 docs 300）。',
+    );
+    ratchetLines.push('');
+    return ratchetLines;
+  }
+
+  // R5 / R8 該当ファイルが大量の R1 ファイルに埋もれないよう優先表示し、省略時はカテゴリ別残数を明示する
+  const prioritized = [
+    ...entries.filter((e) => e.hasR5 || e.hasR8),
+    ...entries.filter((e) => !e.hasR5 && !e.hasR8),
+  ];
+  const shown = prioritized.slice(0, MAX_RATCHET_NOTES);
+  const omitted = prioritized.slice(MAX_RATCHET_NOTES);
+  for (const e of shown) {
+    ratchetLines.push(e.line);
+  }
+  if (omitted.length > 0) {
+    const omitParts = [];
+    const r1Omit = omitted.filter((e) => e.hasR1).length;
+    const r5Omit = omitted.filter((e) => e.hasR5).length;
+    const r8Omit = omitted.filter((e) => e.hasR8).length;
+    if (r1Omit > 0) omitParts.push(`R1=${r1Omit}`);
+    if (r5Omit > 0) omitParts.push(`R5=${r5Omit}`);
+    if (r8Omit > 0) omitParts.push(`R8=${r8Omit}`);
+    ratchetLines.push(`- …ほか ${omitted.length} ファイル（${omitParts.join(', ')}）`);
+  }
+  ratchetLines.push('');
+  return ratchetLines;
+}
+
+/** 変更ファイル群から最小ブリーフ Markdown を合成する（純粋関数・節ごと上限配分・4.5 KB 上限）。 */
 export function synthesizeBrief({
   targetPaths,
   currentSpecs,
   structuredAdrs,
   baselines,
   allRepoFiles = [],
+  focusMap = null,
+  requestedFeatures = [],
   maxBytes = MAX_BRIEF_BYTES,
 }) {
   const normalized = [...new Set(targetPaths.map((p) => p.replace(/^\.\//, '')))].sort();
@@ -140,82 +334,101 @@ export function synthesizeBrief({
         matchedSpecAdrIds.has(adr.id)),
   );
 
-  const ratchetNotes = [];
-  const lineCounts = baselines?.lineCounts ?? {};
-  const coreMac = baselines?.coreMacosCfg ?? {};
-  for (const t of normalized) {
-    if (lineCounts[t] != null) {
-      ratchetNotes.push(`- \`${t}\`: R1 行数ベースライン上限 **${lineCounts[t]} 行**（純増禁止）`);
-    }
-    if (coreMac[t] != null) {
-      ratchetNotes.push(`- \`${t}\`: R5 macOS cfg 上限 **${coreMac[t]} 件**`);
-    }
-  }
-
   const relatedTests = findRelatedTests(normalized, allRepoFiles);
 
-  const lines = ['# Kura 変更コンテキストブリーフ', '', ...summarizePaths(normalized), ''];
+  // maxBytes が既定 4.5 KB より小さい場合も比率で縮小し、末尾のラチェット節が欠落しないよう配分する
+  const scale = Math.min(1, Math.max(0.2, maxBytes / MAX_BRIEF_BYTES));
+  const headerBudget = Math.floor(550 * scale);
+  const focusBudget = Math.floor(450 * scale);
+  const ratchetBudget = Math.floor(950 * scale);
+  const testBudget = Math.floor(600 * scale);
+  const adrBudget = Math.floor(800 * scale);
 
-  lines.push('## 該当する現行仕様（`docs/current/`）', '');
-  if (matchedSpecs.length === 0) {
-    lines.push(
-      '- 直接一致する `docs/current/` 仕様はありません（`CLAUDE.md` および関連 `docs/*.md` を確認してください）。',
-    );
+  const headerRaw = [
+    '# Kura 変更コンテキストブリーフ',
+    '',
+    ...summarizePaths(normalized, requestedFeatures, Math.max(160, headerBudget - 120)),
+    '',
+  ].join('\n');
+  const headerSec = capSectionUtf8(headerRaw, headerBudget, '…（対象ファイル一覧を省略）');
+
+  const focusSec = capSectionUtf8(
+    buildFocusSection(normalized, focusMap, requestedFeatures),
+    focusBudget,
+    '…（検証コマンドの一部を省略）',
+  );
+
+  const ratchetSec = capSectionUtf8(
+    buildRatchetLines(normalized, baselines).join('\n'),
+    ratchetBudget,
+    '- …（ラチェット上限の一部を省略）',
+  );
+
+  const testLines = ['## 関連テスト', ''];
+  if (relatedTests.length === 0) {
+    testLines.push('- 直接対応するテストファイルは検出されませんでした。');
   } else {
-    for (const s of matchedSpecs) {
-      lines.push(`### ${s.title}（\`${s.file}\`）`);
-      lines.push(`- 仕様 ID: ${s.specIds.map((id) => `\`${id}\``).join(', ')}`);
-      lines.push(`- 関連 ADR: ${s.adrs.join(', ') || '—'}`);
-      const headings = s.body
-        .split('\n')
-        .filter((l) => l.startsWith('## '))
-        .slice(0, 8);
-      for (const h of headings) {
-        lines.push(`  - ${h.replace(/^##\s+/, '')}`);
-      }
-      lines.push('');
+    for (const tf of relatedTests.slice(0, MAX_RELATED_TESTS)) {
+      testLines.push(`- \`${tf}\``);
+    }
+    if (relatedTests.length > MAX_RELATED_TESTS) {
+      testLines.push(`- …ほか ${relatedTests.length - MAX_RELATED_TESTS} 件`);
     }
   }
+  testLines.push('');
+  const testSec = capSectionUtf8(testLines.join('\n'), testBudget, '- …（関連テストの一部を省略）');
 
-  lines.push('## 関連する有効 ADR（`docs/decisions/`）', '');
+  const adrLines = ['## 関連する有効 ADR（`docs/decisions/`）', ''];
   if (matchedAdrs.length === 0) {
-    lines.push(
+    adrLines.push(
       '- 該当する構造化 ADR はありません（旧 ADR は `docs/decisions/INDEX.md` を検索してください）。',
     );
   } else {
     for (const a of matchedAdrs) {
-      lines.push(`- **${a.id}**（\`${a.file}\`, ${a.date}）: ${a.title}`);
+      adrLines.push(`- **${a.id}**（\`${a.file}\`, ${a.date}）: ${a.title}`);
     }
   }
-  lines.push('');
+  adrLines.push('');
+  const adrSec = capSectionUtf8(adrLines.join('\n'), adrBudget, '- …（関連 ADR の一部を省略）');
 
-  lines.push('## 関連テスト', '');
-  if (relatedTests.length === 0) {
-    lines.push('- 直接対応するテストファイルは検出されませんでした。');
-  } else {
-    for (const tf of relatedTests.slice(0, MAX_RELATED_TESTS)) {
-      lines.push(`- \`${tf}\``);
-    }
-    if (relatedTests.length > MAX_RELATED_TESTS) {
-      lines.push(`- …ほか ${relatedTests.length - MAX_RELATED_TESTS} 件`);
-    }
-  }
-  lines.push('');
+  // 残余予算を現行仕様セクションへ割り当て、全体が maxBytes 以内に収まるよう保証する
+  const fixedBytes =
+    Buffer.byteLength(headerSec, 'utf8') +
+    Buffer.byteLength(focusSec, 'utf8') +
+    Buffer.byteLength(adrSec, 'utf8') +
+    Buffer.byteLength(testSec, 'utf8') +
+    Buffer.byteLength(ratchetSec, 'utf8') +
+    32;
+  const specBudget = Math.max(Math.floor(240 * scale), maxBytes - fixedBytes);
 
-  lines.push('## 構造ラチェット上限（該当ファイル）', '');
-  if (ratchetNotes.length === 0) {
-    lines.push(
-      '- 既存超過ベースライン該当なし（新規上限: Rust 本番 800 / Rust テスト 1000 / TS 本番 500 / TS テスト 800 / 新規 docs 300）。',
+  const specLines = ['## 該当する現行仕様（`docs/current/`）', ''];
+  if (matchedSpecs.length === 0) {
+    specLines.push(
+      '- 直接一致する `docs/current/` 仕様はありません（`CLAUDE.md` および関連 `docs/*.md` を確認してください）。',
     );
   } else {
-    lines.push(...ratchetNotes.slice(0, MAX_RATCHET_NOTES));
-    if (ratchetNotes.length > MAX_RATCHET_NOTES) {
-      lines.push(`- …ほか ${ratchetNotes.length - MAX_RATCHET_NOTES} 件`);
+    for (const s of matchedSpecs) {
+      specLines.push(`### ${s.title}（\`${s.file}\`）`);
+      specLines.push(`- 仕様 ID: ${s.specIds.map((id) => `\`${id}\``).join(', ')}`);
+      specLines.push(`- 関連 ADR: ${s.adrs.join(', ') || '—'}`);
+      const headings = s.body
+        .split('\n')
+        .filter((l) => l.startsWith('## '))
+        .slice(0, 6);
+      for (const h of headings) {
+        specLines.push(`  - ${h.replace(/^##\s+/, '')}`);
+      }
+      specLines.push('');
     }
   }
-  lines.push('');
+  const specSec = capSectionUtf8(
+    specLines.join('\n'),
+    specBudget,
+    '- …（仕様詳細の一部を省略。`--feature` または対象ファイルを絞って再実行してください）',
+  );
 
-  return truncateUtf8(lines.join('\n'), maxBytes);
+  const assembled = [headerSec, focusSec, specSec, adrSec, testSec, ratchetSec].join('\n');
+  return truncateUtf8(assembled, maxBytes);
 }
 
 /**
@@ -239,9 +452,12 @@ export function parseGitStatusPorcelainZ(output) {
   return [...new Set(paths)].sort();
 }
 
-export function resolveTargetPaths(rawArgs, root = ROOT) {
+export function parseBriefArgs(rawArgs) {
   const args = rawArgs[0] === '--' ? rawArgs.slice(1) : rawArgs;
-  const targets = [];
+  let useDiff = false;
+  let baseRef = null;
+  const features = [];
+  const rawPaths = [];
   let afterDoubleDash = false;
 
   for (let i = 0; i < args.length; i++) {
@@ -251,47 +467,79 @@ export function resolveTargetPaths(rawArgs, root = ROOT) {
       continue;
     }
     if (!afterDoubleDash && a === '--diff') {
-      const out = execFileSync('git', ['status', '--porcelain=v1', '-z', '-uall'], {
-        cwd: root,
-        encoding: 'utf8',
-        maxBuffer: 32 * 1024 * 1024,
-      });
-      targets.push(...parseGitStatusPorcelainZ(out));
+      useDiff = true;
     } else if (!afterDoubleDash && a === '--base') {
       const ref = args[++i];
       if (!ref || ref.startsWith('-')) {
         throw new Error('--base には基準 ref（例: main）を指定してください');
       }
-      const mb = execFileSync('git', ['merge-base', '--', ref, 'HEAD'], {
-        cwd: root,
-        encoding: 'utf8',
-        maxBuffer: 1024 * 1024,
-      }).trim();
-      const out = execFileSync('git', ['diff', '--name-only', '-z', `${mb}..HEAD`], {
-        cwd: root,
-        encoding: 'utf8',
-        maxBuffer: 32 * 1024 * 1024,
-      });
-      targets.push(...out.split('\0').filter(Boolean));
+      baseRef = ref;
+    } else if (!afterDoubleDash && a === '--feature') {
+      const feat = args[++i];
+      if (!feat || feat.startsWith('-')) {
+        throw new Error('--feature にはドメイン名（例: editor-audio）を指定してください');
+      }
+      features.push(feat);
     } else if (!afterDoubleDash && a.startsWith('-')) {
       throw new Error(`未知のオプションです: ${a}`);
     } else {
-      const rel = a.startsWith('/') ? relative(root, a) : a;
-      targets.push(rel);
+      rawPaths.push(a);
     }
+  }
+  return { useDiff, baseRef, features, rawPaths };
+}
+
+function listExistingRepoFiles(root) {
+  return execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
+    cwd: root,
+    encoding: 'utf8',
+    maxBuffer: 32 * 1024 * 1024,
+  })
+    .split('\0')
+    .filter((p) => p.length > 0 && !p.startsWith('.claude/') && existsSync(join(root, p)));
+}
+
+export function resolveTargetPaths(rawArgs, root = ROOT, opts = {}) {
+  const { useDiff, baseRef, features, rawPaths } = parseBriefArgs(rawArgs);
+  const targets = [];
+
+  if (useDiff) {
+    const out = execFileSync('git', ['status', '--porcelain=v1', '-z', '-uall'], {
+      cwd: root,
+      encoding: 'utf8',
+      maxBuffer: 32 * 1024 * 1024,
+    });
+    targets.push(...parseGitStatusPorcelainZ(out));
+  }
+  if (baseRef) {
+    const mb = execFileSync('git', ['merge-base', '--', baseRef, 'HEAD'], {
+      cwd: root,
+      encoding: 'utf8',
+      maxBuffer: 1024 * 1024,
+    }).trim();
+    const out = execFileSync('git', ['diff', '--name-only', '-z', `${mb}..HEAD`], {
+      cwd: root,
+      encoding: 'utf8',
+      maxBuffer: 32 * 1024 * 1024,
+    });
+    targets.push(...out.split('\0').filter(Boolean));
+  }
+  if (features.length > 0) {
+    const focusMap = opts.focusMap ?? loadFocusMap(root);
+    const repoFiles = opts.allRepoFiles ?? listExistingRepoFiles(root);
+    targets.push(...expandFeaturePaths(features, focusMap, repoFiles));
+  }
+  for (const p of rawPaths) {
+    const rel = p.startsWith('/') ? relative(root, p) : p;
+    targets.push(rel);
   }
   return [...new Set(targets)].sort();
 }
 
 function loadDocsData(root = ROOT) {
   const currentSpecs = [];
-  const curDir = join(root, 'docs/current');
-  if (existsSync(curDir)) {
-    for (const name of readdirSync(curDir).sort()) {
-      if (!name.endsWith('.md') || name === 'SPEC_INDEX.md' || name === 'README.md') continue;
-      const rel = `docs/current/${name}`;
-      currentSpecs.push(parseCurrentSpec(rel, readFileSync(join(root, rel), 'utf8')));
-    }
+  for (const rel of listCurrentSpecFiles(root)) {
+    currentSpecs.push(parseCurrentSpec(rel, readFileSync(join(root, rel), 'utf8')));
   }
 
   const structuredAdrs = [];
@@ -306,29 +554,37 @@ function loadDocsData(root = ROOT) {
 
   const basePath = join(root, 'scripts/ratchet-baselines.json');
   const baselines = existsSync(basePath) ? JSON.parse(readFileSync(basePath, 'utf8')) : {};
-  const allRepoFiles = execFileSync(
-    'git',
-    ['ls-files', '-z', '--cached', '--others', '--exclude-standard'],
-    { cwd: root, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 },
-  )
-    .split('\0')
-    .filter((p) => p.length > 0 && !p.startsWith('.claude/'));
+  const focusMap = existsSync(join(root, 'scripts/verify-focus-map.json'))
+    ? loadFocusMap(root)
+    : null;
+  const allRepoFiles = listExistingRepoFiles(root);
 
-  return { currentSpecs, structuredAdrs, baselines, allRepoFiles };
+  return { currentSpecs, structuredAdrs, baselines, focusMap, allRepoFiles };
 }
 
 function main() {
   const rawArgs = process.argv.slice(2);
   const args = rawArgs[0] === '--' ? rawArgs.slice(1) : rawArgs;
   if (args.length === 0 || args.includes('--help') || args.includes('-h')) {
-    console.log('使い方: node scripts/docs-brief.mjs [--diff] [--base <ref>] [<path>...]');
+    console.log(
+      '使い方: node scripts/docs-brief.mjs [--diff] [--base <ref>] [--feature <domain>] [<path>...]',
+    );
     return;
   }
   try {
-    const targetPaths = resolveTargetPaths(args, ROOT);
-    const { currentSpecs, structuredAdrs, baselines, allRepoFiles } = loadDocsData(ROOT);
+    const parsed = parseBriefArgs(args);
+    const { currentSpecs, structuredAdrs, baselines, focusMap, allRepoFiles } = loadDocsData(ROOT);
+    const targetPaths = resolveTargetPaths(args, ROOT, { focusMap, allRepoFiles });
     process.stdout.write(
-      synthesizeBrief({ targetPaths, currentSpecs, structuredAdrs, baselines, allRepoFiles }),
+      synthesizeBrief({
+        targetPaths,
+        currentSpecs,
+        structuredAdrs,
+        baselines,
+        allRepoFiles,
+        focusMap,
+        requestedFeatures: parsed.features,
+      }),
     );
   } catch (err) {
     console.error(`docs:brief エラー: ${err.message}`);

@@ -1,14 +1,14 @@
 //! エディタ出力 DTO（状態・差分・表示・比較・レイヤーツリー・保存/バージョン・ヒストグラム・水平線・`edit_ops()`）。
 
 use kura_core::edit::HorizonSuggestion;
-use kura_core::edit::editor::{
-    self, ChangedTiles, CompareViewOutcome, DisplayColorSpace, DisplayHistogram, DocDelta,
-    DraftInfo, EditorError, FrameInfo, HistogramTarget, ImageCompare, ImageCompareMapping,
-    ImageCompareView, ImageNodeInfo, ImageViewInfo, LayerImportWarning, LayerSummary, LayerTree,
-    NodeSummary, Opened, Problem, ProblemCode, Rejected, Sampled, SaveStarted, SourceInfo, Status,
+use kura_core::edit::save::{PendingSave, PendingSaveMode};
+use kura_editor_runtime::{
+    ChangedTiles, CompareViewOutcome, DisplayColorSpace, DisplayHistogram, DocDelta, DraftInfo,
+    EditorError, FrameInfo, HistogramTarget, ImageCompare, ImageCompareMapping, ImageCompareView,
+    ImageNodeInfo, ImageViewInfo, LayerImportWarning, LayerSummary, LayerTree, NodeSummary, Opened,
+    Problem, ProblemCode, RecipeSample, Rejected, Sampled, SaveStarted, SourceInfo, Status,
     StepOutcome, UnmanagedColorProfile, VersionSummary, ViewInfo, ViewOutcome,
 };
-use kura_core::edit::save::{PendingSave, PendingSaveMode};
 use kura_engine::Issue;
 use kura_engine::doc::{NodeId, NodeMeta, OutputSpec, PortRef};
 use kura_engine::op::OpDescriptor;
@@ -824,8 +824,8 @@ pub struct EditRecipeDto {
     pub pre_steps: Vec<kura_engine::recipe::PreAnalysisStep>,
 }
 
-impl From<editor::RecipeSample> for EditRecipeDto {
-    fn from(r: editor::RecipeSample) -> Self {
+impl From<RecipeSample> for EditRecipeDto {
+    fn from(r: RecipeSample) -> Self {
         Self {
             id: r.id,
             name: r.name,

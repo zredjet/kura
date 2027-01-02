@@ -3,18 +3,17 @@
  * 一覧取得・利用者操作によるダウンロード／中止・オフラインローカル読込・削除・進捗イベント購読。
  */
 
+import { events, type MlModelProgressEvent } from './generated/events';
 import {
   type BuiltinVisionStatusDto,
   commands,
-  events,
   type MlModelActionKindDto,
   type MlModelEntryDto,
   type MlModelErrorDto,
-  type MlModelProgressEvent,
   type MlModelProgressPhaseDto,
   type MlModelsSnapshotDto,
   type MlModelStatusDto,
-} from './bindings';
+} from './generated/mlModels';
 import { unwrap } from './result';
 
 export type {

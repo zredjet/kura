@@ -1,7 +1,7 @@
 /**
  * レイヤー座標系・描画ルーティング判定・移動／軸平行拡大縮小の純粋計算（M22 段 5）。
  *
- * Rust 側の `kura-core/src/edit/editor/layers/{tree,ops}.rs` と 1:1 で一致する規則：
+ * Rust 側の `kura-editor-runtime/src/layers/{tree,ops}.rs` と 1:1 で一致する規則：
  * - 累積オフセット加算と `resizeNode` 禁止判定は `chain.type === 'group'` で属する祖先 `isolatedGroup` のみ
  *   （`chain.type === 'clip'` でぶら下がるクリップ子は基底 `isolatedGroup` の内側座標系ではないため絶対に加算・誤拒否しない）。
  * - `passThroughGroup` は配下の可視な移動可能子孫（`pixel`/`image`/`isolatedGroup` およびクリップ子）の合併矩形で

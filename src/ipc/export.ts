@@ -14,7 +14,7 @@ import {
   type PreviewNameDto,
   type SequenceScopeDto,
   type TagFrameOrderDto,
-} from './bindings';
+} from './generated/export';
 import { unwrap } from './result';
 
 export type {

@@ -19,7 +19,7 @@ import {
   type LicenseInputDto,
   type PermissionDto,
   type SharedDto,
-} from './bindings';
+} from './generated/credits';
 import { unwrap } from './result';
 
 export type {

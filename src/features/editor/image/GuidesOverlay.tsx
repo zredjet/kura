@@ -61,6 +61,7 @@ interface GuideDragState {
  */
 export function GuidesOverlay() {
   const openId = useEditorStore((s) => s.openId);
+  const phase = useEditorStore((s) => s.phase);
   const guides = useImageStore((s) => s.guides);
   const selectedGuideId = useImageStore((s) => s.selectedGuideId);
   const activeSnapLines = useImageStore((s) => s.activeSnapLines);
@@ -75,7 +76,6 @@ export function GuidesOverlay() {
   const mlBusy = useImageStore((s) => s.mlBusy !== null);
   const transformDraft = useImageStore((s) => s.transformDraft);
   const temporary = useImageStore((s) => s.temporary);
-
   const guidesVisible = useToolStore((s) => s.guidesVisible);
   const rulersVisible = useToolStore((s) => s.rulersVisible);
   const rulerUnit = useToolStore((s) => s.rulerUnit);
@@ -110,7 +110,7 @@ export function GuidesOverlay() {
 
   useEffect(
     () => (anyVisible ? editorController()?.subscribe(redraw) : undefined),
-    [openId, anyVisible],
+    [openId, phase, anyVisible],
   );
 
   // ドラッグ中に操作不能状態へ遷移したら必ず開始位置へロールバックし、選択も解除する（他オーバーレイのスナップ線は消さない）

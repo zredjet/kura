@@ -7,7 +7,7 @@ import {
   type NearDupGroupsDto,
   type NearDupItemDto,
   type NearDupStatusDto,
-} from './bindings';
+} from './generated/nearDup';
 import { unwrap } from './result';
 
 export type {

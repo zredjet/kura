@@ -2,15 +2,18 @@
 
 # 現行仕様（`SPEC-*`）自動逆引き索引
 
-- **現行仕様ドキュメント**: 2 件
-- **登録仕様 ID**: 11 件
+- **現行仕様ドキュメント**: 5 件
+- **登録仕様 ID**: 21 件
 
 ## 仕様ドキュメント一覧
 
 | ID | 状態 | 更新日 | タイトル | 仕様 ID | 関連 ADR |
 |---|---|---|---|---|---|
-| [ipc-boundaries](ipc-boundaries.md) | `active` | 2027-01-02 | フロントエンド IPC 境界と bindings.ts アクセス規約 | `SPEC-IPC-001`, `SPEC-IPC-002`, `SPEC-IPC-003`, `SPEC-IPC-004` | ADR-298, ADR-299 |
-| [workspace-build-test](workspace-build-test.md) | `active` | 2027-01-02 | ワークスペース構成・テスト高速化・構造ラチェット運用 | `SPEC-DEV-001`, `SPEC-DEV-002`, `SPEC-DEV-003`, `SPEC-DEV-004`, `SPEC-DEV-005`, `SPEC-DEV-006`, `SPEC-DEV-007` | ADR-297, ADR-298 |
+| [editing-audio-and-layers](editing/audio-and-layers.md) | `active` | 2027-01-02 | 音声ソース・音声エディタ実行層・レイヤー DAG 規約 | `SPEC-EDIT-008`, `SPEC-EDIT-009`, `SPEC-EDIT-010` | ADR-301, ADR-302 |
+| [editing-runtime-and-session](editing/runtime-and-session.md) | `active` | 2027-01-02 | エディタ実行層・メモリ予算・プール・セッション・配信規約 | `SPEC-EDIT-001`, `SPEC-EDIT-002`, `SPEC-EDIT-003`, `SPEC-EDIT-004` | ADR-297, ADR-301, ADR-302 |
+| [editing-save-and-versions](editing/save-and-versions.md) | `active` | 2027-01-02 | 編集の保存・バージョン復元・GC・固定素材保護・一括加工規約 | `SPEC-EDIT-005`, `SPEC-EDIT-006`, `SPEC-EDIT-007` | ADR-301, ADR-302 |
+| [ipc-boundaries](ipc-boundaries.md) | `active` | 2027-01-02 | フロントエンド IPC 境界と生成バインディング（src/ipc/generated/）アクセス規約 | `SPEC-IPC-001`, `SPEC-IPC-002`, `SPEC-IPC-003`, `SPEC-IPC-004` | ADR-298, ADR-299, ADR-302 |
+| [workspace-build-test](workspace-build-test.md) | `active` | 2027-01-02 | ワークスペース構成・テスト高速化・構造ラチェット運用 | `SPEC-DEV-001`, `SPEC-DEV-002`, `SPEC-DEV-003`, `SPEC-DEV-004`, `SPEC-DEV-005`, `SPEC-DEV-006`, `SPEC-DEV-007` | ADR-297, ADR-298, ADR-300, ADR-301 |
 
 ## 仕様 ID 逆引き（コード・テスト・スクリプト参照）
 
@@ -23,7 +26,17 @@
 | `SPEC-DEV-005` | `active` | [workspace-build-test](workspace-build-test.md) | `scripts/check-test-budgets.mjs` |
 | `SPEC-DEV-006` | `active` | [workspace-build-test](workspace-build-test.md) | `crates/kura-mac/swift/Tests/KuraMacTests/MlBiRefNetTests.swift` |
 | `SPEC-DEV-007` | `active` | [workspace-build-test](workspace-build-test.md) | — |
-| `SPEC-IPC-001` | `active` | [ipc-boundaries](ipc-boundaries.md) | `scripts/check-ratchet.mjs` |
+| `SPEC-EDIT-001` | `active` | [editing-runtime-and-session](editing/runtime-and-session.md) | — |
+| `SPEC-EDIT-002` | `active` | [editing-runtime-and-session](editing/runtime-and-session.md) | `.claude/rules/engine.md` |
+| `SPEC-EDIT-003` | `active` | [editing-runtime-and-session](editing/runtime-and-session.md) | `.claude/rules/engine.md` |
+| `SPEC-EDIT-004` | `active` | [editing-runtime-and-session](editing/runtime-and-session.md) | `.claude/rules/engine.md` |
+| `SPEC-EDIT-005` | `active` | [editing-save-and-versions](editing/save-and-versions.md) | — |
+| `SPEC-EDIT-006` | `active` | [editing-save-and-versions](editing/save-and-versions.md) | — |
+| `SPEC-EDIT-007` | `active` | [editing-save-and-versions](editing/save-and-versions.md) | — |
+| `SPEC-EDIT-008` | `active` | [editing-audio-and-layers](editing/audio-and-layers.md) | — |
+| `SPEC-EDIT-009` | `active` | [editing-audio-and-layers](editing/audio-and-layers.md) | — |
+| `SPEC-EDIT-010` | `active` | [editing-audio-and-layers](editing/audio-and-layers.md) | — |
+| `SPEC-IPC-001` | `active` | [ipc-boundaries](ipc-boundaries.md) | `scripts/check-ratchet.mjs`<br>`src-tauri/src/ipc_split/mod.rs` |
 | `SPEC-IPC-002` | `active` | [ipc-boundaries](ipc-boundaries.md) | `src/ipc/queryConstants.ts` |
 | `SPEC-IPC-003` | `active` | [ipc-boundaries](ipc-boundaries.md) | `src/ipc/bench.test.ts`<br>`src/ipc/bench.ts` |
-| `SPEC-IPC-004` | `active` | [ipc-boundaries](ipc-boundaries.md) | `.claude/skills/verify/SKILL.md` |
+| `SPEC-IPC-004` | `active` | [ipc-boundaries](ipc-boundaries.md) | `.claude/skills/verify/SKILL.md`<br>`scripts/ipc-manifest-hash.mjs`<br>`scripts/ipc-manifest-hash.test.mjs`<br>`src-tauri/src/ipc_split/mod.rs` |

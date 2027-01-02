@@ -55,9 +55,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::editor::audio::auto_trim::{self, TrimDecision};
-use super::editor::layers::compute_ml_input_key;
-use super::editor::ml::{image_to_straight_rgba8, resolve_ml_color_space};
+use super::layer_tree::compute_ml_input_key;
 use super::ml_assets::{self, MlAssetHit, NewMlAsset};
 use super::save::{
     Base, Committed, Flow, GraphExtra, Mode, MultiInputSpec, MultiRead, Record, Saver, StreamCx,
@@ -65,6 +63,7 @@ use super::save::{
     read_stream_input, work_keys,
 };
 use super::services::{Durability, MlPriority};
+use super::shared::{image_to_straight_rgba8, resolve_ml_color_space, scan_silence_bulk};
 use super::work_pcm::WorkKey;
 use super::{
     EngineRuntime, EngineServices, anchors, drafts, from_engine, gc, recipes, store, versions,
@@ -76,6 +75,7 @@ use crate::library::{BlobPin, Library, ledger};
 use crate::ml_worker::wire::{MAX_DIM, MAX_PIXELS};
 use crate::ml_worker::{MlGenerator, MlMaskOutcome, MlMaskRequest, MlWorkerError};
 use crate::text::nfc;
+use kura_edit_contract::TrimDecision;
 
 /// BiRefNet モデルが利用できない理由（利用可能なら `None`）。
 /// `batch.rs` の事前チェック・実行時早期スキップと `precheck.rs` の両方で共有する。
@@ -2828,7 +2828,7 @@ impl BatchHandler {
                         },
                     )]);
                     let mut cache = kura_engine::render::cache::NodeCache::new(0);
-                    let decision = match auto_trim::scan_silence_bulk(
+                    let decision = match scan_silence_bulk(
                         runtime,
                         &plan,
                         &inputs,
@@ -3298,7 +3298,7 @@ impl Skip {
 }
 
 /// 素材の設定から結び付けの値（格子は `count` を除く。ピボット・試聴のループ・コマの時間）。
-pub(crate) fn facts_of(conn: &Connection, item: i64) -> Result<Facts> {
+pub fn facts_of(conn: &Connection, item: i64) -> Result<Facts> {
     let settings = crate::asset::get(conn, item)?.settings;
     Ok(Facts {
         grid: settings.grid.map(|g| GridParam {

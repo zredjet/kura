@@ -33,16 +33,16 @@ const HASH_CHUNK_BYTES: usize = 64 * 1024;
     target_os = "netbsd",
     target_os = "ios"
 ))]
-pub(crate) const O_NOFOLLOW: i32 = 0x0100;
+pub const O_NOFOLLOW: i32 = 0x0100;
 
 #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
-pub(crate) const O_NOFOLLOW: i32 = 0o100_000;
+pub const O_NOFOLLOW: i32 = 0o100_000;
 
 #[cfg(all(
     target_os = "linux",
     not(any(target_arch = "aarch64", target_arch = "arm"))
 ))]
-pub(crate) const O_NOFOLLOW: i32 = 0o400_000;
+pub const O_NOFOLLOW: i32 = 0o400_000;
 
 #[cfg(not(any(
     target_os = "macos",
@@ -52,7 +52,7 @@ pub(crate) const O_NOFOLLOW: i32 = 0o400_000;
     target_os = "ios",
     target_os = "linux"
 )))]
-pub(crate) const O_NOFOLLOW: i32 = 0;
+pub const O_NOFOLLOW: i32 = 0;
 
 /// Unix `O_NONBLOCK` フラグ（FIFO 差し替え時の `open()` 無限ブロックを防ぐ）。
 #[cfg(any(
@@ -62,10 +62,10 @@ pub(crate) const O_NOFOLLOW: i32 = 0;
     target_os = "netbsd",
     target_os = "ios"
 ))]
-pub(crate) const O_NONBLOCK: i32 = 0x0004;
+pub const O_NONBLOCK: i32 = 0x0004;
 
 #[cfg(target_os = "linux")]
-pub(crate) const O_NONBLOCK: i32 = 0o4000;
+pub const O_NONBLOCK: i32 = 0o4000;
 
 #[cfg(not(any(
     target_os = "macos",
@@ -75,7 +75,7 @@ pub(crate) const O_NONBLOCK: i32 = 0o4000;
     target_os = "ios",
     target_os = "linux"
 )))]
-pub(crate) const O_NONBLOCK: i32 = 0;
+pub const O_NONBLOCK: i32 = 0;
 
 /// 同期リンクの所有権種別。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

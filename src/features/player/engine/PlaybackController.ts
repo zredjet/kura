@@ -15,13 +15,10 @@ import type {
   SlotPhase,
 } from './types';
 
-/** 再生位置・画像の表示時間を進める間隔。 */
+/** 再生位置・画像の表示時間を進める間隔（ms）。 */
 export const TICK_MS = 200;
-/** プロキシの作成を待つあいだ、状態を確認する間隔。 */
 export const POLL_MS = 1500;
-/** 先に概要を取っておくスロット数（今のスロットの後ろ）。 */
 const LOOKAHEAD = 3;
-/** 先に decode しておく画像の数（docs/playlists.md §6.1）。 */
 const PRELOAD_IMAGES = 2;
 
 /** BGM 用の `<audio>`（クロスフェードのため 2 つ）。 */
@@ -32,18 +29,12 @@ interface Track {
 
 /** 再生の設定のうち、コントローラが使うもの。 */
 export interface ControllerPrefs {
-  /** 画像の間も直前の音楽を流す。 */
   throughImages: boolean;
-  /** 画像の間に音楽が終わったらループする。 */
   loop: boolean;
-  /** 画像の表示時間の既定値（キューに表示時間がないとき）。 */
   imageMs: number;
 }
 
-/**
- * 再生キューを順に再生する（docs/playlists.md §6）。並び替えのロジックは持たない。
- * 要素は `<video>`（画面に置くものを `attachVideo` で受け取る）、BGM 用の `<audio>` 2 つ、画像レイヤー（画面側）。
- */
+/** 再生キューを順に再生する（docs/playlists.md §6）。 */
 export class PlaybackController {
   private queue: Queue | null = null;
   private index = 0;
@@ -51,6 +42,7 @@ export class PlaybackController {
   private phase: SlotPhase = 'loading';
   private readonly items = new Map<number, ItemSummaryDto>();
   private video: MediaPort | null = null;
+  private pendingVideoItem: ItemSummaryDto | null = null;
   private readonly tracks: [Track, Track];
   private active: 0 | 1 = 0;
   private bgmStatus: BgmStatus = 'none';
@@ -122,22 +114,37 @@ export class PlaybackController {
     return () => this.recordedListeners.delete(listener);
   }
 
-  /** 画面に置いた `<video>` を受け取る。 */
+  /** 画面に置いた `<video>` を受け取る（着脱・差し替え時も再生位置と意図を保持して再接続する）。 */
   attachVideo(el: MediaPort | null): void {
-    if (this.video === el) {
-      return;
-    }
+    if (this.video === el) return;
     if (this.video) {
+      if (
+        this.currentKind() === 'video' &&
+        (this.phase === 'loading' || this.phase === 'playing')
+      ) {
+        this.pendingStartMs = this.currentMs();
+        this.pendingVideoItem = this.currentItem() ?? null;
+      }
+      this.video.pause();
       this.video.removeEventListener('ended', this.onVideoEnded);
       this.video.removeEventListener('error', this.onVideoError);
       this.video.removeEventListener('loadeddata', this.onVideoLoaded);
     }
     this.video = el;
-    if (el) {
-      el.volume = clampVolume(this.volume);
-      el.addEventListener('ended', this.onVideoEnded);
-      el.addEventListener('error', this.onVideoError);
-      el.addEventListener('loadeddata', this.onVideoLoaded);
+    if (!el) return;
+    el.volume = clampVolume(this.volume);
+    el.addEventListener('ended', this.onVideoEnded);
+    el.addEventListener('error', this.onVideoError);
+    el.addEventListener('loadeddata', this.onVideoLoaded);
+    const pending = this.pendingVideoItem;
+    if (
+      pending &&
+      this.currentItem()?.id === pending.id &&
+      (this.phase === 'loading' || this.phase === 'playing')
+    ) {
+      this.pendingVideoItem = null;
+      this.startMedia(pending);
+      if ((el as unknown as { readyState?: number }).readyState! >= 2) this.onLoaded(el);
     }
   }
 
@@ -210,6 +217,7 @@ export class PlaybackController {
   /** 再生を終え、今のスロットの再生報告の完了を待つ（ライブラリ切替直前の安全な終了用）。 */
   flushAndClose(): Promise<void> {
     this.enterToken += 1;
+    this.pendingVideoItem = null;
     const reported = this.leave();
     this.stopAll();
     this.queue = null;
@@ -220,13 +228,11 @@ export class PlaybackController {
     return reported ?? Promise.resolve();
   }
 
-  /**
-   * ライブラリ切替後のサイレント終了：再生報告を送らず、全セッション固有キャッシュ（items / attempts /
-   * forced / preloadedImages）をクリアし、進行中の fetchItems / poll を無効化する。
-   */
+  /** ライブラリ切替後のサイレント終了（全セッション固有キャッシュ破棄）。 */
   resetForLibrary(): void {
     this.sessionToken += 1;
     this.enterToken += 1;
+    this.pendingVideoItem = null;
     this.playedMs = 0;
     this.completed = false;
     this.stopAll();
@@ -347,11 +353,7 @@ export class PlaybackController {
     }
   }
 
-  /**
-   * 再生位置を変える（画像は表示した時間）。シークで飛ばした部分は再生時間に数えない。今のスロットの中だけ（0 と終わりの
-   * `guardMs` 手前で止める。トリムがあればトリムの終わりの手前。ADR-230）。コマ送りは自分で終わりの半コマ手前に
-   * 収めてから `guardMs` 0 で呼ぶ。
-   */
+  /** 再生位置を変える（ADR-230）。未接続の遅延 `<video>` に対しても開始位置を保持する。 */
   seek(ms: number, guardMs = END_GUARD_MS): void {
     const target = clampSeek(ms, this.endMs(), guardMs);
     if (target > this.positionMs) {
@@ -361,6 +363,8 @@ export class PlaybackController {
     if (media) {
       media.currentTime = target / 1000;
       this.lastMediaSec = target / 1000;
+    } else if (this.currentKind() === 'video') {
+      this.pendingStartMs = target;
     }
     this.positionMs = target;
     this.emit();
@@ -466,6 +470,7 @@ export class PlaybackController {
       return;
     }
     this.leave();
+    this.pendingVideoItem = null;
     const token = ++this.enterToken;
     this.index = index;
     this.pendingStartMs = Math.max(positionMs, queue.startMs[index] ?? 0);
@@ -544,11 +549,7 @@ export class PlaybackController {
     this.emit();
   }
 
-  /**
-   * 再生しない種類（フォント・3D）のスロットをスキップする。キューは Rust が除いて作るので、ここに来るのは万一のときだけ。
-   * 鳴らさず・報告せずに次のスロットへ進み、最後なら終わりにする（全体の繰り返しでも折り返さない。
-   * スキップするものだけのキューで回り続けないため）。
-   */
+  /** 再生しない種類（フォント・3D）のスロットをスキップする。 */
   private skipUnplayable(): void {
     const length = this.queue?.itemIds.length ?? 0;
     if (this.index + 1 < length) {
@@ -567,9 +568,7 @@ export class PlaybackController {
     }
     const unitId = queue.unitIds[this.index] ?? null;
     const item = this.items.get(itemId);
-    // 画像の「最後まで表示した」は、シークで先へ飛ばしたスロットでは該当しない（シークで終わりへ飛ばしただけで記録
-    // しない。再開・作り直しで途中から始めたスロットは、最後まで出せば該当する。1 曲リピートの判定の `completed` とは
-    // 分ける。ADR-230）
+    // 画像の完了判定はシークスキップを除外する（ADR-230）
     const completed = item?.kind === 'image' ? this.completed && !this.skipped : this.completed;
     const report = {
       itemId,
@@ -656,9 +655,10 @@ export class PlaybackController {
     if (item.kind === 'video') {
       const video = this.video;
       if (!video) {
-        this.phase = 'failed';
+        this.pendingVideoItem = item;
         return;
       }
+      this.pendingVideoItem = null;
       video.src = url;
       video.volume = clampVolume(this.volume);
       if (this.pendingStartMs > 0) {
@@ -1065,12 +1065,10 @@ function clampVolume(v: number): number {
   return Math.min(1, Math.max(0, v));
 }
 
-/** スロットの種類（再生しない種類・概要がまだないものは null）。 */
 function slotKindOf(item: ItemSummaryDto | undefined): SlotKind | null {
   return item && isPlayable(item.kind) ? item.kind : null;
 }
 
-/** 秒をミリ秒の整数にする（Rust には整数で渡す）。長さがわからなければ null。 */
 function finiteMs(sec: number): number | null {
   return Number.isFinite(sec) && sec > 0 ? Math.round(sec * 1000) : null;
 }

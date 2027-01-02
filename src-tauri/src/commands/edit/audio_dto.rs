@@ -1,10 +1,10 @@
 //! 音声エディタ DTO（表示要求・測定・スペクトル・ダイナミクス・EQ 限界と曲線・ゼロ交差スナップ）。
 
-use kura_core::edit::editor::audio::handles::{AudioNodeView, Marks};
-use kura_core::edit::editor::audio::measure::{LoudnessState, LoudnessValues};
-use kura_core::edit::editor::audio::peaks::PeaksInfo;
-use kura_core::edit::editor::audio::timeline::SourcePiece;
-use kura_core::edit::editor::{
+use kura_editor_runtime::audio::handles::{AudioNodeView, Marks};
+use kura_editor_runtime::audio::measure::{LoudnessState, LoudnessValues};
+use kura_editor_runtime::audio::peaks::PeaksInfo;
+use kura_editor_runtime::audio::timeline::SourcePiece;
+use kura_editor_runtime::{
     AudioLength, AudioSourceInfo, AudioViewInfo, AutoTrimSilenceOutcome, AutoTrimSilenceParams,
     ChangedSpans, DEFAULT_MAX_BANDS, DEFAULT_MAX_GAIN_DB, DEFAULT_STRENGTH, EqMatchReference,
     EqMatchRequest, EqMatchResult,
@@ -92,9 +92,9 @@ pub struct EditAuditionDto {
     pub loudness: EditLoudnessStateDto,
 }
 
-impl From<kura_core::edit::editor::audio::audition::AuditionInfo> for EditAuditionDto {
-    fn from(a: kura_core::edit::editor::audio::audition::AuditionInfo) -> Self {
-        use kura_core::edit::editor::audio::audition::AuditionPhase;
+impl From<kura_editor_runtime::audio::audition::AuditionInfo> for EditAuditionDto {
+    fn from(a: kura_editor_runtime::audio::audition::AuditionInfo) -> Self {
+        use kura_editor_runtime::audio::audition::AuditionPhase;
         Self {
             node: a.node.0,
             phase: match a.phase {
@@ -124,7 +124,7 @@ pub enum EditMeasureTargetDto {
     Audition,
 }
 
-impl From<EditMeasureTargetDto> for kura_core::edit::editor::audio::measure::MeasureTarget {
+impl From<EditMeasureTargetDto> for kura_editor_runtime::audio::measure::MeasureTarget {
     fn from(t: EditMeasureTargetDto) -> Self {
         match t {
             EditMeasureTargetDto::Output => Self::Output,
@@ -176,7 +176,7 @@ pub enum EditSpecSideDto {
     Output,
 }
 
-impl From<EditSpecSideDto> for kura_core::edit::editor::audio::spec::SpecSide {
+impl From<EditSpecSideDto> for kura_editor_runtime::audio::spec::SpecSide {
     fn from(s: EditSpecSideDto) -> Self {
         match s {
             EditSpecSideDto::Input => Self::Input,
@@ -185,9 +185,9 @@ impl From<EditSpecSideDto> for kura_core::edit::editor::audio::spec::SpecSide {
     }
 }
 
-impl From<kura_core::edit::editor::audio::spec::SpecSide> for EditSpecSideDto {
-    fn from(s: kura_core::edit::editor::audio::spec::SpecSide) -> Self {
-        use kura_core::edit::editor::audio::spec::SpecSide;
+impl From<kura_editor_runtime::audio::spec::SpecSide> for EditSpecSideDto {
+    fn from(s: kura_editor_runtime::audio::spec::SpecSide) -> Self {
+        use kura_editor_runtime::audio::spec::SpecSide;
         match s {
             SpecSide::Input => Self::Input,
             SpecSide::Output => Self::Output,
@@ -217,7 +217,7 @@ pub enum EditSpectroChannelsDto {
     One { channel: EditSpecChannelDto },
 }
 
-impl From<EditSpectroChannelsDto> for kura_core::edit::editor::audio::spectro::SpectroChannels {
+impl From<EditSpectroChannelsDto> for kura_editor_runtime::audio::spectro::SpectroChannels {
     fn from(c: EditSpectroChannelsDto) -> Self {
         match c {
             EditSpectroChannelsDto::Split {} => Self::Split,
@@ -563,7 +563,7 @@ pub struct EditSpecAverageRequestDto {
 }
 
 impl From<EditSpecAverageRequestDto>
-    for kura_core::edit::editor::audio::spec_average::SpecAverageRequest
+    for kura_editor_runtime::audio::spec_average::SpecAverageRequest
 {
     fn from(r: EditSpecAverageRequestDto) -> Self {
         Self {
@@ -576,10 +576,10 @@ impl From<EditSpecAverageRequestDto>
     }
 }
 
-impl From<kura_core::edit::editor::audio::spec_average::SpecAverageRequest>
+impl From<kura_editor_runtime::audio::spec_average::SpecAverageRequest>
     for EditSpecAverageRequestDto
 {
-    fn from(r: kura_core::edit::editor::audio::spec_average::SpecAverageRequest) -> Self {
+    fn from(r: kura_editor_runtime::audio::spec_average::SpecAverageRequest) -> Self {
         Self {
             node: r.node.map(|n| n.0),
             side: r.side.into(),
@@ -609,9 +609,9 @@ pub enum EditSpecAverageDto {
     },
 }
 
-impl From<kura_core::edit::editor::audio::spec_average::SpecAverageState> for EditSpecAverageDto {
-    fn from(s: kura_core::edit::editor::audio::spec_average::SpecAverageState) -> Self {
-        use kura_core::edit::editor::audio::spec_average::SpecAverageState;
+impl From<kura_editor_runtime::audio::spec_average::SpecAverageState> for EditSpecAverageDto {
+    fn from(s: kura_editor_runtime::audio::spec_average::SpecAverageState) -> Self {
+        use kura_editor_runtime::audio::spec_average::SpecAverageState;
         match s {
             SpecAverageState::Measuring { progress } => Self::Measuring { progress },
             SpecAverageState::Ready(v) => Self::Ready {
@@ -644,11 +644,11 @@ pub struct EditSpecAverageStatusDto {
     pub phase: EditSpecAveragePhaseDto,
 }
 
-impl From<kura_core::edit::editor::audio::spec_average::SpecAverageStatus>
+impl From<kura_editor_runtime::audio::spec_average::SpecAverageStatus>
     for EditSpecAverageStatusDto
 {
-    fn from(s: kura_core::edit::editor::audio::spec_average::SpecAverageStatus) -> Self {
-        use kura_core::edit::editor::audio::spec_average::SpecAveragePhase;
+    fn from(s: kura_editor_runtime::audio::spec_average::SpecAverageStatus) -> Self {
+        use kura_editor_runtime::audio::spec_average::SpecAveragePhase;
         Self {
             request: s.request.into(),
             key: s.key,
@@ -690,8 +690,8 @@ pub struct EditSpecPortDto {
     pub pending: bool,
 }
 
-impl From<kura_core::edit::editor::audio::spec::SpecPortInfo> for EditSpecPortDto {
-    fn from(p: kura_core::edit::editor::audio::spec::SpecPortInfo) -> Self {
+impl From<kura_editor_runtime::audio::spec::SpecPortInfo> for EditSpecPortDto {
+    fn from(p: kura_editor_runtime::audio::spec::SpecPortInfo) -> Self {
         Self {
             node: p.node.map(|n| n.0),
             side: p.side.into(),
@@ -743,8 +743,8 @@ pub struct EditSpectroDto {
     pub built: u64,
 }
 
-impl From<kura_core::edit::editor::audio::spectro::SpectroInfo> for EditSpectroDto {
-    fn from(p: kura_core::edit::editor::audio::spectro::SpectroInfo) -> Self {
+impl From<kura_editor_runtime::audio::spectro::SpectroInfo> for EditSpectroDto {
+    fn from(p: kura_editor_runtime::audio::spectro::SpectroInfo) -> Self {
         Self {
             node: p.node.map(|n| n.0),
             side: p.side.into(),
@@ -842,8 +842,8 @@ pub struct EditDbRangeDto {
     pub high: i16,
 }
 
-impl From<kura_core::edit::editor::audio::dynamics::DynamicsInfo> for EditDynamicsDto {
-    fn from(d: kura_core::edit::editor::audio::dynamics::DynamicsInfo) -> Self {
+impl From<kura_editor_runtime::audio::dynamics::DynamicsInfo> for EditDynamicsDto {
+    fn from(d: kura_editor_runtime::audio::dynamics::DynamicsInfo) -> Self {
         Self {
             node: d.node.0,
             key: d.key,

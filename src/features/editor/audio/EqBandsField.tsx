@@ -4,7 +4,7 @@ import { PlusIcon } from '../../../components/icons/PlusIcon';
 import { Select } from '../../../components/Select/Select';
 import { Switch } from '../../../components/Switch/Switch';
 import { ja } from '../../../i18n/ja';
-import { EQ_LIMITS } from '../../../ipc/edit';
+import { EQ_LIMITS } from '../../../ipc/editConstants';
 import editorStyles from '../Editor.module.css';
 import { useEditorStore } from '../editorStore';
 import styles from './Audio.module.css';

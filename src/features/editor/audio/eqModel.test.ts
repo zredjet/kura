@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { EQ_LIMITS } from '../../../ipc/edit';
+import { EQ_LIMITS } from '../../../ipc/editConstants';
 import {
   approxCompatible,
   bandPoint,

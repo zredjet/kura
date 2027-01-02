@@ -4,7 +4,7 @@ import {
   type ImportOptionsDto,
   type ImportPreviewDto,
   type ImportResultDto,
-} from './bindings';
+} from './generated/import';
 import { unwrap } from './result';
 
 export type { DuplicatePolicyDto, ImportOptionsDto, ImportPreviewDto, ImportResultDto };

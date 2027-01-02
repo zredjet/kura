@@ -1,15 +1,7 @@
 import { useEffect } from 'react';
 
+import { isDownloadsShortcutBlocked } from '../../app/overlayGuard';
 import { useViewStore } from '../../stores/viewStore';
-
-/** シート・メニュー・シアター・画像エディタ・トリアージ・フォント比較・類似整理が開いているか（そのあいだは画面を替えない）。 */
-function isBlocked(): boolean {
-  return (
-    document.querySelector(
-      '[data-sheet], [role="menu"], [data-theater], [data-editor], [data-triage], [data-font-compare], [data-near-dup]',
-    ) !== null
-  );
-}
 
 /** ⌘⇧D でダウンロードの画面を開く（design.md §6）。 */
 export function useDownloadsShortcut(): void {
@@ -21,7 +13,7 @@ export function useDownloadsShortcut(): void {
         !e.altKey &&
         !e.ctrlKey &&
         e.key.toLowerCase() === 'd' &&
-        !isBlocked()
+        !isDownloadsShortcutBlocked()
       ) {
         e.preventDefault();
         useViewStore.getState().openDownloads();

@@ -1,4 +1,9 @@
-import { commands, type Appearance, type AppearanceTheme, type ThemePreference } from './bindings';
+import {
+  commands,
+  type Appearance,
+  type AppearanceTheme,
+  type ThemePreference,
+} from './generated/appearance';
 import { unwrap } from './result';
 
 export type { Appearance, AppearanceTheme, ThemePreference };

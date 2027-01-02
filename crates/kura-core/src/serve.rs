@@ -25,8 +25,8 @@ use std::path::{Path, PathBuf};
 
 use kura_engine::render::preview::MAX_LEVEL;
 
-use crate::edit::editor::is_session_id;
 use crate::import::{MediaKind, classify, format_id, mime_for};
+use kura_edit_contract::{DYN_BINS, is_session_id, parse_chan_token, parse_key_hex};
 use kura_engine::analysis::audio::peaks::PEAK_BINS;
 
 use crate::library::{ANIM_V, Layout, ThumbFormat, ThumbSize};
@@ -279,9 +279,9 @@ fn parse_edit<'a>(mut parts: impl Iterator<Item = &'a str>) -> Option<Route> {
     let second = parts.next()?;
     if second == "spec" {
         let key = parts.next()?;
-        crate::edit::editor::audio::spec::parse_key_hex(key)?;
+        parse_key_hex(key)?;
         let channel = parts.next()?;
-        crate::edit::editor::audio::spec::parse_chan_token(channel)?;
+        parse_chan_token(channel)?;
         // レベルと番号は先頭に 0 を付けない（immutable なので、同じ内容を指す別の URL を作らない。チャンネルの綴りと揃える）
         let canonical = |t: &str| parse_decimal(t).filter(|_| t.len() == 1 || !t.starts_with('0'));
         let level = u8::try_from(canonical(parts.next()?)?)
@@ -301,12 +301,12 @@ fn parse_edit<'a>(mut parts: impl Iterator<Item = &'a str>) -> Option<Route> {
     }
     if second == "dyn" {
         let key = parts.next()?;
-        crate::edit::editor::audio::spec::parse_key_hex(key)?;
+        parse_key_hex(key)?;
         // ビンと番号は先頭に 0 を付けない（同じ内容を指す別の URL を作らない）
         let canonical = |t: &str| parse_decimal(t).filter(|_| t.len() == 1 || !t.starts_with('0'));
         let bin = u32::try_from(canonical(parts.next()?)?)
             .ok()
-            .filter(|b| crate::edit::editor::audio::dynamics::DYN_BINS.contains(b))?;
+            .filter(|b| DYN_BINS.contains(b))?;
         let tile = canonical(parts.next()?)?;
         if parts.next().is_some() {
             return None;

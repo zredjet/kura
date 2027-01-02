@@ -1160,10 +1160,10 @@ pub(super) const EDITOR_N: u64 = SAVE_N + 70 * MIB;
 /// 保持量（`CacheLease::extra`）の上限（A18 と同じ）。
 pub(super) const EDITOR_EXTRA: u64 = 70 * MIB;
 /// 圧縮量のレベルを出しているときに extra に足す分：ダイナミクスのストア（`DynStore` の LRU 8 MiB。M18 段 6）。
-pub(super) const DYN_STORE: u64 = kura_core::edit::editor::audio::dynamics::DYN_STORE_BYTES;
+pub(super) const DYN_STORE: u64 = kura_editor_runtime::audio::dynamics::DYN_STORE_BYTES;
 /// スペクトル・スペクトログラムを出しているときに extra に足す分：アナライザとスペクトログラムが分け合うストア
 /// （`SpecStore` の LRU。M17 段 9 の利用者の決定で、上限は 70 ＋ 16 ＝ 86 MiB、N も同じだけ足す。ADR-241）。
-pub(super) const SPEC_STORE: u64 = kura_core::edit::editor::audio::spec::SPEC_STORE_BYTES;
+pub(super) const SPEC_STORE: u64 = kura_editor_runtime::audio::spec::SPEC_STORE_BYTES;
 /// 子が種類ごとに適用する編集操作の数。
 pub(super) const EDITOR_STEPS: usize = 8;
 

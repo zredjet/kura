@@ -16,9 +16,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use kura_core::edit::editor::audio::spec::{SpecRequest, SpecSide};
-use kura_core::edit::editor::audio::spectro::{SpectroChannels, SpectroRequest};
 use kura_core::library::LibrarySession;
+use kura_editor_runtime::audio::spec::{SpecRequest, SpecSide};
+use kura_editor_runtime::audio::spectro::{SpectroChannels, SpectroRequest};
 use kura_engine::audio::spec::SpecChannel;
 use kura_engine::codec::CodecSet;
 use kura_engine::doc::{InputId, OutputId};
@@ -285,7 +285,7 @@ fn long(ctx: &mut Ctx, rate: u32) -> Result<(), String> {
 pub(crate) fn solve_with_pans(
     ed: &mut AudioEditor<'_>,
     frames: u64,
-) -> Result<(Vec<u64>, Vec<u64>, kura_core::edit::editor::AudioViewInfo), String> {
+) -> Result<(Vec<u64>, Vec<u64>, kura_editor_runtime::AudioViewInfo), String> {
     let (mut slices, mut pans) = (Vec::new(), Vec::new());
     loop {
         let (ns, info) = ed.view_with(|vp| vp.work = true)?;
@@ -335,7 +335,7 @@ pub(crate) struct SpectrumRun {
 pub(crate) fn drive_spectrum(ed: &mut AudioEditor<'_>, frames: u64) -> Result<SpectrumRun, String> {
     let at = ed.viewport().spans[0].0;
     let tiles = |spans: Vec<(u64, u64)>| {
-        move |vp: &mut kura_core::edit::editor::AudioViewport| {
+        move |vp: &mut kura_editor_runtime::AudioViewport| {
             vp.spec = vec![SpecRequest {
                 node: None,
                 side: SpecSide::Output,
@@ -367,7 +367,7 @@ pub(crate) fn drive_spectrum(ed: &mut AudioEditor<'_>, frames: u64) -> Result<Sp
     }
     let tiles_ns = nanos(t);
     let whole = |work: bool| {
-        move |vp: &mut kura_core::edit::editor::AudioViewport| {
+        move |vp: &mut kura_editor_runtime::AudioViewport| {
             vp.visible = Some((0, frames));
             vp.work = work;
             vp.spectro = Some(SpectroRequest {

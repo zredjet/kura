@@ -1,5 +1,5 @@
 /**
- * 音声エディタの波形のレベルのタイル（M13 の段 6。設計 §2.1・§2.4、Rust は `crates/kura-core/src/edit/editor/audio/peaks.rs`）。
+ * 音声エディタの波形のレベルのタイル（M13 の段 6。設計 §2.1・§2.4、Rust は `crates/kura-editor-runtime/src/audio/peaks.rs`）。
  *
  * - タイルは `/edit/{session}/{peaks.rev}/peaks/{bin}/{tile}`（immutable。`src/ipc/media.ts` の `editPeaksUrl`）。並びは
  *   リトルエンディアンで `"kpt1"`・u16 チャンネル数・u16 0・u32 bin・u32 tile・u32 count（1〜1,024）・u32 0・u64 frames・

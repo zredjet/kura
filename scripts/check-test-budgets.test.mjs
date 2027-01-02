@@ -15,6 +15,12 @@ describe('check-test-budgets (アドバイザリ時間予算)', () => {
       'test result: \x1b[32mok\x1b[0m. 921 passed; 0 failed; 8 ignored; 0 measured; 0 filtered out; finished in 2.31s',
       '   Doc-tests kura_engine',
       'test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.00s',
+      '     Running unittests src/lib.rs (target/debug/deps/kura_core_test_support-fff)',
+      'test result: ok. 0 passed; 0 failed; finished in 0.05s',
+      '     Running unittests src/lib.rs (target/debug/deps/kura_editor_runtime-ggg)',
+      'test result: ok. 387 passed; 0 failed; finished in 18.00s',
+      '     Running tests/batch_editor.rs (target/debug/deps/batch_editor-hhh)',
+      'test result: ok. 2 passed; 0 failed; finished in 1.20s',
       '     Running unittests src/lib.rs (target/debug/deps/kura_core-aaa)',
       'test result: ok. 1600 passed; 0 failed; finished in 70.00s',
       '     Running tests/pcm_vectors.rs (target/debug/deps/pcm_vectors-bbb)',
@@ -39,6 +45,8 @@ describe('check-test-budgets (アドバイザリ時間予算)', () => {
 
     expect(parseCargoTestTimings(log)).toEqual({
       'kura-engine::lib': 2.31,
+      'kura-core-test-support': 0.05,
+      'kura-editor-runtime': 19.2,
       'kura-core': 75.8,
       'kura-devtools': 10.58,
       'kura-app': 3.57,

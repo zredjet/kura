@@ -20,15 +20,15 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
-use kura_core::edit::editor::audio::AudioCounts;
-use kura_core::edit::editor::audio::handles::{Handle, HandleMode, Marks};
-use kura_core::edit::editor::audio::measure::{LoudnessState, measure};
-use kura_core::edit::editor::{
-    self, AudioViewInfo, AudioViewport, EditorEnv, OpenRequest, Step, ViewInfo, ViewOutcome,
-    Viewport,
-};
 use kura_core::edit::{CodecSet, EngineFactory, EngineServices, RuntimeConfig};
 use kura_core::library::{LibrarySession, Services};
+use kura_editor_runtime as editor;
+use kura_editor_runtime::audio::AudioCounts;
+use kura_editor_runtime::audio::handles::{Handle, HandleMode, Marks};
+use kura_editor_runtime::audio::measure::{LoudnessState, measure};
+use kura_editor_runtime::{
+    AudioViewInfo, AudioViewport, EditorEnv, OpenRequest, Step, ViewInfo, ViewOutcome, Viewport,
+};
 use kura_engine::budget::Usage;
 use kura_engine::doc::NodeId;
 use kura_engine::session::{CommitMode, Edit};
@@ -42,7 +42,7 @@ use super::{Ctx, load1};
 /// 入力のレート（60 分の 48 kHz ステレオ。design-stage46.md §1.13 の A18 と同じ形）。
 pub(crate) const RATE: u32 = 48_000;
 /// 区間で要求するチャンクの数（`MAX_VIEW_CHUNKS`）。
-pub(crate) const AREA_CHUNKS: u64 = kura_core::edit::editor::audio::MAX_VIEW_CHUNKS as u64;
+pub(crate) const AREA_CHUNKS: u64 = kura_editor_runtime::audio::MAX_VIEW_CHUNKS as u64;
 const C: u64 = AUDIO_CHUNK as u64;
 
 /// エンジンの部品：プールの大きさと予算（なければ物理メモリから）を決め、コーデックはアプリのコーデックセット。
@@ -345,8 +345,7 @@ impl<'s> AudioEditor<'s> {
 
     /// 測るための数。
     pub fn counts(&self) -> Result<AudioCounts, String> {
-        self.engine
-            .editor_for(&self.sid)
+        kura_editor_runtime::editor_for(self.engine, &self.sid)
             .and_then(|e| e.audio_counts())
             .ok_or_else(|| "音声のエディタが開いていません".to_string())
     }

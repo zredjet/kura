@@ -7,7 +7,7 @@ import {
   type UnitPatchDto,
   type UnitRefDto,
   type UnitSummaryDto,
-} from './bindings';
+} from './generated/units';
 import { unwrap } from './result';
 
 export type {

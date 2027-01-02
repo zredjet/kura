@@ -12,7 +12,7 @@ import {
   type ToolDto,
   type ToolInfoDto,
   type ToolsUpdateDto,
-} from './bindings';
+} from './generated/downloads';
 import { unwrap } from './result';
 
 export type {

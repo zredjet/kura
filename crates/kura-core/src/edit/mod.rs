@@ -4,19 +4,21 @@
 //! ここに足す。
 
 pub mod anchors;
+pub mod audio_source;
 pub mod batch;
 #[cfg(test)]
 mod batch_tests;
 pub mod drafts;
-pub mod editor;
+pub mod error;
 pub mod export_psd;
-#[cfg(test)]
-mod export_psd_tests;
 #[cfg(test)]
 mod fixed_tests;
 pub mod gc;
 #[cfg(test)]
 mod gc_tests;
+pub mod host;
+pub mod layer_import;
+pub mod layer_tree;
 pub mod ml_assets;
 pub mod recipes;
 pub mod retire;
@@ -25,12 +27,15 @@ mod retire_tests;
 pub mod runtime;
 pub mod save;
 #[cfg(test)]
+mod save_lend_tests;
+#[cfg(test)]
 mod save_stream_tests;
 #[cfg(test)]
 mod save_tests;
 #[cfg(test)]
 mod save_unit_tests;
 pub mod services;
+pub mod shared;
 pub mod starter_recipes;
 pub mod store;
 #[cfg(test)]
@@ -38,6 +43,7 @@ pub(crate) mod testing;
 pub mod versions;
 pub mod work_pcm;
 
+pub use error::EditorError;
 pub use gc::{GcClock, GcHandler};
 pub use runtime::{EngineRuntime, RuntimeConfig, pool_sizes};
 pub use save::{Base, EditHandler, SaveAction, SaveRequest, start_save};
@@ -60,7 +66,7 @@ pub fn fixed_format_id(ext: &str) -> Option<&'static str> {
 
 /// エンジンのエラーを kura-core のエラーにする（`what` は何をしようとしたか）。文書・部品のエラーは Invalid、上限は TooLarge、
 /// 扱えない形式は Unsupported、記録との食い違いは Mismatch、中止は Invalid（呼び出し側が先に中止を見分ける）。
-pub(crate) fn from_engine(what: &str, e: EngineError) -> CoreError {
+pub fn from_engine(what: &str, e: EngineError) -> CoreError {
     let message = format!("{what}：{e}");
     match e.root() {
         EngineError::Limit(_) => CoreError::TooLarge(message),

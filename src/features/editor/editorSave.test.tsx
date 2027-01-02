@@ -2,7 +2,6 @@ import { isTauri } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-
 import { ja } from '../../i18n/ja';
 import { type AssetDto, getAsset } from '../../ipc/asset';
 import {
@@ -31,6 +30,8 @@ import {
   pauseJob,
   resumeJob,
 } from '../../ipc/jobs';
+import './audio/audioKind';
+import './image/imageKind';
 import { IpcError } from '../../ipc/result';
 import { invalidateItems } from '../../stores/itemCache';
 import { shownSaves, useJobsStore } from '../../stores/jobsStore';
@@ -2743,7 +2744,6 @@ describe('バージョンの一覧・元に戻す', () => {
     expect(openEdit).toHaveBeenCalledTimes(1);
     expect(useNoticeStore.getState().message).toBe(t.reverted);
   });
-
   it('まだ保存していなければ戻すバージョンがない', async () => {
     await openDirty();
     vi.mocked(listEditVersions).mockResolvedValue([]);

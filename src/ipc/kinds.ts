@@ -8,7 +8,7 @@
  *   `QUERY_KIND_WORDS` で読む）。今はラベルと同じ語だが、ラベルを変えても式が壊れないようにする。
  */
 import { ja } from '../i18n/ja';
-import { ITEM_KINDS, type ItemKindDto, QUERY_KIND_WORDS } from './bindings';
+import { ITEM_KINDS, type ItemKindDto, QUERY_KIND_WORDS } from './generated/constants';
 
 type KindRow = (typeof ITEM_KINDS)[number];
 

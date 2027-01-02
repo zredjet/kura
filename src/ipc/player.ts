@@ -7,7 +7,7 @@ import {
   type PlayRequestDto,
   type PlaySourceDto,
   type SupportEntryDto,
-} from './bindings';
+} from './generated/player';
 import { utcOffsetMinutes } from './items';
 import { unwrap } from './result';
 

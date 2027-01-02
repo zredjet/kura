@@ -14,7 +14,7 @@ import {
   type TrashEmptiedDto,
   type TriageScopeDto,
   type TriageSnapshotDto,
-} from './bindings';
+} from './generated/items';
 import { IpcError, unwrap } from './result';
 
 export type {

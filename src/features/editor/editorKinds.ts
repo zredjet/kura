@@ -1,24 +1,29 @@
 /**
- * 種類ごとのエディタの表と、アイテムを開く API（M13 の段 6a）。
+ * 種類ごとのエディタの遅延ロード表と、アイテムを開く API（M13 段 6a・Phase 3.3 遅延ロード）。
  *
- * - 種類ごとのモジュール（画像は `image/imageKind.ts`）は、コアのアダプタの作り方・画面の部品・キーをまとめて持つ。コア
- *   （`editorStore.ts`）はここを読まない（種類のモジュールがコアを読むので、輪にしない）。画面のシェル（`Editor.tsx`）とキー
- *   （`editorKeys.ts`）は、開いている種類（`useEditorStore` の `kind`）でここから部品を引く。
- * - 種類を足すときは `kindTraits.ts` の `EditorKind`・性質と、ここの表に 1 行足す（音声は M13 の段 6。開けるのは
- *   `kindTraits.ts` の `OPENABLE` にある種類だけ）。
+ * - 種類ごとのモジュール（`image/imageKind.ts`・`audio/audioKind.ts`）は初期チャンクに含めず、
+ *   `openEditor` 時に動的 import する。
+ * - `openEditor` は `await import(...)` 前に `reserveEditorOpen` で同期予約（前セッション終了・
+ *   `openToken` 発行・`sessionSeq`／フォーカス記録・`phase: 'opening'`）を行い、ロード完了後に予約が
+ *   まだ有効な場合だけ `openEditorAs` へ進む。
  */
 
-import type { ComponentType } from 'react';
+import { type ComponentType, useSyncExternalStore } from 'react';
 
 import type { EditWritableFormatDto } from '../../ipc/edit';
 import type { ItemSummaryDto } from '../../ipc/items';
 import { audioRuntime } from '../asset/audioRuntime';
 import { stopAudition } from '../asset/auditionStore';
-import { AUDIO_EDITOR } from './audio/audioKind';
 import type { EditorKindKeys } from './editorKeys';
-import { type EditorAdapterFactory, openEditorAs } from './editorStore';
-import { IMAGE_EDITOR } from './image/imageKind';
-import { canEdit, EDITOR_KINDS, type EditorKind, editorKindOf } from './kindTraits';
+import {
+  type EditorAdapterFactory,
+  failReservedEditorOpen,
+  isEditorOpenReserved,
+  openEditorAs,
+  registerEditorReopenHandler,
+  reserveEditorOpen,
+} from './editorStore';
+import { canEdit, type EditorKind, editorKindOf } from './kindTraits';
 
 export { canEdit };
 
@@ -63,24 +68,88 @@ export interface EditorKindModule {
   keys: EditorKindKeys;
 }
 
-const MODULES: Readonly<Record<EditorKind, EditorKindModule>> = {
-  image: IMAGE_EDITOR,
-  audio: AUDIO_EDITOR,
-};
+const loadedModules = new Map<EditorKind, EditorKindModule>();
+const loadingModules = new Map<EditorKind, Promise<EditorKindModule>>();
+const listeners = new Set<() => void>();
 
-/** 種類のモジュール（閉じていれば null）。 */
-export function editorKindModule(kind: EditorKind | null): EditorKindModule | null {
-  return kind === null ? null : MODULES[kind];
+function notifyLoaded(): void {
+  for (const listener of listeners) listener();
 }
 
-/** 種類のキー（閉じていれば null）。 */
+function subscribeLoaded(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+/** 種類ごとのモジュールを登録する（各 `imageKind.ts` / `audioKind.ts` ロード時に呼ぶ）。 */
+export function registerEditorKind(kind: EditorKind, mod: EditorKindModule): void {
+  if (loadedModules.get(kind) === mod) return;
+  loadedModules.set(kind, mod);
+  notifyLoaded();
+}
+
+type KindLoader = (kind: EditorKind) => Promise<EditorKindModule>;
+const defaultKindLoader: KindLoader = (kind) =>
+  kind === 'image'
+    ? import('./image/imageKind').then((m) => m.IMAGE_EDITOR)
+    : import('./audio/audioKind').then((m) => m.AUDIO_EDITOR);
+let kindLoader: KindLoader = defaultKindLoader;
+
+/** 種類ごとのモジュールを動的 import で読み込む（読み込み中は重複要求を共有、失敗時は次回再試行可）。 */
+export function loadEditorKind(kind: EditorKind): Promise<EditorKindModule> {
+  const existing = loadedModules.get(kind);
+  if (existing) return Promise.resolve(existing);
+  const inflight = loadingModules.get(kind);
+  if (inflight) return inflight;
+  const pending = kindLoader(kind)
+    .then((mod) => {
+      registerEditorKind(kind, mod);
+      return mod;
+    })
+    .finally(() => {
+      if (loadingModules.get(kind) === pending) loadingModules.delete(kind);
+    });
+  loadingModules.set(kind, pending);
+  return pending;
+}
+
+/** ロード済みの種類のモジュール（未ロードまたは閉じていれば null）。 */
+export function editorKindModule(kind: EditorKind | null): EditorKindModule | null {
+  return kind === null ? null : (loadedModules.get(kind) ?? null);
+}
+
+/** 種類のモジュールをリアクティブに購読する（動的 import 完了時に `<Editor />` を即再描画する）。 */
+export function useEditorKindModule(kind: EditorKind | null): EditorKindModule | null {
+  return useSyncExternalStore(
+    subscribeLoaded,
+    () => editorKindModule(kind),
+    () => editorKindModule(kind),
+  );
+}
+
+/** ロード済みの種類のキー（未ロードまたは閉じていれば null）。 */
 export function editorKindKeys(kind: EditorKind | null): EditorKindKeys | null {
   return editorKindModule(kind)?.keys ?? null;
 }
 
-/** すべての種類のキー（押している間だけのツールを戻すとき）。 */
+/** ロード済みのすべての種類のキー（押している間だけのツールを戻すとき。未ロード種類は読み込まない）。 */
 export function everyEditorKindKeys(): EditorKindKeys[] {
-  return EDITOR_KINDS.map((kind) => MODULES[kind].keys);
+  return Array.from(loadedModules.values(), (m) => m.keys);
+}
+
+/** テスト用：ロード済み種類キャッシュとローダをリセットする。 */
+export function _resetEditorKindsForTest(): void {
+  loadedModules.clear();
+  loadingModules.clear();
+  kindLoader = defaultKindLoader;
+  notifyLoaded();
+}
+
+/** テスト用：種類モジュールの遅延ローダを差し替える（null で既定へ戻す）。 */
+export function _setKindLoaderForTest(loader: KindLoader | null): void {
+  kindLoader = loader ?? defaultKindLoader;
 }
 
 /**
@@ -89,7 +158,7 @@ export function everyEditorKindKeys(): EditorKindKeys[] {
  */
 export function openEditor(
   item: ItemSummaryDto,
-  options: { fromDraft?: boolean; recipe?: number | null } = {},
+  options: { fromDraft?: boolean; recipe?: number | null; flattenLayers?: boolean } = {},
 ): Promise<void> {
   const kind = editorKindOf(item);
   if (kind === null) return Promise.resolve();
@@ -97,5 +166,20 @@ export function openEditor(
     stopAudition();
     audioRuntime().sfx.stop();
   }
-  return openEditorAs(MODULES[kind].adapter, item, options);
+  const reservation = reserveEditorOpen(kind, item, options.recipe ?? null);
+  const existing = loadedModules.get(kind);
+  if (existing) {
+    return openEditorAs(existing.adapter, item, options, reservation);
+  }
+  return loadEditorKind(kind).then(
+    (mod) => {
+      if (!isEditorOpenReserved(reservation)) return;
+      return openEditorAs(mod.adapter, item, options, reservation);
+    },
+    (error: unknown) => {
+      failReservedEditorOpen(reservation, error);
+    },
+  );
 }
+
+registerEditorReopenHandler((item, options) => openEditor(item, options));

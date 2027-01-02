@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import dynamicsRs from '../../../../crates/kura-core/src/edit/editor/audio/dynamics.rs?raw';
+import dynamicsRs from '../../../../crates/kura-editor-runtime/src/audio/dynamics.rs?raw';
 import vectorText from '../../../../crates/kura-core/tests/vectors/edit/dyn_tile.json?raw';
 import type { EditSeriesSlotDto, EditSourcePieceDto } from '../../../ipc/edit';
 import {

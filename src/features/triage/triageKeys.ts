@@ -2,7 +2,7 @@ import { isImeKey } from '../../lib/ime';
 import { controlOwnsKey, isReplayed, isTextEntry } from '../../lib/keys';
 import { applySeekAction, seekKeyAction } from '../../lib/seekKeys';
 import { hasDuration } from '../../ipc/kinds';
-import { canEdit } from '../editor/editorKinds';
+import { canEdit } from '../editor/kindTraits';
 import { quickLookAnimTarget, quickLookSeekTarget } from '../library/quickLookMedia';
 import { useTriageStore } from './triageStore';
 

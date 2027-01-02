@@ -2,7 +2,7 @@
  * 画像エディタのモジュール（コアのアダプタの作り方・画面の部品・キー。`../editorKinds.ts` の表に載せる）。
  */
 
-import type { EditorKindModule } from '../editorKinds';
+import { type EditorKindModule, registerEditorKind } from '../editorKinds';
 import { useEditorStore } from '../editorStore';
 import { EditorCanvas } from './EditorCanvas';
 import { ImageFloatingEditor } from './ImageFloatingEditor';
@@ -47,3 +47,5 @@ export const IMAGE_EDITOR: EditorKindModule = {
   },
   keys: IMAGE_KEYS,
 };
+
+registerEditorKind('image', IMAGE_EDITOR);

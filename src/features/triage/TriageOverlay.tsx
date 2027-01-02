@@ -9,7 +9,7 @@ import { TrashIcon } from '../../components/icons/TrashIcon';
 import { RatingInput } from '../../components/RatingInput/RatingInput';
 import { ja } from '../../i18n/ja';
 import { formatCount } from '../../lib/format';
-import { canEdit } from '../editor/editorKinds';
+import { canEdit } from '../editor/kindTraits';
 import { itemMeta } from '../library/describeItem';
 import { TagChips } from '../tags/TagChips';
 import { handleTriageKey } from './triageKeys';

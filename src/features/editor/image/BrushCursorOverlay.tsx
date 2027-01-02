@@ -153,7 +153,11 @@ export function BrushCursorOverlay({ pointer, panning }: BrushCursorProps) {
 
   const active = !hiddenByGlobalMode && (pointer !== null || activeSource !== null);
 
-  useEffect(() => (active ? editorController()?.subscribe(redraw) : undefined), [openId, active]);
+  const phase = useEditorStore((s) => s.phase);
+  useEffect(
+    () => (active ? editorController()?.subscribe(redraw) : undefined),
+    [openId, phase, active],
+  );
 
   if (!active) return null;
 

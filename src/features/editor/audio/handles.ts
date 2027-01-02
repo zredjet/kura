@@ -1,5 +1,5 @@
 /**
- * 音声のハンドルの編集操作（M13 の段 6。設計 §2.6、Rust は `crates/kura-core/src/edit/editor/audio/handles.rs`）。純粋な関数。
+ * 音声のハンドルの編集操作（M13 の段 6。設計 §2.6、Rust は `crates/kura-editor-runtime/src/audio/handles.rs`）。純粋な関数。
  *
  * - フロントは表示している出力のフレームだけを送る（`{type: 'handle', handle, node, mode}`）。Rust が対象のノードより
  *   下流の時間の写像を逆にたどってノードの座標にし、ノードがあれば引数にし（外していれば有効に戻す）、なければ末尾に足す。

@@ -6,7 +6,45 @@
  *   すべて再エクスポートする（`VITE_KURA_CHECK` の動的 import もこのファイルだけに残す）。
  */
 
+import { registerImageMenuProvider } from '../editorMenuBridge';
+import { resolveCurrentRemoveBackgroundTarget, runMlRemoveBackground } from './store/ml';
 import { registerTileCheckHook } from './store/runtime';
+import { isMultiFrameImage, useImageStore } from './store/state';
+
+registerImageMenuProvider({
+  isMultiFrame: (source) => isMultiFrameImage(useImageStore.getState().view, source),
+  getSelectionHistory: () => {
+    const sel = useImageStore.getState().selection;
+    return sel
+      ? {
+          canUndo: sel.canUndo,
+          canRedo: sel.canRedo,
+          unifiedCanUndo: sel.unifiedCanUndo,
+          unifiedCanRedo: sel.unifiedCanRedo,
+        }
+      : null;
+  },
+  isMlBusy: () => useImageStore.getState().mlBusy !== null,
+  canRemoveBackground: () => resolveCurrentRemoveBackgroundTarget().ok,
+  runRemoveBackground: async () => {
+    await runMlRemoveBackground();
+  },
+  subscribeSelection: (cb) =>
+    useImageStore.subscribe((now, before) => {
+      if (now.selection !== before.selection) cb();
+    }),
+  subscribeLayerMenu: (cb) =>
+    useImageStore.subscribe((now, before) => {
+      if (
+        now.view !== before.view ||
+        now.selectedLayerId !== before.selectedLayerId ||
+        now.compare !== before.compare ||
+        now.mlBusy !== before.mlBusy
+      ) {
+        cb();
+      }
+    }),
+});
 
 // 通常のビルドでは import.meta.env.VITE_KURA_CHECK が undefined に置き換わり、このブランチごと消える
 if (import.meta.env.VITE_KURA_CHECK === '1') {

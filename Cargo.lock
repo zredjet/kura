@@ -2123,6 +2123,8 @@ name = "kura-app"
 version = "0.4.0"
 dependencies = [
  "kura-core",
+ "kura-edit-contract",
+ "kura-editor-runtime",
  "kura-engine",
  "kura-mac",
  "kura-test-support",
@@ -2148,6 +2150,7 @@ version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
  "blake3",
+ "kura-edit-contract",
  "kura-engine",
  "kura-test-support",
  "rand_chacha",
@@ -2166,12 +2169,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "kura-core-test-support"
+version = "0.4.0"
+dependencies = [
+ "blake3",
+ "kura-core",
+ "kura-edit-contract",
+ "kura-engine",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+ "walkdir",
+]
+
+[[package]]
 name = "kura-devtools"
 version = "0.4.0"
 dependencies = [
  "blake3",
  "jpeg-encoder",
  "kura-core",
+ "kura-edit-contract",
+ "kura-editor-runtime",
  "kura-engine",
  "kura-mac",
  "kura-test-support",
@@ -2186,6 +2205,34 @@ dependencies = [
  "tempfile",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "kura-edit-contract"
+version = "0.4.0"
+dependencies = [
+ "kura-engine",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "kura-editor-runtime"
+version = "0.4.0"
+dependencies = [
+ "blake3",
+ "kura-core",
+ "kura-core-test-support",
+ "kura-edit-contract",
+ "kura-engine",
+ "kura-test-support",
+ "rand_chacha",
+ "rayon",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tracing",
 ]
 
 [[package]]

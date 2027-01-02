@@ -12,15 +12,21 @@ import {
   type SubmenuOptions,
 } from '@tauri-apps/api/menu';
 
-import { AUDIO_FACES, type AudioFace, useAudioStore } from '../features/editor/audio/audioStore';
 import { editorSelectAll } from '../features/editor/editorKeys';
-import { canSaveEditor, useEditorStore } from '../features/editor/editorStore';
 import {
-  isMultiFrameImage,
-  resolveCurrentRemoveBackgroundTarget,
-  runMlRemoveBackground,
-  useImageStore,
-} from '../features/editor/image/imageStore';
+  AUDIO_FACES,
+  type AudioFace,
+  canRemoveImageBackground,
+  getAudioFace,
+  getImageSelectionHistory,
+  isImageMlBusy,
+  isImageMultiFrame,
+  runImageRemoveBackground,
+  subscribeAudioFace,
+  subscribeImageLayerMenu,
+  subscribeImageSelection,
+} from '../features/editor/editorMenuBridge';
+import { canSaveEditor, useEditorStore } from '../features/editor/editorStore';
 import { EDITOR_KINDS, type EditorKind } from '../features/editor/kindTraits';
 import {
   applyPixelArtToSelection,
@@ -41,6 +47,12 @@ import { useItemCacheVersion } from '../stores/itemCache';
 import { useLibraryStore } from '../stores/libraryStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { type LayoutMode, useViewStore } from '../stores/viewStore';
+import {
+  isModalSheetOpen,
+  isNearDupOrFontCompareOpen,
+  isTargetInsideModalLayer,
+  isTopOverlayOpen,
+} from './overlayGuard';
 
 /** Tauri が macOS の「ウインドウ」「ヘルプ」メニューとして扱う ID（`WINDOW_SUBMENU_ID`・`HELP_SUBMENU_ID`）。 */
 export const WINDOW_MENU_ID = '__tauri_window_menu__';
@@ -319,7 +331,7 @@ export interface AudioFaceMenuItems {
 export function audioFaceSyncer(
   items: AudioFaceMenuItems,
   shown: AudioFace,
-  read: () => AudioFace = () => useAudioStore.getState().face,
+  read: () => AudioFace = getAudioFace,
 ): (force: boolean) => void {
   let last = shown;
   return (force) => {
@@ -459,13 +471,12 @@ export function isImageLayerMenuActive(
     ReturnType<typeof useEditorStore.getState>,
     'phase' | 'kind' | 'source'
   > = useEditorStore.getState(),
-  image: Pick<ReturnType<typeof useImageStore.getState>, 'view'> = useImageStore.getState(),
+  image?: { view: { frames: readonly unknown[] } | null },
 ): boolean {
-  return (
-    editor.phase === 'open' &&
-    editor.kind === 'image' &&
-    !isMultiFrameImage(image.view, editor.source)
-  );
+  const multiFrame = image
+    ? editor.source?.kind === 'frames' || (image.view !== null && image.view.frames.length > 1)
+    : isImageMultiFrame(editor.source);
+  return editor.phase === 'open' && editor.kind === 'image' && !multiFrame;
 }
 
 /**
@@ -607,7 +618,7 @@ export function historyMenuState(target: Element | null = document.activeElement
   if (s.mlBusy) {
     return { undo: false, redo: false };
   }
-  const sel = s.kind === 'image' ? useImageStore.getState().selection : null;
+  const sel = s.kind === 'image' ? getImageSelectionHistory() : null;
   return {
     undo: Boolean(s.status?.canUndo || sel?.unifiedCanUndo || sel?.canUndo),
     redo: Boolean(s.status?.canRedo || sel?.unifiedCanRedo || sel?.canRedo),
@@ -646,7 +657,8 @@ export function selectAllCommand(target: Element | null = document.activeElement
  * ライブラリ・シアター・パレットなどのキーの処理が、ふだんと同じ条件で受け取る。
  */
 export function replayKey(spec: KeySpec, target: Element | null = document.activeElement): void {
-  const el = target instanceof HTMLElement ? target : document.body;
+  const blockedBg = (isModalSheetOpen() || isTopOverlayOpen()) && !isTargetInsideModalLayer(target);
+  const el = !blockedBg && target instanceof HTMLElement ? target : document.body;
   const event = new KeyboardEvent('keydown', {
     key: spec.key,
     code: spec.code,
@@ -656,19 +668,14 @@ export function replayKey(spec: KeySpec, target: Element | null = document.activ
     bubbles: true,
     cancelable: true,
   });
-  // 離したキーは来ないので、押している間だけのツール（エディタの Space・⌥）には使わせない
   markReplayed(event);
   el.dispatchEvent(event);
 }
 
 /** メニューの項目を押したときの処理。 */
 export function runMenuAction(action: MenuAction): void {
-  const overlayOpen =
-    typeof document !== 'undefined' &&
-    document.querySelector('[data-triage], [data-font-compare], [data-near-dup]') !== null;
-  const blockListMenus =
-    typeof document !== 'undefined' &&
-    document.querySelector('[data-font-compare], [data-near-dup]') !== null;
+  const overlayOpen = isTopOverlayOpen();
+  const blockListMenus = isNearDupOrFontCompareOpen();
   if (action.kind === 'selectAll') {
     selectAllCommand();
   } else if (action.kind === 'history') {
@@ -695,7 +702,7 @@ export function runMenuAction(action: MenuAction): void {
     }
   } else if (action.id === 'removeBackground') {
     if (isImageLayerMenuActive()) {
-      void runMlRemoveBackground();
+      void runImageRemoveBackground();
     }
   } else if (action.id === 'openLibrary') {
     if (useNearDupStore.getState().busyGroupKey === null) {
@@ -844,7 +851,7 @@ export async function installAppMenu(): Promise<void> {
       if (kind === 'audio') {
         // 面の切り替え（チェック項目の実体）を先頭に足し、全体・拡大・縮小（先頭の 3 つ）を面に合わせて押せなくする
         // （スペクトルの面には時間の表示範囲がない）
-        const face = useAudioStore.getState().face;
+        const face = getAudioFace();
         const faceOptions = audioFaceItemOptions(
           (action) => {
             run(action);
@@ -872,9 +879,7 @@ export async function installAppMenu(): Promise<void> {
         editorViews.set(kind, objects);
       }
     }
-    useAudioStore.subscribe((now, before) => {
-      if (now.face !== before.face) syncAudioFace?.(false);
-    });
+    subscribeAudioFace(() => syncAudioFace?.(false));
     // ファイルメニューは「新しいフォルダ (⇧⌘N)」1 項目だけを remove / insert(1) で出し入れし、
     // `save.save` / `save.saveAs` の親付け替えや重複アクセラレータの一瞬の発生すら防ぐ
     const libraryFile = await toMenuObjects(libraryFileItems(run, save));
@@ -890,7 +895,7 @@ export async function installAppMenu(): Promise<void> {
     let lastOtherLayerEnabled: boolean | null = null;
     const syncLayerMenuItems = () => {
       const active = isImageLayerMenuActive();
-      const busy = useEditorStore.getState().mlBusy || useImageStore.getState().mlBusy !== null;
+      const busy = useEditorStore.getState().mlBusy || isImageMlBusy();
       const otherEnabled = active && !busy;
       if (otherEnabled !== lastOtherLayerEnabled) {
         lastOtherLayerEnabled = otherEnabled;
@@ -899,7 +904,7 @@ export async function installAppMenu(): Promise<void> {
         }
       }
       if (!removeBgMenuItem) return;
-      const removeBgEnabled = active && resolveCurrentRemoveBackgroundTarget().ok;
+      const removeBgEnabled = active && canRemoveImageBackground();
       if (removeBgEnabled === lastRemoveBgEnabled) return;
       lastRemoveBgEnabled = removeBgEnabled;
       void removeBgMenuItem.setEnabled(removeBgEnabled);
@@ -973,25 +978,15 @@ export async function installAppMenu(): Promise<void> {
     /** 表示メニューに出す種類（閉じていればライブラリ）。 */
     const viewKind = (s: { phase: string; kind: EditorKind | null }) =>
       s.phase === 'closed' ? null : s.kind;
-    // 「保存」は保存できるとき（保存していない変更がある・元の形式に書けない）だけ、「別名で保存…」は開いている間
     let canSave = false;
-    useEditorStore.subscribe((now, before) => {
-      if (viewKind(now) !== viewKind(before)) {
-        swapView(viewKind(now));
-      }
-      if (
-        now.phase !== before.phase ||
-        now.kind !== before.kind ||
-        now.source !== before.source ||
-        now.doc !== before.doc ||
-        now.mlBusy !== before.mlBusy
-      ) {
-        syncLayerMenu();
-      }
-      // 見本で編集（レシピのモード）では別名で保存を出さず、保存はレシピを保存のシート（M14 段 7）
-      const saveAsOk = (st: typeof now) => st.phase === 'open' && !st.recipe && !st.mlBusy;
-      if (saveAsOk(now) !== saveAsOk(before)) {
-        void save.saveAs.setEnabled(saveAsOk(now));
+    let canSaveAs = false;
+    const syncEditorMenu = (now: ReturnType<typeof useEditorStore.getState>) => {
+      swapView(viewKind(now));
+      syncLayerMenu();
+      const saveAsOk = now.phase === 'open' && !now.recipe && !now.mlBusy;
+      if (saveAsOk !== canSaveAs) {
+        canSaveAs = saveAsOk;
+        void save.saveAs.setEnabled(saveAsOk);
       }
       const nowCanSave = now.recipe
         ? now.phase === 'open' && !now.sheet && !now.mlBusy
@@ -1000,28 +995,30 @@ export async function installAppMenu(): Promise<void> {
         canSave = nowCanSave;
         void save.save.setEnabled(nowCanSave);
       }
+      syncHistory();
+      syncAudioFace?.(false);
+    };
+    useEditorStore.subscribe((now, before) => {
       if (
+        viewKind(now) !== viewKind(before) ||
         now.phase !== before.phase ||
+        now.kind !== before.kind ||
+        now.source !== before.source ||
+        now.doc !== before.doc ||
+        now.recipe !== before.recipe ||
+        now.sheet !== before.sheet ||
         now.status !== before.status ||
         now.mlBusy !== before.mlBusy
       ) {
-        syncHistory();
+        syncEditorMenu(now);
       }
     });
+    // setAsAppMenu() 完了前にすでに開いていたエディタ状態も初回で完全同期する
+    syncEditorMenu(useEditorStore.getState());
+    syncAudioFace?.(true);
     // 画像エディタ：選択範囲履歴同期・複数フレーム判定／対象レイヤー変化によるレイヤーメニュー同期
-    useImageStore.subscribe((now, before) => {
-      if (now.selection !== before.selection) {
-        syncHistory();
-      }
-      if (
-        now.view !== before.view ||
-        now.selectedLayerId !== before.selectedLayerId ||
-        now.compare !== before.compare ||
-        now.mlBusy !== before.mlBusy
-      ) {
-        syncLayerMenu();
-      }
-    });
+    subscribeImageSelection(syncHistory);
+    subscribeImageLayerMenu(syncLayerMenu);
     // 入力欄に入った・出たら（入力欄の中は文字の取り消しなので押せる）
     document.addEventListener('focusin', syncHistory);
     document.addEventListener('focusout', () => setTimeout(syncHistory, 0));

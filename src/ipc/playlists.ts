@@ -16,7 +16,7 @@ import {
   type RepeatModeDto,
   type SmartRuleDto,
   type UnitMatchDto,
-} from './bindings';
+} from './generated/playlists';
 import { utcOffsetMinutes } from './items';
 import { unwrap } from './result';
 

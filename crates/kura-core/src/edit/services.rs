@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
+use kura_edit_contract::{ActiveEditor, Reservation};
 use kura_engine::codec::DecodeStamp;
 use kura_engine::monitor::CancelFlag;
 use kura_engine::{Digest, Monitor, Value};
@@ -31,7 +32,6 @@ use kura_engine::{Digest, Monitor, Value};
 pub use kura_engine::codec::CodecSet;
 
 use super::anchors::Anchor;
-use super::editor::{Editor, Reservation};
 use super::runtime::{EngineRuntime, RuntimeConfig};
 use super::work_pcm::{WORK_PCM_DIR, WorkHandle, WorkPcmStore};
 use crate::Result;
@@ -125,7 +125,7 @@ pub struct EngineServices {
     /// 試聴の PCM の読んだ結果のストア（このライブラリのもの。監視のスレッドは保持したときだけ起きる）。
     pcm: Arc<PcmCache>,
     /// 開いているエディタ（ライブラリに 1 つ。M12。kura:// の `/edit` もここから引く）。
-    editor: Mutex<Option<Arc<Editor>>>,
+    editor: Mutex<Option<Arc<dyn ActiveEditor>>>,
     /// エディタの予約枠の持ち主（エディタどうしで共有し、外すのは持ち主だけ）。
     reservation: Arc<Reservation>,
     /// 作業用の PCM のストア（`staging/pcm`。M13 段 2）。
@@ -160,7 +160,7 @@ struct Sam2CacheGate {
 /// SAM 2.1 埋め込みキャッシュ利用中であることを示す RAII ガード（H3）。
 /// 保持中は `Editor::shutdown()` からのキャッシュ全体削除を遅延させ、最後のエディタ終了かつ
 /// 進行中 SAM 操作が 0 になった時点で安全に片付ける。
-pub(crate) struct Sam2CacheUseGuard {
+pub struct Sam2CacheUseGuard {
     services: Arc<EngineServices>,
     staging_dir: PathBuf,
 }
@@ -272,7 +272,7 @@ impl EngineServices {
     }
 
     /// 開設中のエディタセッションを SAM 2.1 埋め込みキャッシュの活性集合へ登録する（H3）。
-    pub(crate) fn register_editor_session(&self, session_id: &str) {
+    pub fn register_editor_session(&self, session_id: &str) {
         let mut gate = self
             .sam2_cache_gate
             .lock()
@@ -283,7 +283,7 @@ impl EngineServices {
 
     /// 終了するエディタセッションを SAM 2.1 埋め込みキャッシュの活性集合から外し、
     /// 最後のエディタ終了かつ進行中 SAM 操作 0 のときだけ `staging/sam2-emb/` を掃除する（H3・M-R1）。
-    pub(crate) fn unregister_editor_session(&self, session_id: &str, staging_dir: &Path) {
+    pub fn unregister_editor_session(&self, session_id: &str, staging_dir: &Path) {
         let mut gate = self
             .sam2_cache_gate
             .lock()
@@ -304,10 +304,7 @@ impl EngineServices {
     }
 
     /// SAM 2.1 の埋め込みキャッシュ参照・生成・復号の実行期間を守る RAII ガードを取得する（H3）。
-    pub(crate) fn acquire_sam2_cache_use(
-        self: &Arc<Self>,
-        staging_dir: PathBuf,
-    ) -> Sam2CacheUseGuard {
+    pub fn acquire_sam2_cache_use(self: &Arc<Self>, staging_dir: PathBuf) -> Sam2CacheUseGuard {
         let mut gate = self
             .sam2_cache_gate
             .lock()
@@ -369,7 +366,7 @@ impl EngineServices {
 
     /// 保存が入力を借りる：アイテム `item_id`・元 `source`・読み方 `options` が同じ貸しものがあれば、そのコピー（作業用の PCM の
     /// 参照も増える）。
-    pub(crate) fn borrow_input(
+    pub fn borrow_input(
         &self,
         item_id: i64,
         source: &[u8; 32],
@@ -382,21 +379,21 @@ impl EngineServices {
     }
 
     /// エディタの予約枠の持ち主（エディタを作るときに渡す）。
-    pub(crate) fn reservation(&self) -> Arc<Reservation> {
+    pub fn reservation(&self) -> Arc<Reservation> {
         self.reservation.clone()
     }
 
-    fn editor_slot(&self) -> std::sync::MutexGuard<'_, Option<Arc<Editor>>> {
+    fn editor_slot(&self) -> std::sync::MutexGuard<'_, Option<Arc<dyn ActiveEditor>>> {
         self.editor.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// 開いているエディタ（なければ None）。
-    pub fn current_editor(&self) -> Option<Arc<Editor>> {
+    pub fn current_editor(&self) -> Option<Arc<dyn ActiveEditor>> {
         self.editor_slot().clone()
     }
 
     /// セッション `session` のエディタ（今のエディタのセッションでなければ None）。
-    pub fn editor_for(&self, session: &str) -> Option<Arc<Editor>> {
+    pub fn editor_for(&self, session: &str) -> Option<Arc<dyn ActiveEditor>> {
         self.editor_slot()
             .as_ref()
             .filter(|e| e.id() == session)
@@ -412,16 +409,22 @@ impl EngineServices {
         f(open)
     }
 
-    /// エディタを置く（前のエディタがあれば閉じる。開く途中から置き、閉じる・ほかを開くと読みを止められるようにする）。
-    pub(crate) fn install_editor(&self, editor: Arc<Editor>) {
-        let old = self.editor_slot().replace(editor);
+    /// エディタを置く（前のエディタがあれば閉じる。同一インスタンスの再設置は no-op）。
+    pub fn install_editor(&self, editor: Arc<dyn ActiveEditor>) {
+        let old = {
+            let mut slot = self.editor_slot();
+            if slot.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, &editor)) {
+                return;
+            }
+            slot.replace(editor)
+        };
         if let Some(old) = old {
             old.shutdown();
         }
     }
 
-    /// エディタをストアから外す（`session` を渡せば、そのセッションのときだけ）。閉じるのは呼び出し側（`Editor::shutdown`）。
-    pub(crate) fn take_editor(&self, session: Option<&str>) -> Option<Arc<Editor>> {
+    /// エディタをストアから外す（`session` を渡せば、そのセッションのときだけ）。閉じるのは呼び出し側（`ActiveEditor::shutdown`）。
+    pub fn take_editor(&self, session: Option<&str>) -> Option<Arc<dyn ActiveEditor>> {
         let mut slot = self.editor_slot();
         match session {
             Some(id) if slot.as_ref().is_some_and(|e| e.id() != id) => None,
@@ -431,7 +434,7 @@ impl EngineServices {
 
     /// アイテム `item_id` を開いている途中のエディタをストアから外す（開き終えたもの・別のアイテムなら None。開く途中の
     /// 中止 `editor::cancel_open`）。閉じるのは呼び出し側。
-    pub(crate) fn take_opening(&self, item_id: i64) -> Option<Arc<Editor>> {
+    pub fn take_opening(&self, item_id: i64) -> Option<Arc<dyn ActiveEditor>> {
         let mut slot = self.editor_slot();
         if slot
             .as_ref()
@@ -1052,5 +1055,63 @@ mod tests {
                 "round {round}: 最後のセッション終了でキャッシュが片付くこと"
             );
         }
+    }
+
+    #[test]
+    fn install_editor_ignores_identical_arc_and_shuts_down_replaced_editor() {
+        use std::any::Any;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Debug)]
+        struct DummyEditor {
+            id: String,
+            item_id: i64,
+            shutdowns: AtomicUsize,
+        }
+        impl ActiveEditor for DummyEditor {
+            fn id(&self) -> &str {
+                &self.id
+            }
+            fn item_id(&self) -> i64 {
+                self.item_id
+            }
+            fn is_opening(&self) -> bool {
+                false
+            }
+            fn shutdown(&self) {
+                self.shutdowns.fetch_add(1, Ordering::SeqCst);
+            }
+            fn into_any_arc(self: Arc<Self>) -> Arc<dyn Any + Send + Sync> {
+                self
+            }
+        }
+
+        let (_dir, services) = services();
+        let e1 = Arc::new(DummyEditor {
+            id: "s1".into(),
+            item_id: 1,
+            shutdowns: AtomicUsize::new(0),
+        });
+        let e2 = Arc::new(DummyEditor {
+            id: "s2".into(),
+            item_id: 2,
+            shutdowns: AtomicUsize::new(0),
+        });
+
+        services.install_editor(e1.clone());
+        // 同一 Arc の再設置は自身を shutdown せず no-op にする
+        services.install_editor(e1.clone());
+        assert_eq!(e1.shutdowns.load(Ordering::SeqCst), 0);
+        assert_eq!(services.current_editor().unwrap().id(), "s1");
+
+        // 別インスタンスへ差し替えたときだけ旧エディタを shutdown する
+        services.install_editor(e2.clone());
+        assert_eq!(e1.shutdowns.load(Ordering::SeqCst), 1);
+        assert_eq!(e2.shutdowns.load(Ordering::SeqCst), 0);
+        assert_eq!(services.current_editor().unwrap().id(), "s2");
+
+        services.close_editor();
+        assert_eq!(e2.shutdowns.load(Ordering::SeqCst), 1);
+        assert!(services.current_editor().is_none());
     }
 }

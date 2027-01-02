@@ -4,7 +4,7 @@ import {
   type QueryCheckDto,
   type SmartFolderDto,
   type SuggestionDto,
-} from './bindings';
+} from './generated/search';
 import { type ListView, utcOffsetMinutes } from './items';
 import { unwrap } from './result';
 

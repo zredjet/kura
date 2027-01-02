@@ -1,4 +1,5 @@
-import { commands, events, type JobDto, type JobFilterDto, type JobProgress } from './bindings';
+import { events, type JobProgress } from './generated/events';
+import { commands, type JobDto, type JobFilterDto } from './generated/jobs';
 import { unwrap } from './result';
 
 export type { JobDto, JobFilterDto, JobProgress };

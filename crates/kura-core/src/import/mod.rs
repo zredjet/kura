@@ -3,7 +3,7 @@
 mod font;
 mod job;
 mod kind;
-pub(crate) mod place;
+pub mod place;
 mod plan;
 mod preview;
 mod scan;

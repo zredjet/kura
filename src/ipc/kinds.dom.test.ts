@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 import { KIND_ICONS, KindIcon } from '../components/icons/KindIcon';
 import { ja } from '../i18n/ja';
-import { ITEM_KINDS, QUERY_KIND_WORDS } from './bindings';
+import { ITEM_KINDS, QUERY_KIND_WORDS } from './generated/constants';
 import {
   countsFromPlural,
   hasDuration,
@@ -127,7 +127,7 @@ const sources = Object.entries(
 ).filter(
   ([path]) =>
     !/\.test\.tsx?$/.test(path) &&
-    path !== '/src/ipc/bindings.ts' &&
+    !path.startsWith('/src/ipc/generated/') &&
     path !== '/src/ipc/kinds.ts' &&
     path !== '/src/i18n/ja.ts' &&
     !path.startsWith('/src/i18n/ja/'),

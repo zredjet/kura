@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -6,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildDocsIndexes,
   EXPECTED_LEGACY_ADR_COUNT,
+  listCurrentSpecFiles,
   parseLegacyDecisions,
   splitMarkdownTableRow,
   summarizeLegacyDecision,
@@ -198,5 +200,76 @@ describe('buildDocsIndexes (整合検証・フロントマター厳密化・SPEC
     expect(res.errors.some((e) => e.includes('ゼロ埋めなしの正規形式'))).toBe(true);
     expect(res.errors.some((e) => e.includes('本文に未定義の SPEC ID'))).toBe(true);
     expect(res.errors.some((e) => e.includes('Demo.swift:1'))).toBe(true);
+  });
+
+  it('listCurrentSpecFiles は docs/current 配下のサブディレクトリを再帰走査し、シンボリックリンクを拒否する', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'kura-docs-index-'));
+    try {
+      mkdirSync(join(dir, 'docs/current/editing'), { recursive: true });
+      writeFileSync(join(dir, 'docs/current/README.md'), '# readme\n');
+      writeFileSync(join(dir, 'docs/current/SPEC_INDEX.md'), '# index\n');
+      writeFileSync(join(dir, 'docs/current/top.md'), '# top\n');
+      writeFileSync(join(dir, 'docs/current/editing/sub.md'), '# sub\n');
+      expect(listCurrentSpecFiles(dir)).toEqual([
+        'docs/current/editing/sub.md',
+        'docs/current/top.md',
+      ]);
+
+      // サブディレクトリ内の重複 SPEC ID も検出される
+      const dupSpec = `SPEC-${'EDIT'}-901`;
+      const makeDoc = (id) =>
+        [
+          '---',
+          `id: ${id}`,
+          `title: ${id}`,
+          'status: active',
+          'updated: 2027-01-02',
+          'spec_ids:',
+          `  - ${dupSpec}`,
+          'adrs: []',
+          'related_paths: []',
+          '---',
+          `## ${dupSpec}`,
+        ].join('\n');
+      const dupRes = buildDocsIndexes({
+        legacyContent: miniLegacy,
+        structuredAdrFiles: {},
+        currentSpecFiles: {
+          'docs/current/a.md': makeDoc('a'),
+          'docs/current/editing/b.md': makeDoc('b'),
+        },
+        codeFileMap: {},
+        pathExists: () => true,
+        expectedLegacyCount: 1,
+      });
+      expect(dupRes.errors.some((e) => e.includes('SPEC ID が重複'))).toBe(true);
+      expect(dupRes.specIndexMd).toContain('(editing/b.md)');
+
+      // シンボリックリンクは fail-closed で拒否する
+      symlinkSync(join(dir, 'docs/current/top.md'), join(dir, 'docs/current/editing/link.md'));
+      expect(() => listCurrentSpecFiles(dir)).toThrow('シンボリックリンク');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('listCurrentSpecFiles は壊れた docs/current シンボリックリンクや親 docs/ のシンボリックリンクも fail-closed で拒否する', () => {
+    const brokenRoot = mkdtempSync(join(tmpdir(), 'kura-docs-broken-'));
+    const ancestorRoot = mkdtempSync(join(tmpdir(), 'kura-docs-anc-'));
+    const outsideDir = mkdtempSync(join(tmpdir(), 'kura-docs-out-'));
+    try {
+      mkdirSync(join(brokenRoot, 'docs'), { recursive: true });
+      symlinkSync('/nonexistent/kura-missing-target', join(brokenRoot, 'docs/current'));
+      expect(() => listCurrentSpecFiles(brokenRoot)).toThrow('シンボリックリンク');
+
+      mkdirSync(join(outsideDir, 'current'), { recursive: true });
+      writeFileSync(join(outsideDir, 'current/escaped.md'), '# escaped\n');
+      symlinkSync(outsideDir, join(ancestorRoot, 'docs'));
+      expect(() => listCurrentSpecFiles(ancestorRoot)).toThrow('シンボリックリンク');
+    } finally {
+      rmSync(brokenRoot, { recursive: true, force: true });
+      rmSync(ancestorRoot, { recursive: true, force: true });
+      rmSync(outsideDir, { recursive: true, force: true });
+    }
   });
 });

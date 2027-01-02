@@ -1,4 +1,4 @@
-import { commands, type FolderNodeDto, type FolderPatchDto } from './bindings';
+import { commands, type FolderNodeDto, type FolderPatchDto } from './generated/folders';
 import { unwrap } from './result';
 
 export type { FolderNodeDto, FolderPatchDto };

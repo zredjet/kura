@@ -135,16 +135,15 @@ export function FontCompareOverlay() {
     wasOpenRef.current = open;
   }, [open]);
 
-  // アンマウント時の安全解放（ライブラリ切替で親ツリーが降りても FontFace を残さない）
+  // アンマウント時の安全解放（StrictMode 再マウント時に再フォーカスできるようフラグも戻す）
   useEffect(() => {
     return () => {
       fontFacePool.disposeAll();
       if (wasOpenRef.current) {
+        wasOpenRef.current = false;
         const opener = openerRef.current;
         openerRef.current = null;
-        if (opener && opener.isConnected) {
-          opener.focus();
-        }
+        if (opener && opener.isConnected) opener.focus();
       }
     };
   }, []);

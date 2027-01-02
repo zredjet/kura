@@ -2,7 +2,7 @@
 
 # 設計判断（ADR）統合索引
 
-- **構造化 ADR（ADR-297 以降）**: 3 件（`docs/decisions/NNNN-*.md`）
+- **構造化 ADR（ADR-297 以降）**: 6 件（`docs/decisions/NNNN-*.md`）
 - **凍結済み旧 ADR（ADR-01〜296）**: 296 件（[`docs/decisions.md`](../decisions.md)）
 
 ## 構造化 ADR（ADR-297 以降）
@@ -12,6 +12,9 @@
 | [ADR-297](0297-workspace-test-split-and-opt-profile.md) | `active` | 2027-01-02 | ワークスペースのテスト分離・テスト時最適化と Swift テスト編入 | `SPEC-DEV-001`, `SPEC-DEV-002`, `SPEC-DEV-006` | — |
 | [ADR-298](0298-structural-ratchet-and-vitest-convention.md) | `active` | 2027-01-02 | Vitest 環境規約化・構造ラチェット R1〜R7・アドバイザリ時間予算・機能廃止手続き | `SPEC-DEV-003`, `SPEC-DEV-004`, `SPEC-DEV-005`, `SPEC-DEV-007` | — |
 | [ADR-299](0299-two-layer-docs-spec-index-and-ipc-facade.md) | `active` | 2027-01-02 | ドキュメント 2 層化・仕様 ID 自動索引・AI ブリーフ CLI と IPC ファサード統一 | `SPEC-IPC-001`, `SPEC-IPC-002`, `SPEC-IPC-003`, `SPEC-IPC-004` | — |
+| [ADR-300](0300-test-speedup-and-focus-verify.md) | `active` | 2027-01-02 | テスト実時間待機圧縮と履歴検証付きクロススタック・フォーカス検証 | `SPEC-DEV-005` | — |
+| [ADR-301](0301-editor-runtime-extraction-and-target-gc.md) | `active` | 2027-01-02 | エディタ実行層クレート分離（kura-edit-contract / kura-editor-runtime）と target/incremental 安全 GC | `SPEC-DEV-001`, `SPEC-DEV-003`, `SPEC-EDIT-004` | — |
+| [ADR-302](0302-ipc-domain-split-lazy-loading-and-friction-ledger.md) | `active` | 2027-01-02 | IPC ドメイン分割・フロントエンド遅延ロード・変更コスト台帳・編集仕様 2 層移管 | `SPEC-IPC-001`, `SPEC-IPC-002`, `SPEC-IPC-004`, `SPEC-EDIT-001`, `SPEC-EDIT-002`, `SPEC-EDIT-003`, `SPEC-EDIT-004`, `SPEC-EDIT-005`, `SPEC-EDIT-006`, `SPEC-EDIT-007`, `SPEC-EDIT-008`, `SPEC-EDIT-009`, `SPEC-EDIT-010` | — |
 
 ## 凍結済み旧 ADR（ADR-01〜296）
 

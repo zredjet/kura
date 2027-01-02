@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 
+import { isPlayerKeysBlocked } from '../../app/overlayGuard';
 import { isImeKey } from '../../lib/ime';
 import { controlOwnsKey, isReplayed, isTextEntry } from '../../lib/keys';
 import { applySeekAction, seekKeyAction } from '../../lib/seekKeys';
@@ -17,11 +18,7 @@ import { usePlayerStore } from './playerStore';
 
 /** シアターの上にダイアログ・メニュー・ポップオーバー・画像エディタ・トリアージ・フォント比較・類似整理が開いているか。 */
 function isBlocked(): boolean {
-  return (
-    document.querySelector(
-      '[data-sheet], [role="menu"], [data-editor], [data-triage], [data-font-compare], [data-near-dup], [data-popover]',
-    ) !== null
-  );
+  return isPlayerKeysBlocked();
 }
 
 /**

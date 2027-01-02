@@ -3,10 +3,9 @@ import {
   type CaptureRuleDto,
   type CaptureRuleInputDto,
   commands,
-  events,
-  type LoginShotEvent,
   type SnapshotResultDto,
-} from './bindings';
+} from './generated/capture';
+import { events, type LoginShotEvent } from './generated/events';
 import { unwrap } from './result';
 
 export type {

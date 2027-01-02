@@ -1,21 +1,4 @@
-/**
- * エディタのコアの状態と操作（M12 の段 5。M13 の段 6a で画像の部分を `image/imageStore.ts` へ分けた。docs/editing.md
- * §12.8・§12.12、design.md §3.1「画像エディタ」）。
- *
- * - コアが持つのは種類によらないもの：セッション・文書・状態・保存・シート・選んだ操作・指摘・結果が確定した編集操作の番号
- *   （`acked`）・応答の来ていない編集操作（`pendingSteps`）・種類（`kind`）。表示（タイル・波形・ズーム・ツール）は種類ごとの
- *   `EditorAdapter` が持ち、コアはその関数だけを呼ぶ。画面に出すものは Zustand に置き、要求は `RequestQueue`（1 つだけ出す）。
- *   開くたびにアダプタを作り、閉じたら捨てる（`dispose`）。
- * - 開く（`openEditorAs`）：前のエディタは閉じる。下書きがあれば下書きのシート（段 5b）。同じアイテムの前の保存が終わって
- *   いなければ Rust が拒否するので、開かずに `waiting` で止める（ADR-189）。種類からアダプタを選ぶ関数は
- *   `editorKinds.ts` の `openEditor`。閉じる（`closeEditor`）：必ず `edit_close` を呼ぶ（開いている途中でセッションがまだ
- *   なければ、Rust の開く途中を `edit_cancel_open` で止める）。未保存で閉じるときのシート・保存の流れは `editorSave.ts`。
- *   ライブラリを切り替える・閉じるときも閉じる（App）。
- * - 右パネル（段 5b）：選んだ操作・操作の並びの編集操作（有効・並べ替え・消す・足す）・引数の編集操作（送り方は `paramSend.ts`）・
- *   出力の形式。引数の欄は、送った編集操作の番号（`sendParam` の戻り値）と、結果が確定した番号（`acked`）を比べて手元の値を
- *   やめる。
- * - 応答の来ていない文書の編集操作（送った・ためた編集操作）があれば `pendingSteps`（未保存に数える。閉じる・保存する前に待つ）。
- */
+/** エディタのコアの状態と操作（M12 段 5・M13 段 6a。docs/editing.md §12.8・§12.12）。 */
 
 import { create } from 'zustand';
 
@@ -54,6 +37,8 @@ import {
 import type { ItemSummaryDto } from '../../ipc/items';
 import type { JobProgress } from '../../ipc/jobs';
 import { IpcError, isIpcError } from '../../ipc/result';
+import { onLibraryReset } from '../../stores/libraryReset';
+import { useLibraryStore } from '../../stores/libraryStore';
 import { notify } from '../../stores/noticeStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import {
@@ -61,10 +46,14 @@ import {
   findUnitForNode,
   insertionBackboneIndex,
   parseBackboneUnits,
-} from './backboneUnits';
+} from './backboneGraph';
 import { outputChoice } from './formats';
 import { type EditorKind, formatsFor } from './kindTraits';
-import { defaultParams, opSpec, type ParamValues } from './opsCatalog';
+import {
+  lookupOpSpec,
+  type OpsCatalogParamValues as ParamValues,
+  resolveDefaultParams,
+} from './opsCatalogBridge';
 import {
   addSteps,
   applyPresetSteps,
@@ -82,10 +71,7 @@ import {
 } from './paramSend';
 import { type QueuedStep, RequestQueue, type SentRequest } from './requestQueue';
 
-/**
- * エディタの段階。`waiting` は、同じアイテムの前の保存が終わっていないので開いていない間（Rust の `SavePending`。セッションはなく、
- * 「前の保存が終わっていません」のシートを出す。終わる・中止すると開き直す。ADR-189）。
- */
+/** エディタの段階（`waiting` は前の保存未完了待機。ADR-189）。 */
 export type EditorPhase = 'closed' | 'opening' | 'waiting' | 'open' | 'error';
 export type EditorPanel = 'ops' | 'info';
 
@@ -105,39 +91,23 @@ export type AfterClose = 'none' | 'library' | 'window';
 /** エディタの上に出すシート（`EditorSheets.tsx`）。 */
 export type EditorSheet =
   | { kind: 'draft' }
-  /** 前の保存が終わっていない（`waiting` の間。ジョブは jobsStore の表で見る）。 */
   | { kind: 'pendingSave' }
   | { kind: 'unsaved'; then: AfterClose }
   | { kind: 'saveWarnings'; closeAfter: AfterClose | null }
   | { kind: 'saveAs' }
-  /** レシピとして保存…（エディタの ▾）・レシピを保存（見本で編集）・プリセットとして保存（M19 段 7）。 */
   | { kind: 'saveRecipe'; closeAfter: AfterClose | null; presetDefaults?: boolean }
   | { kind: 'revert' }
   | { kind: 'versions' }
   | { kind: 'restore'; version: number }
   | { kind: 'saveFailed'; mode: SaveMode; code: string | null; message: string }
+  | { kind: 'addImageLayer'; target?: EditChainTargetDto; at?: number | null }
+  | { kind: 'reopenFlattened' }
   | {
-      /** ライブラリから画像レイヤーを追加するピッカー（M22 段 5）。 */
-      kind: 'addImageLayer';
-      target?: EditChainTargetDto;
-      at?: number | null;
-    }
-  | {
-      /** 未保存編集がある状態で「合成済み 1 枚画像として開き直す」ときの確認（M22 段 6）。 */
-      kind: 'reopenFlattened';
-    }
-  | {
-      /** 保存が FormatUnavailable で拒否された：書ける形式を選んで、同じ向きで再投入する（M13）。 */
       kind: 'format';
-      /** 拒否された保存の向き（上書き・別名。別名は名前つき）。 */
       mode: EditSaveModeDto;
-      /** 閉じる前の保存なら、保存が終わってから閉じる。 */
       closeAfter: AfterClose | null;
-      /** 書ける形式の一覧（Rust の `edit_formats`。形式の表の順）。 */
       formats: EditWritableFormatDto[];
-      /** 代わりの既定（音声は Ogg Vorbis、画像は PNG）。 */
       fallback: string | null;
-      /** 書けなかった形式（分からなければ null）。 */
       unavailable: string | null;
     };
 
@@ -155,22 +125,13 @@ export type ItemSize =
 export interface EditorSave {
   job: number;
   mode: SaveMode;
-  /** 投入時の確定したヘッド（このヘッドのままなら、閉じても保存は続く）。 */
   rev: number;
   state: JobStateDto;
   progress: number | null;
-  /** 最初の段（予算の確保を含む）から進まない（「エディタを閉じると進みます」）。 */
   slow: boolean;
-  /** 別名で保存の名前。 */
   title: string | null;
-  /** 投入時のアイテム（今）の大きさ（素材の設定が新しい大きさに合うかを通知する）。 */
   before: ItemSize | null;
-  /**
-   * 投入時に分かる保存のあとの大きさ（音声。`edit_save` の `lengths`）。null なら、終わってからアイテムの概要で見る
-   * （画像）。
-   */
   after: ItemSize | null;
-  /** 画像の上書き・バージョンに戻すで、出力寸法が変わらない非可逆変形（`SpaceMap::Reset`）により素材設定の確認が必要か（M24 段 4）。 */
   spaceReset?: boolean;
 }
 
@@ -183,20 +144,15 @@ export interface EditorFailure {
 
 import type { PreAnalysisStep } from '../../ipc/recipes';
 
-/** レシピの見本のモード（M14 段 7。見本の元にレシピを末尾に連結して開いた。アイテムには保存しない）。 */
+/** レシピの見本のモード（M14 段 7）。 */
 export interface EditorRecipe {
   id: number;
   name: string;
   description: string;
-  /** レシピの結び付け（ノードはエディタの文書の ID）。 */
   bindings: EditRecipeBinding[];
-  /** レシピが出力の形式を決めている。 */
   withFormat: boolean;
-  /** レシピの事前解析ステップ（無音自動トリムなど。M32a）。 */
   preSteps: PreAnalysisStep[];
-  /** レシピに保存したヘッドの rev（開いたとき・レシピを保存したとき）。違えば保存していない変更がある。 */
   savedHead: number | null;
-  /** 開いたとき・レシピを保存したときの文書の出力の形式（「元と同じ」は null。見本で形式を変えたかを見る）。 */
   savedFormat: string | null;
 }
 
@@ -218,10 +174,6 @@ export interface EditorState {
   item: ItemSummaryDto | null;
   session: string | null;
   source: EditSourceDto | null;
-  /**
-   * 元のファイルの形式（Rust の `originalFormat`。出力の形式の「元と同じ」が書く形式）。元と違う形式で保存したアイテムでは
-   * アイテムの今の拡張子と違う。開き終えるまでは null（`originalFormatOf`）。
-   */
   originalFormat: string | null;
   status: EditStatusDto | null;
   doc: EditorDoc;
@@ -229,38 +181,21 @@ export interface EditorState {
   draft: EditDraftDto | null;
   warnings: Issue[];
   panel: EditorPanel;
-  /** 右パネルで選んだ操作（ノード ID）。 */
   selected: number | null;
-  /**
-   * 何で選んだか（ポインタ・キーでたどった・足した）。音声エディタは、イコライザをポインタで選んだ・足したときだけ
-   * スペクトルの面へ替える（↑↓ でたどって通っただけでは替えない。M17 段 5）。
-   */
   selectedBy: 'pointer' | 'key' | 'created';
   sheet: EditorSheet | null;
   save: EditorSave | null;
-  /** 拒否された編集操作の指摘（引数の欄の下に出す）。 */
   issues: Issue[];
-  /** 応答の来ていない文書の編集操作（送った・ためた編集操作）がある（未保存に数える）。 */
   pendingSteps: boolean;
-  /** 結果が確定した編集操作の番号（拒否された・失敗した・仮でない結果が届いた。引数の欄が手元の値をやめる）。 */
   acked: number;
-  /**
-   * この環境で今の出力の形を書けるか（Rust の `edit_formats` の行。開いたとき・設定のシートを閉じたとき・編集操作を含む確定の結果の
-   * あと・形式を選ぶシートを出すときに読む）。読めていなければ null で、出力の行は形式の表だけで組む。
-   */
   writableFormats: EditWritableFormatDto[] | null;
-  /** レシピの見本のモードで開いていれば、そのレシピ。 */
   recipe: EditorRecipe | null;
-  /** PSD / 1 コマ Aseprite をレイヤー展開して開いたか（M22 段 6）。 */
   layersUnfolded: boolean;
-  /** レイヤー展開時に検出した未対応要素警告（閉じるボタンで UI 非表示にできる。M22 段 6）。 */
   layerImportWarnings: EditLayerImportWarningDto[];
-  /** エディタからのレイヤー付き PSD 書き出し実行状態（M22 段 6）。 */
   psdExport: { running: boolean; path: string | null; cancelRequested?: boolean } | null;
-  /** 機械学習の選択・背景削除・マスク作り直しを実行中か（M26 段 4。競合操作抑止用）。 */
   mlBusy: boolean;
-  /** 3D LUT（.cube）の読み込み・書き出しを実行中か（M33b。競合操作抑止用）。 */
   lutBusy: boolean;
+  adapterPending: boolean;
 }
 
 const EMPTY_DOC: EditorDoc = { order: [], nodes: {}, outputs: [] };
@@ -294,6 +229,7 @@ function closedState(panel: EditorPanel, openId: number): EditorState {
     psdExport: null,
     mlBusy: false,
     lutBusy: false,
+    adapterPending: false,
   };
 }
 
@@ -313,14 +249,7 @@ export interface EditorViewInfo {
   created?: readonly number[];
 }
 
-/**
- * 種類ごとの違い（画像・音声。開くたびに作り、閉じたら捨てる）。コアは文書・状態・保存を持ち、表示はアダプタが持つ。
- *
- * 呼ぶ順：作る（`EditorAdapterFactory`）→ `begin`（開き始め。応答の前）→ `initialViewport`（開く要求）→ `opened`
- * （セッションが届いた）→ 結果ごとに `onRejected`（拒否された編集操作があれば）→ `applyView`（表示が出た）か `onFailed`（表示
- * できなかった）→ `settle`（必ず最後。文書の差分を適用したあと）。要求そのものが通らなければ `onFailed` だけ。閉じる・
- * 開き直すと `dispose`。`Tag` は編集操作に付ける識別子（画像は仮のストローク）。
- */
+/** 種類ごとの違い（画像・音声）。コアが文書・状態・保存を持ち、表示はアダプタが持つ。 */
 export interface EditorAdapter<Tag = unknown> {
   /** 開き始め（コアの状態を「開いている途中」にしたあと。仮の表示を置く）。 */
   begin?(): void;
@@ -556,17 +485,80 @@ const SUPERSEDED_RETRIES = 2;
 
 let runtime: Runtime | null = null;
 let openToken = 0;
-/**
- * 応答の来ていない開く途中の中止（`edit_cancel_open`）。次の `edit_open` はこれを待ってから送る（中止が遅れて届くと、同じ
- * アイテムを開き直した新しい開く途中を止めてしまうため）。
- */
+/** 応答の来ていない `edit_cancel_open`（次の `edit_open` は完了待ちで直列化する）。 */
 let pendingCancel: Promise<void> | null = null;
-/** 最後に開いた種類の関数（開き直すときに使う）。 */
 let lastFactory: EditorAdapterFactory | null = null;
-/** 最後に開いたレシピの見本のレシピ（開き直すときに同じモードで開く）。 */
 let lastRecipe: number | null = null;
+let pendingReservationFocus: HTMLElement | null = null;
+type ReopenHandler = (
+  item: ItemSummaryDto,
+  options: { fromDraft?: boolean; recipe?: number | null; flattenLayers?: boolean },
+) => Promise<void>;
+let reopenHandler: ReopenHandler | null = null;
 
-/** 書ける形式の行が同じか（変わるのは書けるかとツールだけ。同じなら行を差し替えず、編集操作のたびに描き直さない）。 */
+/** 遅延ロード失敗後の再試行用ハンドラを登録する（`editorKinds.ts`）。 */
+export function registerEditorReopenHandler(handler: ReopenHandler): void {
+  reopenHandler = handler;
+}
+
+/** 動的 import 前に同期で確保する開始枠。 */
+export interface ReservedEditorOpen {
+  token: number;
+  sessionSeq: number;
+  returnFocus: HTMLElement | null;
+}
+
+/** 動的 import 前に同期で開始枠を確保し、前セッションの実行中 `edit_open` も確実に中止する。 */
+export function reserveEditorOpen(
+  kind: EditorKind,
+  item: ItemSummaryDto,
+  recipe: number | null = null,
+): ReservedEditorOpen {
+  lastFactory = null;
+  lastRecipe = recipe;
+  const previous = runtime;
+  const returnFocus = previous?.returnFocus ?? pendingReservationFocus ?? activeElement();
+  if (previous) {
+    runtime = null;
+    void disposeRuntime(previous, false, null, true);
+  }
+  const token = ++openToken;
+  const sessionSeq = useLibraryStore.getState().sessionSeq;
+  pendingReservationFocus = returnFocus;
+  const panel = useEditorStore.getState().panel;
+  useEditorStore.setState({
+    ...closedState(panel, token),
+    phase: 'opening',
+    kind,
+    item,
+    adapterPending: true,
+  });
+  return { token, sessionSeq, returnFocus };
+}
+
+/** 予約した開始枠が現在も有効か（別開始・閉鎖・ライブラリ切替で失効していないか）。 */
+export function isEditorOpenReserved(reservation: ReservedEditorOpen): boolean {
+  const s = useEditorStore.getState();
+  return (
+    openToken === reservation.token &&
+    runtime === null &&
+    s.phase === 'opening' &&
+    s.openId === reservation.token &&
+    useLibraryStore.getState().sessionSeq === reservation.sessionSeq
+  );
+}
+
+/** 遅延ロード失敗時に予約枠を `phase: 'error'` へ遷移させる（失効済みなら無視）。 */
+export function failReservedEditorOpen(reservation: ReservedEditorOpen, error: unknown): void {
+  if (!isEditorOpenReserved(reservation)) return;
+  useEditorStore.setState({
+    phase: 'error',
+    adapterPending: false,
+    failure: failureOf('open', error),
+  });
+}
+
+/** 書ける形式の行が同じか判定する。 */
 function sameWritable(
   a: readonly EditWritableFormatDto[] | null,
   b: readonly EditWritableFormatDto[],
@@ -585,11 +577,7 @@ function sameWritable(
   );
 }
 
-/**
- * この環境で今の出力の形を書けるか（`edit_formats`）を読む（最新の要求の応答だけを、そのエディタが今のものなら置く。読めな
- * ければ今の値のまま：開いたときは null で、出力の行は形式の表だけ）。呼び出し側は待たない。開く・閉じるの流れを止めないよう、
- * エラーはここで飲む。
- */
+/** この環境で書ける形式（`edit_formats`）を非同期で読み、最新応答のみ反映する。 */
 async function readWritableFormats(rt: Runtime): Promise<void> {
   const session = rt.session;
   if (!session) return;
@@ -605,7 +593,7 @@ async function readWritableFormats(rt: Runtime): Promise<void> {
   }
 }
 
-// 設定のシート（外部ツールの場所）を閉じたら、開いているエディタの書ける形式を読み直す（ffmpeg を指定した・外したあと）
+/** 書ける形式（右パネルの出力の行）を読み直す。 */
 useSettingsStore.subscribe((now, before) => {
   if (before.open && !now.open && runtime && useEditorStore.getState().phase === 'open') {
     void readWritableFormats(runtime);
@@ -622,26 +610,20 @@ function disposeRuntime(
   rt: Runtime,
   closing: boolean,
   discardDraftOf: number | null = null,
+  cancelInFlight: boolean = closing,
 ): Promise<void> {
   rt.queue?.close();
   rt.adapter.dispose(closing);
   if (!rt.session) {
-    // 開いている途中（edit_open がまだ返らない）：閉じるなら Rust の開く途中を止める（直接読めない形式の長い音声の作業用の
-    // ファイルを最後まで書かせない）。止められた edit_open の Conflict は openEditorAs が捨てる。ほかを開くときは、次の
-    // edit_open が前のエディタを止めるので送らない。開けなかった（失敗のカード）あとは止めるものがない（閉じるときの
-    // ストアはまだこのエディタの状態）
     const opening = useEditorStore.getState().phase === 'opening';
-    return closing && opening ? cancelOpening(rt.itemId) : Promise.resolve();
+    return cancelInFlight && opening ? cancelOpening(rt.itemId) : Promise.resolve();
   }
-  return (
-    closeEdit(rt.session)
-      // 閉じるときに待っている下書きを置くので、捨てるのは閉じ終えてから
-      .then(() => (discardDraftOf !== null ? discardEditDraft(discardDraftOf) : false))
-      .then(
-        () => undefined,
-        (error: unknown) => console.warn('エディタを閉じられませんでした', error),
-      )
-  );
+  return closeEdit(rt.session)
+    .then(() => (discardDraftOf !== null ? discardEditDraft(discardDraftOf) : false))
+    .then(
+      () => undefined,
+      (error: unknown) => console.warn('エディタを閉じられませんでした', error),
+    );
 }
 
 /** 開く途中のエディタを止める（応答まで `pendingCancel` に置く）。 */
@@ -755,14 +737,19 @@ export async function openEditorAs<Tag>(
   factory: EditorAdapterFactory<Tag>,
   item: ItemSummaryDto,
   options: { fromDraft?: boolean; recipe?: number | null; flattenLayers?: boolean } = {},
+  reservation?: ReservedEditorOpen,
 ): Promise<void> {
+  if (reservation && !isEditorOpenReserved(reservation)) return;
   lastFactory = factory as EditorAdapterFactory;
   lastRecipe = options.recipe ?? null;
   const recipeId = lastRecipe;
   const previous = runtime;
-  const returnFocus = previous?.returnFocus ?? activeElement();
+  const returnFocus =
+    reservation?.returnFocus ?? previous?.returnFocus ?? pendingReservationFocus ?? activeElement();
+  pendingReservationFocus = null;
   if (previous) void disposeRuntime(previous, false);
-  const token = ++openToken;
+  const token = reservation ? reservation.token : ++openToken;
+  const sessionSeq = reservation ? reservation.sessionSeq : useLibraryStore.getState().sessionSeq;
   const holder: { rt: Runtime | null } = { rt: null };
   const adapter = factory.create(item, contextFor<Tag>(holder)) as EditorAdapter;
   const rt: Runtime = {
@@ -779,19 +766,32 @@ export async function openEditorAs<Tag>(
   };
   holder.rt = rt;
   runtime = rt;
-  const panel = useEditorStore.getState().panel;
-  useEditorStore.setState({
-    ...closedState(panel, token),
-    phase: 'opening',
-    kind: factory.kind,
-    item,
-  });
   adapter.begin?.();
+  if (!reservation) {
+    const panel = useEditorStore.getState().panel;
+    useEditorStore.setState({
+      ...closedState(panel, token),
+      phase: 'opening',
+      kind: factory.kind,
+      item,
+    });
+  } else {
+    useEditorStore.setState({ adapterPending: false });
+  }
   const viewport = adapter.initialViewport();
+  const abortStale = () => {
+    if (runtime !== rt) return;
+    runtime = null;
+    rt.adapter.dispose(true);
+    useEditorStore.setState(closedState(useEditorStore.getState().panel, token));
+  };
   try {
     if (pendingCancel) {
       await pendingCancel;
-      if (runtime !== rt) return;
+      if (runtime !== rt || useLibraryStore.getState().sessionSeq !== sessionSeq) {
+        abortStale();
+        return;
+      }
     }
     const opened =
       recipeId === null
@@ -799,9 +799,9 @@ export async function openEditorAs<Tag>(
           ? await openEdit(item.id, viewport, options.fromDraft ?? null, options.flattenLayers)
           : await openEdit(item.id, viewport, options.fromDraft ?? null)
         : await openEditRecipe(item.id, viewport, recipeId);
-    if (runtime !== rt) {
-      // 閉じた・替えたあとに開き終えた（開く途中の中止が間に合わなかった）
+    if (runtime !== rt || useLibraryStore.getState().sessionSeq !== sessionSeq) {
       closeEdit(opened.session).catch(() => undefined);
+      abortStale();
       return;
     }
     rt.session = opened.session;
@@ -840,7 +840,7 @@ export async function openEditorAs<Tag>(
       source: opened.source,
       originalFormat: opened.originalFormat,
       draft: opened.draft,
-      // 下書きがあれば、捨てるか下書きから開くかを聞く（下書きから開いたあとは聞かない。レシピの見本は下書きを持たない）
+      // 下書きがあれば捨てるか下書きから開くかを聞く（レシピ見本は下書きを持たない）
       sheet:
         opened.draft.exists && !opened.draft.opened && !opened.recipe ? { kind: 'draft' } : null,
       recipe: opened.recipe
@@ -865,10 +865,11 @@ export async function openEditorAs<Tag>(
     // この環境で書ける形式（右パネルの出力の行が、書けない形式を押せなくする）
     void readWritableFormats(rt);
   } catch (error) {
-    // 閉じた・替えたあとの失敗（開く途中の中止で返った Conflict を含む）は出さない
-    if (runtime !== rt) return;
+    if (runtime !== rt || useLibraryStore.getState().sessionSeq !== sessionSeq) {
+      abortStale();
+      return;
+    }
     if (isIpcError(error, 'SavePending')) {
-      // 前の保存が終わっていない：開かずにシートで止める（セッションがないので編集操作は届かない。終わったら editorSave が開き直す）
       useEditorStore.setState({ phase: 'waiting', sheet: { kind: 'pendingSave' } });
       return;
     }
@@ -881,9 +882,9 @@ export function reopenEditorWith(
   item: ItemSummaryDto,
   options: { fromDraft?: boolean; flattenLayers?: boolean } = {},
 ): Promise<void> {
-  // レシピの見本は同じレシピで開き直す
-  return lastFactory
-    ? openEditorAs(lastFactory, item, { ...options, recipe: lastRecipe })
+  if (lastFactory) return openEditorAs(lastFactory, item, { ...options, recipe: lastRecipe });
+  return reopenHandler
+    ? reopenHandler(item, { ...options, recipe: lastRecipe })
     : Promise.resolve();
 }
 
@@ -900,22 +901,22 @@ export function reopenEditor(): void {
   if (item) void reopenEditorWith(item);
 }
 
-/**
- * エディタを閉じる（必ず `edit_close` を呼ぶ。開いている途中なら `edit_cancel_open` で開く途中を止める。未保存かは確認しない：
- * 確認するのは `requestCloseEditor`）。`discardDraft` なら閉じ終えてから下書きを捨てる（「保存しない」）。
- */
-export function closeEditor(options: { discardDraft?: boolean } = {}): Promise<void> {
+/** エディタを閉じる（未保存確認は `requestCloseEditor` が行う）。 */
+export function closeEditor(
+  options: { discardDraft?: boolean; restoreFocus?: boolean } = {},
+): Promise<void> {
   const rt = runtime;
   runtime = null;
   openToken++;
+  const reservedFocus = pendingReservationFocus;
+  pendingReservationFocus = null;
   const s = useEditorStore.getState();
   if (!rt && s.phase === 'closed') return Promise.resolve();
   const closing = rt
-    ? // レシピの見本は見本のアイテムの下書きに触れない
-      disposeRuntime(rt, true, options.discardDraft && s.item && !s.recipe ? s.item.id : null)
+    ? disposeRuntime(rt, true, options.discardDraft && s.item && !s.recipe ? s.item.id : null)
     : Promise.resolve();
   useEditorStore.setState(closedState(s.panel, s.openId));
-  const focus = rt?.returnFocus;
+  const focus = options.restoreFocus === false ? null : (rt?.returnFocus ?? reservedFocus);
   if (focus && focus.isConnected) focus.focus();
   return closing;
 }
@@ -944,15 +945,12 @@ function applyResult(
   const s = useEditorStore.getState();
   const doc = applyDocDelta(s.doc, result.doc);
   const patch: Partial<EditorState> = { status: result.status, doc };
-  // 当該応答に対する selectCreated / selectCreatedOp を onRejected / settle より前に確定・消費する
-  // （onRejected / settle 内で次バッチが新しく設定する selectCreated を誤消去しない。R3-M1）
   const selectCreated = hadSteps && rt.selectCreated;
   const preferredOp = selectCreated ? rt.selectCreatedOp : null;
   if (selectCreated && (result.created.length > 0 || result.rejected)) {
     rt.selectCreated = false;
     rt.selectCreatedOp = null;
   }
-  // 拒否された・仮でない結果が届いたら、その要求までの編集操作の結果は確定（引数の欄は手元の値をやめて文書の値を出す）
   if (
     hadSteps &&
     upto !== null &&
@@ -1021,8 +1019,7 @@ function applyResult(
   patch.pendingSteps = pendingOf(rt);
   useEditorStore.setState(patch);
   for (const hook of resultHooks) hook(result, hadSteps);
-  // 編集操作で出力の形（レート・チャンネル数・大きさ）が変わると、書ける形式も変わる。確定の結果だけを見る（Rust は確定したヘッドで
-  // 応答する）。続けて編集操作を送っている間は読まない（最後の結果のあとに読む。編集操作とロックを競らない）
+  // 確定結果かつ保留操作がないときのみ書ける形式を再取得する
   if (hadSteps && !result.status.provisional && !pendingOf(rt)) void readWritableFormats(rt);
 }
 
@@ -1213,9 +1210,9 @@ export function resetNodeParams(id: number): boolean {
   const s = useEditorStore.getState();
   const node = s.doc.nodes[id];
   if (!node || node.log || node.op === 'paint.actions') return false;
-  const desc = opSpec(node.op);
+  const desc = lookupOpSpec(node.op);
   if (!desc) return false;
-  return pushSteps(resetNodeSteps(id, defaultParams(desc, null)).map((step) => ({ step })));
+  return pushSteps(resetNodeSteps(id, resolveDefaultParams(desc, null)).map((step) => ({ step })));
 }
 
 /** プリセット（レシピ）を選んだメインチェーン単位の直後（未選択は末尾）へ 1 操作で挿入する（M19 段 7・M21 段 6）。 */
@@ -1249,7 +1246,7 @@ export function moveSelected(delta: number): void {
  * ときだけ今の出力の大きさを既定にする）。
  */
 export function addOp(id: string): void {
-  const desc = opSpec(id);
+  const desc = lookupOpSpec(id);
   const { doc, selected } = useEditorStore.getState();
   if (!desc) return;
   const units = parseBackboneUnits(doc);
@@ -1257,7 +1254,7 @@ export function addOp(id: string): void {
   const rt = runtime;
   const params = rt?.adapter.newParams
     ? rt.adapter.newParams(desc, at === units.length)
-    : defaultParams(desc, null);
+    : resolveDefaultParams(desc, null);
   pushSteps(
     addSteps(at, desc.id, desc.version, params).map((step) => ({ step })),
     { selectCreated: true, selectCreatedOp: null },
@@ -1324,15 +1321,14 @@ export function openSavePreset(): void {
   });
 }
 
-/** 右パネルの「情報」を切り替える（⌘I）。 */
+/** 開いているエディタの情報を切り替える（⌘I）。 */
 export function toggleEditorInfo(): void {
   const s = useEditorStore.getState();
-  // レシピの見本は見本のアイテムの情報を出さない
   if (s.recipe || s.mlBusy || s.lutBusy) return;
   useEditorStore.setState({ panel: s.panel === 'info' ? 'ops' : 'info' });
 }
 
-/** 合成済み 1 枚画像として開き直す（未対応 PSD 要素バナーから。M22 段 6）。 */
+/** 合成済み 1 枚画像として開き直す（M22 段 6）。 */
 export function reopenFlattenedLayers(): void {
   const s = useEditorStore.getState();
   if (s.phase !== 'open' || !s.item || s.sheet || s.recipe || s.mlBusy || s.lutBusy) return;
@@ -1340,8 +1336,7 @@ export function reopenFlattenedLayers(): void {
     useEditorStore.setState({ sheet: { kind: 'reopenFlattened' } });
     return;
   }
-  const item = s.item;
-  void reopenEditorWith(item, { flattenLayers: true });
+  void reopenEditorWith(s.item, { flattenLayers: true });
 }
 
 /** 実行中のエディタ PSD 書き出しを中止する（M22 段 6）。 */
@@ -1352,3 +1347,7 @@ export function cancelPsdExport(): void {
   useEditorStore.setState({ psdExport: { ...cur, cancelRequested: true } });
   void cancelExportEditPsd(session).catch(() => undefined);
 }
+
+onLibraryReset(() => {
+  void closeEditor({ restoreFocus: false });
+});

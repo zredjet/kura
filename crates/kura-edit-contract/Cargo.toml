@@ -1,0 +1,21 @@
+[package]
+name = "kura-edit-contract"
+description = "Kura のエディタ実行層とコア間のゼロ DB 共有契約・純粋ヘルパ"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["specta", "kura-engine/default"]
+specta = ["kura-engine/specta"]
+
+[dependencies]
+kura-engine = { workspace = true, default-features = false }
+thiserror.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

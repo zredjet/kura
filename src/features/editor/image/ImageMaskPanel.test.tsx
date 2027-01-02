@@ -13,6 +13,7 @@ import { handleEditorKey } from '../editorKeys';
 import * as editorStoreMod from '../editorStore';
 import { useEditorStore } from '../editorStore';
 import { opName } from '../opsCatalog';
+import './imageKind';
 import { EditorCanvas } from './EditorCanvas';
 import { ImageOps } from './ImageParts';
 import * as imageStoreMod from './imageStore';
@@ -21,7 +22,6 @@ import { clearMaskThumbCache, MaskThumbnail, MAX_THUMB_CONCURRENCY } from './Mas
 import { SelectionOverlay } from './SelectionOverlay';
 import { ToolSettings } from './ToolSettings';
 import { DEFAULT_TOOLS, useToolStore } from './toolStore';
-
 const fakeController = {
   drawing: false,
   attach: vi.fn(),

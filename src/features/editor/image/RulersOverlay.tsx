@@ -64,7 +64,7 @@ export function RulersOverlay({ pointer }: { pointer: { x: number; y: number } |
 
   useEffect(
     () => (rulersVisible ? editorController()?.subscribe(redraw) : undefined),
-    [openId, rulersVisible],
+    [openId, phase, rulersVisible],
   );
 
   const dragDisabled = !rulersVisible || phase !== 'open' || mlBusy || compare !== null;

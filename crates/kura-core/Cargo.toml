@@ -9,12 +9,13 @@ license.workspace = true
 repository.workspace = true
 
 [features]
-default = ["specta", "kura-engine/default"]
-specta = ["kura-engine/specta"]
+default = ["specta", "kura-engine/default", "kura-edit-contract/default"]
+specta = ["kura-engine/specta", "kura-edit-contract/specta"]
 
 [dependencies]
 base64.workspace = true
 blake3.workspace = true
+kura-edit-contract = { workspace = true, default-features = false }
 # 編集のエンジン（ffmpeg の段のコーデック：Decoder・Encoder を実装して CodecSet に足す。M10 段 9。M11 の前倒し）
 kura-engine = { workspace = true, default-features = false }
 rand_chacha.workspace = true

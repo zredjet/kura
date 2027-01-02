@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import { ja } from '../../i18n/ja';
-import { EDIT_CATALOG, type EditNodeDto, type ParamSpec } from '../../ipc/edit';
+import type { EditNodeDto, ParamSpec } from '../../ipc/edit';
+import { EDIT_CATALOG } from '../../ipc/editConstants';
 import type { RecipeSummaryDto } from '../../ipc/recipes';
 import { isImagePresetRecipe } from './image/PresetPopover';
 import {

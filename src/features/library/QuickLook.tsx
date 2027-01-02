@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useId, useState } from 'react';
 
+import { createCachedLazy, LazySlot } from '../../app/lazyComponent';
+
 import { CanvasBgPicker } from '../../components/CanvasBgPicker/CanvasBgPicker';
 import { ChevronLeftIcon } from '../../components/icons/ChevronLeftIcon';
 import { ChevronRightIcon } from '../../components/icons/ChevronRightIcon';
@@ -16,7 +18,6 @@ import { getCached, requestItems, useItemCacheVersion } from '../../stores/itemC
 import { useLibraryStore } from '../../stores/libraryStore';
 import { useViewStore } from '../../stores/viewStore';
 import { FontSpecimen, QuickLookAnim, useFontFace } from '../asset/AssetStage';
-import { ModelViewer } from '../asset/model/ModelViewer';
 import { canEdit, openEditor } from '../editor/editorKinds';
 import { useEditorStore } from '../editor/editorStore';
 import { usePngSequenceStore } from '../export/pngSequenceStore';
@@ -29,6 +30,9 @@ import { QuickLookControls } from './QuickLookControls';
 import { applyVolume, beginMediaScrub, endMediaScrub, seekMedia } from './quickLookMedia';
 
 const t = ja.quickLook;
+const ModelViewerLazy = createCachedLazy(() =>
+  import('../asset/model/ModelViewer').then((m) => m.ModelViewer),
+);
 
 /**
  * クイックルック（design.md §3.1：黒地の全画面、上に名前と「3 / 128」、左右に移動、esc で閉じる）。画像エディタを開いて
@@ -199,13 +203,15 @@ export function QuickLook() {
           />
         )}
         {item?.kind === 'model' && item.ext.toLowerCase() === 'glb' && (
-          <ModelViewer
-            key={`${item.id}:${item.hash}`}
-            hash={item.hash}
-            title={item.title}
-            size="quickLook"
-            unsupported={asset?.model?.unsupported}
-          />
+          <LazySlot silent fallback={null} onReset={ModelViewerLazy.reset}>
+            <ModelViewerLazy.Component
+              key={`${item.id}:${item.hash}`}
+              hash={item.hash}
+              title={item.title}
+              size="quickLook"
+              unsupported={asset?.model?.unsupported}
+            />
+          </LazySlot>
         )}
         {/* フォント（見本を読めるまで）・glb 以外の 3D：描いたサムネイル（フォントは文字の形を mask にする）。なければ種類の画像 */}
         {item &&

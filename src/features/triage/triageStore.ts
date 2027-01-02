@@ -25,7 +25,7 @@ import { audioRuntime } from '../asset/audioRuntime';
 import { stopAudition } from '../asset/auditionStore';
 import { canEdit, openEditor } from '../editor/editorKinds';
 import { registerTriageCloser, useFontCompareStore } from '../fontCompare/fontCompareStore';
-import { closeNearDupIfOpen } from '../nearDup/nearDupStore';
+import { closeNearDupIfOpen, registerNearDupPeerClosers } from '../nearDup/nearDupStore';
 import { expandEntries } from '../library/actions';
 import { isLibraryListVisible } from '../library/useLibraryKeys';
 import { playerController } from '../player/playerActions';
@@ -1306,10 +1306,9 @@ async function mutateAddTag(
   });
 }
 
-registerTriageCloser(() => {
+registerTriageCloser(() => useTriageStore.getState().closeTriage());
+registerNearDupPeerClosers(() => {
   useTriageStore.getState().closeTriage();
+  useFontCompareStore.getState().closeCompare();
 });
-
-onLibraryReset(() => {
-  useTriageStore.getState().resetForLibrary();
-});
+onLibraryReset(() => useTriageStore.getState().resetForLibrary());

@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 
+import { isLibraryKeysBlocked } from '../../app/overlayGuard';
 import { openMenuBelow } from '../../components/Menu/menuStore';
 import { ja } from '../../i18n/ja';
 import { isUnitEntry, unitIdOf } from '../../ipc/items';
@@ -42,13 +43,9 @@ function isTyping(target: EventTarget | null): boolean {
   );
 }
 
-/** シート（ダイアログ）・メニュー・ポップオーバー・シアター・画像エディタ・トリアージ・フォント比較・類似整理が開いているか。 */
+/** シート（ダイアログ）・メニュー・ポップオーバー・シアター・エディタ・トリアージ・フォント比較・類似整理が開いているか（Suspense 待機中も含めストア状態で抑止）。 */
 function isBlocked(): boolean {
-  return (
-    document.querySelector(
-      '[data-sheet], [role="menu"], [data-theater], [data-editor], [data-triage], [data-font-compare], [data-near-dup], [data-popover]',
-    ) !== null
-  );
+  return isLibraryKeysBlocked();
 }
 
 /**

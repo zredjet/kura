@@ -1,6 +1,6 @@
 /**
  * 音声エディタの圧縮量のレベルのタイル（M18 段 5。docs/editing.md §18.8、Rust は
- * `crates/kura-core/src/edit/editor/audio/dynamics.rs`）。
+ * `crates/kura-editor-runtime/src/audio/dynamics.rs`）。
  *
  * - タイルは `/edit/{session}/dyn/{key}/{bin}/{tile}`（immutable。`src/ipc/media.ts` の `editDynUrl`）。並びは
  *   リトルエンディアンで `"kdy1"`・u16 幅（1 列の値の数 = 2 × 系列 ＋ 2）・u16 0・u32 bin・u32 tile・u32 列の数（1〜1,024）・

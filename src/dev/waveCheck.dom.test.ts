@@ -24,8 +24,8 @@ vi.mock('./seamCheck', async (importOriginal) => ({
   runEditorSeamCheck: vi.fn(async () => null),
   runCrossfadeCheck: vi.fn(async () => null),
 }));
-vi.mock('../ipc/bindings', async (importOriginal) => {
-  const real = await importOriginal<typeof import('../ipc/bindings')>();
+vi.mock('../ipc/generated/bench', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../ipc/generated/bench')>();
   return {
     ...real,
     commands: { ...real.commands, benchReport: vi.fn(async () => ({ status: 'ok', data: null })) },

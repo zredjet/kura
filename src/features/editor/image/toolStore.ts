@@ -1,11 +1,4 @@
-/**
- * エディタのツールの設定（ツール・左レール 7 組の直近記憶・ブラシ・柔らかいブラシ・グラデーション・修正設定・色・最近の 8 色。
- * M12 決定 5・M21 段 5・M22 段 5・M23 段 5）。
- *
- * 見た目の設定なので localStorage に置く（読めない・書けないときは既定のまま。ライブラリのデータは置かない）。
- * パレットの番号（スポイトで取得した `index`）は画像ごとに意味が違うので、localStorage には置かず（RGBA だけ）、エディタを
- * 開くたびに捨てる（`forgetPaletteIndexes`）。
- */
+/** エディタのツールの設定（ツール・左レール直近記憶・ブラシ・グラデーション・修正・色。localStorage 永続化）。 */
 
 import { create } from 'zustand';
 
@@ -23,6 +16,8 @@ import {
   SOFT_BLEND_MODES,
   type SoftBlendMode,
 } from '../../../lib/paint';
+import { onLibraryReset } from '../../../stores/libraryReset';
+import { registerImageRulersProvider } from '../editorMenuBridge';
 import type { LiquifySubtool, LiquifyTwirlDir } from './liquifyStream';
 import type { RulerUnit, SnapLayerBox, SnapTargets } from './snap';
 import type { Blend, PaintColor } from './stroke';
@@ -1735,10 +1730,8 @@ export const useToolStore = create<ToolState>((set, get) => {
       update({ snapTargets: { ...get().snapTargets, [key]: enabled } }),
     setSnapTargets: (patch) => update({ snapTargets: { ...get().snapTargets, ...patch } }),
     setRulerUnit: (rulerUnit) => update({ rulerUnit }),
-    setSnapThresholdPx: (snapThresholdPx) =>
-      update({
-        snapThresholdPx: clampInt(snapThresholdPx, SNAP_THRESHOLD_MIN, SNAP_THRESHOLD_MAX),
-      }),
+    setSnapThresholdPx: (px) =>
+      update({ snapThresholdPx: clampInt(px, SNAP_THRESHOLD_MIN, SNAP_THRESHOLD_MAX) }),
     setSnapLayerBox: (snapLayerBox) => update({ snapLayerBox }),
     rememberColor: (color) => update({ recent: pushRecent(get().recent, color) }),
     forgetPaletteIndexes: () => {
@@ -1747,4 +1740,10 @@ export const useToolStore = create<ToolState>((set, get) => {
       update({ color: withoutIndex(color), recent: recentWithoutIndex(recent) });
     },
   };
+});
+onLibraryReset(() => useToolStore.getState().setTextFont(null, 0));
+registerImageRulersProvider({
+  getRulersVisible: () => useToolStore.getState().rulersVisible,
+  subscribeRulersVisible: (cb) =>
+    useToolStore.subscribe((n, b) => (n.rulersVisible !== b.rulersVisible ? cb() : undefined)),
 });

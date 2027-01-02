@@ -1,17 +1,17 @@
 /**
- * kura:// と CSP の自己点検（`VITE_KURA_SELFTEST=1` で起動・ビルドしたときだけ動く。docs/architecture.md §4.2）。
- *
- * `kura-devtools selftest-library` で作ったライブラリを `KURA_LIBRARY` で開き、P1〜P8・F1・F3・F4 を順に試して、
- * 結果を `bench_report('selftest', …)` でログに書く（`pnpm tauri dev` では console.warn でターミナルにも出る）。
- * F2（ほかの WebView）は `VITE_KURA_SELFTEST_F2` に F2 のページの URL があるときだけ、アプリ内ブラウザで開く
- * （判定は Rust のログの `label=capture-browser` の 403 と、そのページを配る http サーバーのアクセスログ）。
- * F4 の main の移動は最後に試し、止まれば `selftest-nav` をもう一度書く（移ってしまえば書かれない）。
+ * kura:// と CSP の自己点検（`VITE_KURA_SELFTEST=1` 限定。docs/architecture.md §4.2）。
+ * `selftest-library` で P1〜P8・F1・F3・F4 を順に試し、`bench_report('selftest', …)` に出力する。
+ * F2 は `VITE_KURA_SELFTEST_F2` 指定時のみアプリ内ブラウザで検証する。
  */
 
 import { loadTile } from '../features/editor/image/tiles';
-import { commands } from '../ipc/bindings';
+import { commands as appCmds } from '../ipc/generated/appearance';
+import { commands as benchCmds } from '../ipc/generated/bench';
+import { commands as capCmds } from '../ipc/generated/capture';
+import { commands as editCmds } from '../ipc/generated/edit';
 import { editTileUrl } from '../ipc/media';
 
+const commands = { ...appCmds, ...benchCmds, ...capCmds, ...editCmds };
 const K = 'kura://localhost';
 /** 目録の決まった名前（kura-devtools の selftest::MANIFEST_HASH と同じ）。 */
 export const MANIFEST_HASH = '5e1f7e57'.repeat(8);
