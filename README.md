@@ -97,7 +97,8 @@ pnpm tauri dev
 |---|---|
 | 開発起動 | `pnpm tauri dev` |
 | Rust のテスト | `cargo test --workspace` |
-| 操作エンジンのテスト | `cargo test -p kura-engine`（結合テストの 1 ファイルだけは `--test suite <ファイル名>::`） |
+| 操作エンジンのテスト | `cargo test -p kura-engine -p kura-test-support -p kura-engine-tests`（結合テストの 1 ファイルだけは `cargo test -p kura-engine-tests --test suite -- <ファイル名>::`） |
+| Swift ヘルパーのテスト | `swift test --package-path crates/kura-mac/swift`（macOS 専用） |
 | Rust の lint | `cargo clippy --workspace --all-targets -- -D warnings` |
 | 整形 | `cargo fmt --all` と `pnpm run format` |
 | 型チェック | `pnpm run typecheck` |
@@ -138,7 +139,8 @@ docs/                  仕様と設計
 - [`docs/editing.md`](docs/editing.md)：操作エンジン（文書・決定性とバージョン・コーデック・描画・解析・保存）
 - [`docs/design.md`](docs/design.md)：デザインの方針と部品（モックは [`docs/design/mockups/`](docs/design/mockups)）
 - [`docs/roadmap.md`](docs/roadmap.md)：マイルストーンと完了条件
-- [`docs/decisions.md`](docs/decisions.md)：設計判断の記録
+- [`docs/current/README.md`](docs/current/README.md)：現行仕様（300 行以内のトピック別要約・自動索引は [`SPEC_INDEX.md`](docs/current/SPEC_INDEX.md)）
+- [`docs/decisions/INDEX.md`](docs/decisions/INDEX.md)：設計判断の統合索引（ADR-297 以降は `docs/decisions/NNNN-*.md`、ADR-01〜296 は凍結済み [`docs/decisions.md`](docs/decisions.md)）
 
 ### まだ決めていないこと
 

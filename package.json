@@ -14,6 +14,12 @@
     "lint": "eslint .",
     "typecheck": "tsc -p tsconfig.app.json && tsc -p tsconfig.node.json",
     "test": "vitest run",
+    "ratchet:check": "node scripts/check-ratchet.mjs",
+    "ratchet:down": "node scripts/check-ratchet.mjs --ratchet-down",
+    "budgets:check": "node scripts/check-test-budgets.mjs",
+    "docs:index": "node scripts/docs-index.mjs",
+    "docs:check": "node scripts/docs-index.mjs --check",
+    "docs:brief": "node scripts/docs-brief.mjs",
     "licenses": "node scripts/third-party-licenses.mjs",
     "licenses:check": "node scripts/third-party-licenses.mjs --check"
   },

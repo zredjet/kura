@@ -1,6 +1,7 @@
-# 設計判断の記録（ADR）
+# 設計判断の記録（ADR：01〜296 凍結アーカイブ）
 
-新しい判断はこの表の下に追記します。覆すときは古い行を消さず「置き換え：ADR-xx」と書きます。
+> **凍結済み（R7 / ADR-299）**：このファイルは ADR-01〜ADR-296 の履歴をそのまま保持して凍結しています。
+> **ADR-297 以降の新しい判断**は `docs/decisions/NNNN-<slug>.md` に起票し、`pnpm run docs:index` で [`docs/decisions/INDEX.md`](decisions/INDEX.md) を更新してください。現行仕様の要約は [`docs/current/`](current/README.md) を参照してください。
 
 | ID | 判断 | 理由 | 検討した代案 |
 |---|---|---|---|

@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "mode": "advisory",
+  "note": "安定版 Rust 1.99 の libtest 制約と環境ジッターを踏まえ、CI のハード失敗ゲートではなくアドバイザリ警告として運用する（ADR-298）。1 マイルストーンあたりの /verify 純増目安は +15s 以内。",
+  "milestoneNetIncreaseGuidelineSec": 15,
+  "profiles": {
+    "mac-apple-silicon-opt2": {
+      "rust": {
+        "kura-engine::lib": { "baselineSec": 2.31, "warnSec": 6.0 },
+        "kura-test-support::lib": { "baselineSec": 2.97, "warnSec": 8.0 },
+        "kura-engine-tests::goldens": { "baselineSec": 0.92, "warnSec": 4.0 },
+        "kura-engine-tests::heaps": { "baselineSec": 20.08, "warnSec": 35.0 },
+        "kura-engine-tests::suite": { "baselineSec": 27.71, "warnSec": 45.0 },
+        "kura-core": { "baselineSec": 72.0, "warnSec": 110.0 },
+        "kura-devtools": { "baselineSec": 28.53, "warnSec": 50.0 },
+        "kura-mac": { "baselineSec": 4.67, "warnSec": 12.0 },
+        "kura-app": { "baselineSec": 3.56, "warnSec": 10.0 }
+      },
+      "frontend": {
+        "vitest": { "baselineSec": 15.1, "warnSec": 30.0 }
+      },
+      "swift": {
+        "KuraMacTests": { "baselineSec": 0.58, "warnSec": 3.0 }
+      }
+    }
+  }
+}

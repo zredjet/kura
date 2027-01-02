@@ -27,6 +27,8 @@ Cargo.toml                 # workspace
 crates/kura-core/          # OS 非依存のドメインロジック（DB, 取り込み, 検索, ユニット, プレイリスト, ジョブ, 編集の ffmpeg の段・実行コンテキスト, SVG を別のプロセスで読むワーカー）
 crates/kura-core/migrations/  # SQL マイグレーション（連番、既存は編集禁止）
 crates/kura-engine/        # 編集の操作エンジン：文書・操作・描画・解析・コーデック・3D（glb）のリーダーと描画・エディタのセッション（OS・DB 非依存）
+crates/kura-test-support/  # エンジン系テスト支援（testing::*・testfiles・model_build。本番アプリには入らない）
+crates/kura-engine-tests/  # エンジン結合テスト一式（suite・ゴールデン 5 本・ヒープ計測 4 本。不動の goldens*/fixtures/vectors は kura-engine/ 配下に維持）
 crates/vorbis-tables/      # Ogg Vorbis のエンコーダの表（aoTuV から生成。BSD-3）と照合用の C の組み方（oracle/）
 crates/aac-tables/         # AAC の符号表とバンドの区切り（symphonia-codec-aac から値を変えずにコピーしたもの。MPL-2.0）
 crates/kura-mac/           # macOS 専用：サムネイル, メディア情報, スナップショット, 編集の Platform のコーデック（Swift ヘルパー）, 大きな確保を OS へすぐ返す確保器（アプリの global_allocator）
@@ -43,11 +45,14 @@ docs/                      # 仕様・設計（下記）
 | 開発起動 | `pnpm tauri dev` |
 | 全チェック | `/verify` スキル |
 | Rust テスト | `cargo test --workspace` |
-| エンジンのテスト | `cargo test -p kura-engine`（ゴールデン・適合・性質テスト。結合テストの 1 ファイルだけは `--test suite <ファイル名>::`） |
+| エンジンのテスト | `cargo test -p kura-engine -p kura-test-support -p kura-engine-tests`（結合テストの 1 ファイルだけは `cargo test -p kura-engine-tests --test suite -- <ファイル名>::`） |
+| Swift ヘルパーのテスト | `swift test --package-path crates/kura-mac/swift`（macOS 専用） |
 | Rust lint | `cargo clippy --workspace --all-targets -- -D warnings` |
 | 整形 | `cargo fmt --all` と `pnpm run format` |
 | 型チェック | `pnpm run typecheck` |
 | フロントのテスト | `pnpm test` |
+| 構造ラチェット検査 | `pnpm run ratchet:check`（改善時は `pnpm run ratchet:down`） |
+| ドキュメント索引・整合検査 | `pnpm run docs:check`（更新は `pnpm run docs:index`、最小コンテキスト抽出は `pnpm run docs:brief -- --diff`） |
 | 依存のライセンス一覧 | `pnpm run licenses`（依存を変えたら実行。`THIRD_PARTY_LICENSES.md` を作り直す。要 cargo-about） |
 | ダミーデータ生成 | `cargo run -p kura-devtools -- seed --items 100000 --out /tmp/bench.kuralib` |
 | リリースビルド | `pnpm tauri build` |
@@ -79,7 +84,8 @@ docs/                      # 仕様・設計（下記）
 - 新しいロジックには必ずテストを書く。検索・ユニット・プレイリスト・取り込みは純粋関数に分けてテストする。
 - 終える前に `/verify` を実行し、すべて通るまで完了としない。
 - UI を変更したら `pnpm tauri dev` で表示を確認する（できない環境ならその旨を報告する）。
-- 仕様判断が必要な点は推測で実装せず質問する。決まったことは `docs/decisions.md` に追記する。
+- 仕様判断が必要な点は推測で実装せず質問する。決まったことは `docs/decisions/NNNN-<slug>.md` に起票し、`pnpm run docs:index` で索引を更新する（`docs/decisions.md` は ADR-01〜296 で凍結済み）。
+- 変更着手前に `pnpm run docs:brief -- <ファイル...>`（または `--diff`）で該当する現行仕様・有効 ADR・ラチェット上限を確認できる。
 - コミットは小さく、`feat(playlist): ユニット単位のシャッフルを追加` の形式で書く。
 
 ## ドキュメント（必要なときに読む）
@@ -92,7 +98,10 @@ docs/                      # 仕様・設計（下記）
 - `docs/search-query.md` — 検索クエリ言語と ⌘K パレット
 - `docs/design.md`、`docs/design/tokens.css`、`docs/design/mockups/` — デザイン
 - `docs/roadmap.md` — マイルストーンと完了条件
-- `docs/decisions.md` — 設計判断の記録
+- `docs/current/` — 現行仕様（AI / 開発者の一次参照。索引は `docs/current/SPEC_INDEX.md`）
+- `docs/decisions/` — ADR-297 以降の個別設計判断（全 ADR の一覧索引は `docs/decisions/INDEX.md`）
+- `docs/decisions.md` — 設計判断の記録（ADR-01〜296・凍結済み）
+- `docs/archive/` — 過去マイルストーン・廃止手順などのアーカイブ
 
 ## 用語
 
