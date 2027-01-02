@@ -4,7 +4,7 @@
  * （開発サーバーがターミナルに転送する）。開発ビルドなので本番より厳しめの値になる。
  */
 
-import { commands } from '../../ipc/bindings';
+import { benchReport } from '../../ipc/bench';
 
 const WAIT_MS = 2000;
 const DURATION_MS = 10_000;
@@ -56,5 +56,5 @@ function report(frames: number[], rows: number, scrolled: number) {
   const json = JSON.stringify(result);
   console.warn(`[bench] scroll ${json}`);
   // リリースビルドでは開発サーバーがないので、Rust のログにも残す
-  void commands.benchReport('scroll', json);
+  void benchReport('scroll', json);
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { QUERY_FIELD_NAMES } from '../../ipc/bindings';
+import { QUERY_FIELD_NAMES } from '../../ipc/queryConstants';
 import {
   clauseParts,
   currentWord,

@@ -6,7 +6,7 @@
  */
 
 import { ja } from '../../../i18n/ja';
-import type { JsonValue } from '../../../ipc/bindings';
+import type { JsonValue } from '../../../ipc/edit';
 import type { LibraryFontDto, SystemFontDto } from '../../../ipc/fonts';
 
 export type TextWritingMode = 'horizontal' | 'vertical';

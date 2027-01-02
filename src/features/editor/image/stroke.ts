@@ -2,7 +2,7 @@
  * 描いている最中の仮のストローク・柔らかいブラシ・グラデーション（docs/editing.md §10・§23.2・§23.3）。
  *
  * - `StrokeBuilder`：ドット絵ペン・ドット消しゴムの仮のストローク。`src/lib/paint.ts` の `path`・`footprint` で経路を求め直し、
- *   増えた画素だけを `plot` に渡す。置いた画素の和はエンジンの `strokePixels` と同じ（stroke.test.ts が照合する）。
+ *   増えた画素だけを `plot` に渡す。置いた画素の和はエンジンの `strokePixels` と同じ（stroke.dom.test.ts が照合する）。
  * - `SoftStrokeBuilder`：M23 柔らかいブラシ・柔らかい消しゴムの仮のストローク。`1/256 px` 固定小数点座標を `PulledStringStabilizer`
  *   で安定化し、`softStrokeDabs`（`carryRem`・`skipFirst` 引き継ぎ）・`softBrushRadii`・`dabCoverage` と疎な `256×256`
  *   `Uint16Array` 累積マスクで 60fps 仮描画する（単クリックでも始点 1 ダブ保証、エンジン `apply_soft_stroke` と 1 ビット同一規則）。

@@ -7,7 +7,7 @@ import {
   useState,
 } from 'react';
 
-import type { AssetAlphaDto } from '../../ipc/bindings';
+import type { AssetAlphaDto } from '../../ipc/asset';
 import { hasThumb, thumbUrl } from '../../ipc/media';
 import {
   checkerFor,

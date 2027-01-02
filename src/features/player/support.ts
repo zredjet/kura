@@ -1,4 +1,4 @@
-import type { ContainerDto } from '../../ipc/bindings';
+import type { ContainerDto } from '../../ipc/player';
 import { setPlaybackSupport, type SupportEntryDto } from '../../ipc/player';
 
 /** 調べる組（コンテナ × ffprobe のコーデック名 → canPlayType に渡す MIME）。docs/architecture.md §8。 */

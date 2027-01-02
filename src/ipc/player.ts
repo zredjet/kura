@@ -1,5 +1,6 @@
 import {
   commands,
+  type ContainerDto,
   type ExternalPlayerDto,
   type PlayerPrefsDto,
   type PlayQueueDto,
@@ -11,6 +12,7 @@ import { utcOffsetMinutes } from './items';
 import { unwrap } from './result';
 
 export type {
+  ContainerDto,
   ExternalPlayerDto,
   PlayerPrefsDto,
   PlayQueueDto,

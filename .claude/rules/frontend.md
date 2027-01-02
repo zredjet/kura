@@ -8,7 +8,7 @@ paths:
 - 色・余白・角丸・文字サイズは `src/styles/tokens.css` の CSS 変数だけを使う。色コードの直書き禁止。
 - コンポーネントは `src/components/`（汎用部品）と `src/features/<機能>/`（画面）に分ける。
 - IPC は `src/ipc/bindings.ts`（自動生成、手動で編集しない）を `src/ipc/` のラッパー経由で呼ぶ。
-- アイテムの種類（`items.kind`）の型・並び・述語は `src/ipc/kinds.ts` だけから使う（bindings の定数 `ITEM_KINDS` を読む。`'image' | 'video' | 'audio'` のような型や種類の並びを画面ごとに書かない。並びは 画像・動画・音楽・フォント・3D）。検索のフィールド名・種類の語・記号の表も bindings の定数（`QUERY_FIELD_NAMES`・`QUERY_KIND_WORDS`・`QUERY_SYMBOLS`）を読み、手動でコピーしない（M11）。
+- アイテムの種類（`items.kind`）の型・並び・述語は `src/ipc/kinds.ts` だけから使う（bindings の定数 `ITEM_KINDS` を読む。`'image' | 'video' | 'audio'` のような型や種類の並びを画面ごとに書かない。並びは 画像・動画・音楽・フォント・3D）。検索のフィールド名・種類の語・記号の表も `src/ipc/queryConstants.ts`（`QUERY_FIELD_NAMES`・`QUERY_SYMBOLS`）と `src/ipc/kinds.ts`（`QUERY_KIND_WORDS`）経由で読み、手動でコピーしない（M11・ADR-299）。
 - 画像・動画・音声とその派生（サムネイル・ジャケット・波形・試聴の PCM・アニメのストリップ）の URL は `src/ipc/media.ts` の関数だけで組み立てる（`kura://localhost/...`。`kura://` の文字列をほかに書かない）。
   - `thumbUrl(hash, size, rev)`：`/thumb/{hash}/{s|l}`。`rev`（`thumbRev`）が 0 より大きいときだけ `?r={rev}` を付ける（作り直したサムネイルを WebKit のメモリのキャッシュから出さないため。`rev` は省けない）。呼ぶのは `src/components/MediaImage` だけ（市松模様・ドット絵の最近傍・フォントの mask をそこで適用する）。サムネイルを出す場所はすべて `MediaImage` を通す。
   - サムネイルがあるかは `hasThumb(thumbState)`（`ready` か、作り直すまで今の画像を出す `stale`）。`thumbState === 'ready'` で判定しない。
@@ -30,4 +30,4 @@ paths:
 - アニメーション（画面の移り変わり）は 120〜200ms の ease-out。`prefers-reduced-motion` のときは切る。
 - 素材のアニメ・スプライトのコマ送りは上の規則の外で、ファイルのコマの長さ（0ms は 100ms）で描く（canvas の `drawImage`。経過時間から `src/lib/asset/timeline.ts` の `frameAt` でコマを決め、タイマーの刻みに頼らない）。ただし `prefers-reduced-motion` のときは自動で再生しない（先頭のコマと再生ボタンを出し、押したときだけ回す）。
 - UI 文言は `src/i18n/ja.ts` から参照する。
-- テストは Vitest + Testing Library。ロジック（キュー操作、検索トークン化）はフックや純粋関数に切り出してテストする。
+- テストは Vitest + Testing Library。ロジック（キュー操作、検索トークン化）はフックや純粋関数に切り出してテストする。DOM・ブラウザ API に依存する TS テストは `*.dom.test.ts`（またはコンポーネントは `*.test.tsx`）とし、`.test.ts` に `// @vitest-environment jsdom` を書かない（ADR-298）。

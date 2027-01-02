@@ -370,6 +370,7 @@ function rustLicenses() {
   } catch (e) {
     throw new Error(
       `cargo-about を実行できませんでした。\`cargo install --locked cargo-about\` で入れてください。\n${e}`,
+      { cause: e },
     );
   }
   return rustGroups(JSON.parse(json), {

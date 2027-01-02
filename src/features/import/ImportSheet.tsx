@@ -9,7 +9,7 @@ import { Select } from '../../components/Select/Select';
 import { Switch } from '../../components/Switch/Switch';
 import { TagInput } from '../../components/TagInput/TagInput';
 import { ja } from '../../i18n/ja';
-import type { DuplicatePolicyDto } from '../../ipc/bindings';
+import type { DuplicatePolicyDto } from '../../ipc/import';
 import { foldersTree } from '../../ipc/folders';
 import type { ImportPreviewDto } from '../../ipc/import';
 import { formatBytes, formatCount } from '../../lib/format';

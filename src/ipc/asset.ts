@@ -3,6 +3,7 @@
 import {
   type AnimDto,
   type AnimTagDto,
+  type AssetAlphaDto,
   type AssetAudioFactsDto,
   type AssetChoiceDto,
   type AssetDto,
@@ -32,6 +33,7 @@ export type AnalysisErrorCode = (typeof ANALYSIS_ERROR_CODES)[number];
 export type {
   AnimDto,
   AnimTagDto,
+  AssetAlphaDto,
   AssetAudioFactsDto,
   AssetChoiceDto,
   AssetDto,

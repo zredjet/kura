@@ -332,7 +332,7 @@ function audioItem(over: Partial<ItemSummaryDto> = {}): ItemSummaryDto {
 
 /**
  * 音声のアイテムを未保存で開く。コアの保存の流れ（保存を投入する・形式のシート・大きさの確認）だけを見るので、表示は画像の
- * アダプタで受け、種類だけを音声にする（音声の表示の流れは `audio/audioStore.test.ts`）。
+ * アダプタで受け、種類だけを音声にする（音声の表示の流れは `audio/audioStore.dom.test.ts`）。
  */
 async function openAudioDirty(over: Partial<ItemSummaryDto> = {}, originalFormat?: string) {
   const audio = audioItem(over);

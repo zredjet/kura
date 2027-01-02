@@ -1,12 +1,13 @@
 import {
   commands,
+  type DuplicatePolicyDto,
   type ImportOptionsDto,
   type ImportPreviewDto,
   type ImportResultDto,
 } from './bindings';
 import { unwrap } from './result';
 
-export type { ImportOptionsDto, ImportPreviewDto, ImportResultDto };
+export type { DuplicatePolicyDto, ImportOptionsDto, ImportPreviewDto, ImportResultDto };
 
 /** 取り込み前の確認。 */
 export function previewImport(paths: string[]): Promise<ImportPreviewDto> {

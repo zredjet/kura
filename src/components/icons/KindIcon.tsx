@@ -8,7 +8,7 @@ import { ImageIcon } from './ImageIcon';
 import { MusicIcon } from './MusicIcon';
 import { VideoIcon } from './VideoIcon';
 
-/** 種類ごとのアイコン（種類を足して書き忘れると型で落ちる。kinds.test.ts でも確認する）。 */
+/** 種類ごとのアイコン（種類を足して書き忘れると型で落ちる。kinds.dom.test.ts でも確認する）。 */
 export const KIND_ICONS: Readonly<Record<ItemKind, ComponentType<IconProps>>> = {
   image: ImageIcon,
   video: VideoIcon,

@@ -5,7 +5,7 @@
  * `#[serde(rename_all = "camelCase", deny_unknown_fields)]` 契約および範囲境界と 1:1 一致する。
  */
 
-import type { JsonValue } from '../../../ipc/bindings';
+import type { JsonValue } from '../../../ipc/edit';
 import type { EditLayerSummaryDto, EditLayerTreeDto, EditPointDto } from '../../../ipc/edit';
 import { ancestorIsolatedGroupInfo, layerBodyOffset } from './layerTransform';
 import {

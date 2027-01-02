@@ -4,7 +4,7 @@
  * ここではフィルタバーが自分のフィールドの条件を見つけて差し替えられるよう、先頭のフィールド名だけを読む。
  */
 
-import { QUERY_FIELD_NAMES, QUERY_SYMBOLS } from '../../ipc/bindings';
+import { QUERY_FIELD_NAMES, QUERY_SYMBOLS } from '../../ipc/queryConstants';
 import { type ItemKind, kindFromWord } from '../../ipc/kinds';
 
 /**

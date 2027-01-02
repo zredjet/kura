@@ -7,7 +7,7 @@
  */
 
 import { ja } from '../../i18n/ja';
-import type { RangePart, SettingKey, Source as BindSource, TimeAnchor } from '../../ipc/bindings';
+import type { RangePart, SettingKey, Source as BindSource, TimeAnchor } from '../../ipc/recipes';
 import {
   EDIT_CATALOG,
   type EditNodeDto,

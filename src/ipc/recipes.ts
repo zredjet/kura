@@ -4,12 +4,16 @@ import {
   type MlInputSlot_Serialize,
   type NodeId,
   type PreAnalysisStep,
+  type RangePart,
   type RecipeDto_Serialize,
   type RecipeImportedDto,
   type RecipeNote,
   type RecipeSummaryDto,
+  type SettingKey,
+  type Source,
   type StarterMediaKindDto,
   type StarterRecipeMetaDto,
+  type TimeAnchor,
 } from './bindings';
 import { unwrap } from './result';
 
@@ -25,11 +29,15 @@ export type { PreAnalysisStep };
 export type PreAnalysisStepInput = PreAnalysisStep;
 
 export type {
+  RangePart,
   RecipeImportedDto,
   RecipeNote,
   RecipeSummaryDto,
+  SettingKey,
+  Source,
   StarterMediaKindDto,
   StarterRecipeMetaDto,
+  TimeAnchor,
 };
 
 /** レシピの一覧（サイドバーの並びの順）。 */

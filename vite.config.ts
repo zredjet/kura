@@ -3,39 +3,10 @@ import { configDefaults, defineConfig } from 'vitest/config';
 
 const BASE_TEST_EXCLUDE = [...configDefaults.exclude, '.claude/**'];
 
-// DOM・ブラウザ API（document / window / KeyboardEvent / requestAnimationFrame）に依存する `.test.ts`。
-// `node` と `jsdom` の 2 プロジェクトで同一配列を exclude / include して重複・漏れゼロを保証する。
+// DOM・ブラウザ API（document / window / KeyboardEvent / requestAnimationFrame）に依存する TS テストは
+// `*.dom.test.ts` の命名規約で `jsdom` プロジェクトへ自動配分する（`SPEC-DEV-004`・ADR-298）。
 // 注意: `.test.ts` に `// @vitest-environment jsdom` を書かないこと（`node` 側の `setupFiles: []` が使われる）。
-// DOM が要るテストは `JSDOM_TS_TESTS` へ追加するか `.test.tsx` にして `setupFiles` を読み込む。
-const JSDOM_TS_TESTS = [
-  'src/app/appMenu.test.ts',
-  'src/app/appearance.test.ts',
-  'src/dev/waveCheck.test.ts',
-  'src/features/asset/useLoopRange.test.ts',
-  'src/features/editor/audio/audioKeys.test.ts',
-  'src/features/editor/audio/audioStore.test.ts',
-  'src/features/editor/audio/audioTools.test.ts',
-  'src/features/editor/audio/spectrogramController.test.ts',
-  'src/features/editor/audio/spectrumController.test.ts',
-  'src/features/editor/audio/waveController.test.ts',
-  'src/features/editor/editorKeys.test.ts',
-  'src/features/editor/editorStore.test.ts',
-  'src/features/editor/image/canvasController.test.ts',
-  'src/features/editor/image/drawScene.test.ts',
-  'src/features/editor/image/stroke.test.ts',
-  'src/features/editor/image/toolStore.test.ts',
-  'src/features/library/EmptyView.test.ts',
-  'src/features/library/dragOut.test.ts',
-  'src/features/library/quickLookMedia.test.ts',
-  'src/features/library/useLibraryKeys.test.ts',
-  'src/features/library/useMediaElement.test.ts',
-  'src/features/player/theaterChrome.test.ts',
-  'src/features/player/usePlayerKeys.test.ts',
-  'src/ipc/kinds.test.ts',
-  'src/lib/frameProbe.test.ts',
-  'src/lib/keys.test.ts',
-  'src/lib/seekKeys.test.ts',
-];
+// DOM が要るテストは `*.dom.test.ts` または `*.test.tsx` にして `setupFiles` を読み込む。
 
 // Tauri 向けの設定（https://v2.tauri.app/start/frontend/vite/）
 export default defineConfig({
@@ -66,7 +37,7 @@ export default defineConfig({
           environment: 'node',
           setupFiles: [],
           include: ['src/**/*.test.ts', 'scripts/**/*.test.mjs'],
-          exclude: [...BASE_TEST_EXCLUDE, ...JSDOM_TS_TESTS],
+          exclude: [...BASE_TEST_EXCLUDE, 'src/**/*.dom.test.ts'],
         },
       },
       {
@@ -75,7 +46,7 @@ export default defineConfig({
           name: 'jsdom',
           environment: 'jsdom',
           setupFiles: ['./src/test/setup.ts'],
-          include: ['src/**/*.test.tsx', ...JSDOM_TS_TESTS],
+          include: ['src/**/*.test.tsx', 'src/**/*.dom.test.ts'],
           exclude: BASE_TEST_EXCLUDE,
         },
       },

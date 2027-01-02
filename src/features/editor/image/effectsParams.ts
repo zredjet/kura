@@ -5,7 +5,7 @@
  * `#[serde(rename_all = "camelCase", deny_unknown_fields)]` 契約および全値域境界と 1:1 一致する。
  */
 
-import type { JsonValue } from '../../../ipc/bindings';
+import type { JsonValue } from '../../../ipc/edit';
 
 export type EffectStrokePosition = 'outside' | 'center' | 'inside';
 
