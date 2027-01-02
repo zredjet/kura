@@ -1,13 +1,15 @@
 ---
 paths:
   - "crates/kura-engine/**"
+  - "crates/kura-test-support/**"
+  - "crates/kura-engine-tests/**"
 ---
 
 # 操作エンジン（kura-engine）のルール
 
 - 仕様は `docs/editing.md` に従う。特に「同じ文書・同じ元なら同じ結果」（§8）と「元に対する累積の文書」（§4.2）を崩さない。
-- kura-engine は OS・DB・Tauri を知らない。`#[cfg(target_os = …)]` を書かず、macOS の機能は kura-mac が trait を実装して注入する。Linux でも `cargo test -p kura-engine` が通ること。OS の資源は内容で受ける（SVG の文字のフォントは kura-mac がシステムのフォントを mmap して `codec::fonts::SvgFonts` で渡す。エンジンはファイルを開かず、フォントを探さない。M11）。
-- 決定性の規則（`crates/kura-engine/clippy.toml` で強制）：
+- kura-engine（およびテスト支援の `kura-test-support`・結合テストの `kura-engine-tests`）は OS・DB・Tauri を知らない。`#[cfg(target_os = …)]` を書かず、macOS の機能は kura-mac が trait を実装して注入する。Linux でも `cargo test -p kura-engine -p kura-test-support -p kura-engine-tests` が通ること。OS の資源は内容で受ける（SVG の文字のフォントは kura-mac がシステムのフォントを mmap して `codec::fonts::SvgFonts` で渡す。エンジンはファイルを開かず、フォントを探さない。M11）。
+- 決定性の規則（`crates/kura-engine/clippy.toml` で強制し、`crates/kura-test-support/clippy.toml`・`crates/kura-engine-tests/clippy.toml` も同一内容に揃える。`crates/kura-engine-tests/tests/rules.rs` の `clippy_toml_matches_engine` が一致を監視）：
   - 超越関数は `crate::math` だけ（OS の libm を呼ばない）。
   - `HashMap`・`HashSet` を使わない。出力に効く順序は `BTreeMap` か並べた `Vec` で決める。
   - 並列は `determinism::par_blocks` だけ（rayon のほかの API・`std::thread` は禁止）。浮動小数の総和は `sum_blocks`（凍結した `SUM_BLOCK` ずつの部分和を順に足す）。並列の分け方（`TILE`・`BAND_ROWS`・音声のチャンク `AUDIO_CHUNK`。`AUDIO_BLOCK` は段 6 の音声のブロックで、今は使っていない）で結果が変わらないように書く。
@@ -41,4 +43,5 @@ paths:
 - コーデックは読み書きで別の識別子に規約のバージョンを持つ（`png-rs-dec/1`・`png-kura-enc/1`）。書くバイト列が変わる変更はエンコーダのバージョンを上げ、外した旧バージョンの識別子は `codec::RETIRED_ENCODERS` に足す（GC が値だけで照合する。M16 段 7）。読む値は変えない（変えるならデコーダのバージョンを上げ、旧バージョンを `add_legacy_decoder` で残す）。旧バージョンのリーダーを外すときは、先に `Decoder::retiring` のフラグでバージョンの入力をアンカーへ移すジョブ（kura-core の `edit::retire`）を回し、外した識別子を `codec::RETIRED_DECODERS` に足す（同じ識別子のデコーダを足せなくなる。外した識別子のバージョンはアンカーから作り直し、なければ `DecoderGone`。デコーダのゴールデンのそのファイルは照合しない。M16 段 10）。`goldens-codecs/` は追記だけ。中で OS の libm を使う第三者のデコーダ（resvg）は `reproducible()` を偽にし（読んだ元にアンカーを作る）、デコーダのゴールデンに入れずフィクスチャで他の実装と照合する。
 - C の実装を移したもの（`codec/vorbis/`）は、照合用の C（`crates/vorbis-tables/oracle/`）とのビット一致を正にする。移植の規則（`codec/vorbis/mod.rs` の 12 か条：C の型・暗黙の型変換・演算の順をそのまま、`mul_add` を使わない、超越関数は `math` だけ、C の `max`・`min` マクロは比較の形）を守り、修正したら `KURA_VORBIS_ORACLE` を指定して照合のテストを回す。表は `vorbis-tables` の生成物で、手動で書き換えない（`gen/` のツールで作り直す）。
 - 第三者のクレートの不具合は、上流への報告の案文を用意し（報告はユーザーが行う。案文と issue の URL は `KURA.md` に）、修正したコピーを `third_party/<クレート>/` に置いて `[patch.crates-io]`（ワークスペースと `fuzz/` の両方）で使う。元のライセンスのまま公開し、`KURA.md` に変更・理由・確認したことを書く。コピーの `lib.rs` に `KURA_PATCHED` を置いて kura-engine から参照する（`[patch]` が外れたらビルドで気づく）。読む値が変わるならデコーダのバージョンを上げる。（今はコピーはない。M16 段 10 で symphonia の 4 つのコピーを外した。そのときの上流への報告の案文は、コミット 5bddc59 の `third_party/symphonia-codec-vorbis/KURA.md`）
+- 結合テストは `crates/kura-engine-tests/tests/`、テスト支援（`testing::*`・`testfiles`・`model_build`）は `crates/kura-test-support/` に置く。ゴールデン（`crates/kura-engine/goldens*`）・フィクスチャ（`crates/kura-engine/fixtures/`）・共有テストベクタ（`crates/kura-engine/tests/vectors/`）は `crates/kura-engine/` 配下に固定し、動かさない。
 - 受け入れテスト E1〜E34（docs/editing.md §17）は、その段で実装するものを先に失敗する形で書く。

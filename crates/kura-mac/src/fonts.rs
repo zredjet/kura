@@ -774,25 +774,25 @@ mod support_tests {
         for (name, preset, expect_fmt, expect_faces) in [
             (
                 "valid.ttf",
-                kura_engine::testing::font_gen::FontPreset::Standard,
+                kura_engine::font_gen::FontPreset::Standard,
                 "ttf",
                 1u32,
             ),
             (
                 "valid.ttc",
-                kura_engine::testing::font_gen::FontPreset::Ttc2Face,
+                kura_engine::font_gen::FontPreset::Ttc2Face,
                 "ttc",
                 2u32,
             ),
             (
                 "valid.woff",
-                kura_engine::testing::font_gen::FontPreset::Woff1,
+                kura_engine::font_gen::FontPreset::Woff1,
                 "woff",
                 1u32,
             ),
         ] {
             let p = dir.path().join(name);
-            std::fs::write(&p, kura_engine::testing::font_gen::preset_bytes(preset)).unwrap();
+            std::fs::write(&p, kura_engine::font_gen::preset_bytes(preset)).unwrap();
             let sup = inspect_font_file_support(&p);
             assert!(sup.supported, "{name}: {sup:?}");
             assert_eq!(sup.format, expect_fmt);

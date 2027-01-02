@@ -3,8 +3,8 @@
 use kura_engine::Graph;
 use kura_engine::doc::InputId;
 use kura_engine::testgen::InputGen;
-use kura_engine::testing::single_node_graph;
 use kura_engine::value::PixelFormat;
+use kura_test_support::testing::single_node_graph;
 use serde_json::json;
 
 use super::harness::*;

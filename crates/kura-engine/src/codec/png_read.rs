@@ -1139,6 +1139,3 @@ fn paeth(a: u8, b: u8, c: u8) -> u8 {
     }
     out
 }
-
-#[cfg(test)]
-mod tests;

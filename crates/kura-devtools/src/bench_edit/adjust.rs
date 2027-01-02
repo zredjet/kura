@@ -19,11 +19,13 @@
 use kura_engine::Digest;
 use kura_engine::doc::{Graph, NodeId};
 use kura_engine::session::Edit;
-use kura_engine::testing::bench::cases::{EditFn, PHOTO_LEVEL, save_jpeg};
-use kura_engine::testing::bench::path::Step;
-use kura_engine::testing::bench::{OUT_OF_SCOPE_AUTO_UPSTREAM, PHOTO_FALLBACK, Stats, measure};
-use kura_engine::testing::render_value;
 use kura_engine::{EngineError, Value};
+use kura_test_support::testing::bench::cases::{EditFn, PHOTO_LEVEL, save_jpeg};
+use kura_test_support::testing::bench::path::Step;
+use kura_test_support::testing::bench::{
+    OUT_OF_SCOPE_AUTO_UPSTREAM, PHOTO_FALLBACK, Stats, measure,
+};
+use kura_test_support::testing::render_value;
 use serde_json::{Value as J, json};
 
 use super::batch::{match_record, save_fresh_format, save_once_format_timed};

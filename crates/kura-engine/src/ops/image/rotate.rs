@@ -1439,7 +1439,7 @@ mod tests {
     use crate::monitor::NoMonitor;
     use crate::ops::image::rotate90::{Rotate90, Rotate90Params};
     use crate::render::{Engine, InputValue};
-    use crate::testing::{render_single, render_value};
+    use crate::test_helpers::{render_single, render_value};
     use std::collections::BTreeMap;
 
     fn naive_lanczos3(t: f64) -> f64 {

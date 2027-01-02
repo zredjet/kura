@@ -1,5 +1,5 @@
 #![no_main]
-//! イコライザ（audio.eq v2。動くバンドを含む）の引数だけを変異させて、短い音声に適用する（M17 段 9。`kura_engine::testing::eq_args`）。
+//! イコライザ（audio.eq v2。動くバンドを含む）の引数だけを変異させて、短い音声に適用する（M17 段 9。`kura_test_support::testing::eq_args`）。
 //! 自前のコードの panic・NaN・区間の切り方による値の違い・推論と描画の食い違いを見つける。このバイナリの確保を数え、
 //! 描く間の確保のピークが見積もりの内かも見る。
 
@@ -7,7 +7,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::Once;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use kura_engine::testing::eq_args::{HeapMeter, eq_args_case, eq_args_warm_input};
+use kura_test_support::testing::eq_args::{HeapMeter, eq_args_case, eq_args_warm_input};
 use libfuzzer_sys::fuzz_target;
 
 struct Counting;
@@ -85,7 +85,7 @@ fuzz_target!(|data: &[u8]| {
     WARM.call_once(|| {
         let _ = eq_args_case(&eq_args_warm_input(), None);
     });
-    if let Err(e) = kura_engine::testing::fuzz_eq_args_with(data, Some(&Meter)) {
+    if let Err(e) = kura_test_support::testing::fuzz_eq_args_with(data, Some(&Meter)) {
         panic!("{e}");
     }
 });

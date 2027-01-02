@@ -878,7 +878,7 @@ mod tests {
     #[test]
     fn view_chunks_fit_the_source_lru() {
         use kura_engine::audio::source::AudioSource;
-        use kura_engine::testing::source::SyntheticSource;
+        use kura_test_support::testing::source::SyntheticSource;
 
         let gib = 1u64 << 30;
         let frames = 48_000 * 3_600;
@@ -1021,7 +1021,7 @@ mod tests {
     #[test]
     fn opens_as_source_follows_the_first_stage() {
         use kura_engine::testgen::InputGen;
-        use kura_engine::testing::platform::FakePlatformDecoder;
+        use kura_test_support::testing::platform::FakePlatformDecoder;
 
         let pinned = CodecSet::pinned();
         for (format, want) in [

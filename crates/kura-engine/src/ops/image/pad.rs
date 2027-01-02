@@ -413,7 +413,7 @@ impl Op for Pad {
 mod tests {
     use super::*;
     use crate::limits::Limits;
-    use crate::testing::render_value;
+    use crate::test_helpers::render_value;
 
     fn params(t: i64, r: i64, b: i64, l: i64, fill: Option<[u8; 4]>) -> PadParams {
         PadParams {

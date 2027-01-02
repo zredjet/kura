@@ -5,30 +5,45 @@
 # - zune-jpeg の neon・x86・portable_simd（既定の feature に入っている）、jpeg-encoder の simd（SIMD の経路）
 # - flate2 の zlib 系（miniz_oxide より優先されて、PNG の書くバイト列が変わる）、png の zlib-rs
 # - nanomp3 の SIMD（wide）（symphonia-core の opt-simd・symphonia-metadata の id3 系は、M16 段 10 で symphonia を外した）
+# 複数バージョン（例: png 0.17 と 0.18）が共存しても `-i` の曖昧さで取りこぼさないよう、パッケージ全体の
+# `cargo tree -e features,normal,dev --target all` を 1 回取得して走査する（ADR-297）。
 set -eu
 
-check() {
-  pkg="$1"
-  crate="$2"
-  pattern="$3"
-  tree=$(cargo tree -p "$pkg" -e features,normal,dev --target all -i "$crate" 2>/dev/null || true)
-  printf '%s\n' "$tree" | grep -E "$crate feature \"($pattern)\"" | sed "s/^/[$pkg] /" || true
-}
+DISALLOWED_REGEX='(zune-jpeg feature "(default|neon|x86|portable_simd)"|jpeg-encoder feature "simd"|flate2 feature "(zlib|zlib-default|zlib-ng|zlib-ng-compat|zlib-rs|cloudflare_zlib|any_zlib|any_c_zlib)"|png feature "zlib-rs"|nanomp3 feature "(default|wide)")'
 
 bad=""
-for pkg in kura-engine kura-devtools kura-app; do
+checked=""
+skipped=""
+for pkg in kura-engine kura-test-support kura-engine-tests kura-core kura-devtools kura-app; do
   if ! cargo tree -p "$pkg" --depth 0 >/dev/null 2>&1; then
-    continue
+    case "$pkg" in
+      kura-engine|kura-test-support|kura-engine-tests|kura-core)
+        echo "必須パッケージの依存グラフを解決できません: $pkg" >&2
+        exit 1
+        ;;
+      *)
+        # Linux CI では macOS 専用クレート（kura-devtools / kura-app）を解決できない場合がある
+        skipped="$skipped $pkg"
+        continue
+        ;;
+    esac
   fi
-  bad="$bad$(check "$pkg" zune-jpeg 'default|neon|x86|portable_simd')"
-  bad="$bad$(check "$pkg" jpeg-encoder 'simd')"
-  bad="$bad$(check "$pkg" flate2 'zlib|zlib-default|zlib-ng|zlib-ng-compat|zlib-rs|cloudflare_zlib|any_zlib|any_c_zlib')"
-  bad="$bad$(check "$pkg" png 'zlib-rs')"
-  bad="$bad$(check "$pkg" nanomp3 'default|wide')"
+  tree=$(cargo tree -p "$pkg" -e features,normal,dev --target all)
+  hits=$(printf '%s\n' "$tree" | grep -E "$DISALLOWED_REGEX" | sed "s/^/[$pkg] /" || true)
+  if [ -n "$hits" ]; then
+    bad="${bad}${hits}
+"
+  fi
+  checked="$checked $pkg"
 done
+
 if [ -n "$bad" ]; then
   echo "kura-engine の結果を変えうる feature が有効になっています:"
-  echo "$bad"
+  printf '%s' "$bad"
   exit 1
 fi
-echo "kura-engine の依存：SIMD・別の圧縮の実装の feature なし（kura-engine・kura-devtools・kura-app）"
+if [ -n "$skipped" ]; then
+  echo "kura-engine の依存：SIMD・別の圧縮の実装の feature なし（検査済:${checked} / スキップ:${skipped}）"
+else
+  echo "kura-engine の依存：SIMD・別の圧縮の実装の feature なし（検査済:${checked}）"
+fi

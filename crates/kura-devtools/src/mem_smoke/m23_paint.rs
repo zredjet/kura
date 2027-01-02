@@ -8,9 +8,9 @@ use kura_engine::doc::{DecodeOptions, InputId, OutputId};
 use kura_engine::render::InputValue;
 use kura_engine::render::estimate::{EstimateSpec, Sink, Source};
 use kura_engine::testgen::InputGen;
-use kura_engine::testing::single_node_graph;
 use kura_engine::value::PixelFormat;
 use kura_engine::{Digest, Graph, NoMonitor, Value};
+use kura_test_support::testing::single_node_graph;
 use serde_json::json;
 
 use super::audio::RESULT_MARK;
@@ -263,7 +263,7 @@ pub(super) fn run_m23_layered_editor_flow(
     use kura_engine::render::cache::FingerprintedInput;
     use kura_engine::render::estimate::EstimateSpec;
     use kura_engine::session::{CommitMode, Edit};
-    use kura_engine::testing::bench::path::{EditorPath, Step};
+    use kura_test_support::testing::bench::path::{EditorPath, Step};
 
     let (bw, bh) = match &bg_val {
         Value::Image(im) => (im.px.width(), im.px.height()),

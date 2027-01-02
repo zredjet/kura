@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use kura_engine::budget::Class;
 use kura_engine::codec::{CodecSet, psd};
 use kura_engine::doc::{DecodeOptions, InputRole, PortRef, WorkingColorSpace};
+use kura_engine::font_gen::{FontPreset, preset_bytes};
 use kura_engine::geom::{FixedRect, IPoint, IRect};
 use kura_engine::imaging::color::standard_icc;
 use kura_engine::imaging::icc;
@@ -24,7 +25,6 @@ use kura_engine::paint::{
     SoftBrush, SoftTool,
 };
 use kura_engine::session::{CommitMode, Edit};
-use kura_engine::testing::font_gen::{FontPreset, preset_bytes};
 use kura_engine::value::{
     Frame, Frames, Grid, Image, ImageMeta, PixelFormat, Raster, Slice, Value,
 };

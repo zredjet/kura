@@ -10,8 +10,8 @@ use kura_engine::codec::{CodecEnv, CodecSet, Decoder, EncodedStamp, ReadSeek, Ti
 use kura_engine::doc::{DecodeOptions, FormatChoice, InputId};
 use kura_engine::render::InputValue;
 use kura_engine::testgen::InputGen;
-use kura_engine::testing::platform::{FakeAacBackend, FakePlatformDecoder};
 use kura_engine::{Digest, Engine, EngineError, Graph, Limits, Monitor, NoMonitor, Shape, Value};
+use kura_test_support::testing::platform::{FakeAacBackend, FakePlatformDecoder};
 use rusqlite::params;
 use serde_json::{Value as Json, json};
 

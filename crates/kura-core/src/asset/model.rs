@@ -455,7 +455,8 @@ mod tests {
 
     use kura_engine::budget::Class;
     use kura_engine::codec::CodecSet;
-    use kura_engine::model::{KMSH_MAGIC, KMSH_VERSION, sample_glbs};
+    use kura_engine::model::{KMSH_MAGIC, KMSH_VERSION};
+    use kura_test_support::model_build::sample_glbs;
 
     use super::*;
     use crate::edit::{EngineFactory, RuntimeConfig};
@@ -613,7 +614,7 @@ mod tests {
             "nodes": [{ "mesh": 0 }],
             "meshes": [{ "primitives": [] }]
         });
-        let mut zero_glb = kura_engine::model::glb_bytes(&zero_json, &[]);
+        let mut zero_glb = kura_test_support::model_build::glb_bytes(&zero_json, &[]);
         zero_glb[8..12].copy_from_slice(&(sparse_len as u32).to_le_bytes());
         let zero_hash = "7766554433221100776655443322110077665544332211007766554433221100";
         let zero_path = layout.content_path(&parse_hex32(zero_hash).unwrap(), "glb");

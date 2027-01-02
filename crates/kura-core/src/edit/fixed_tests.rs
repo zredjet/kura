@@ -17,9 +17,9 @@ use kura_engine::recipe::{Recipe, RecipeKind};
 use kura_engine::render::InputValue;
 use kura_engine::session::{CommitMode, Edit, SubgraphNode, SubgraphPort, SubgraphSplice};
 use kura_engine::testgen::InputGen;
-use kura_engine::testing::{FakePlatformDecoder, RenamedDecoder};
 use kura_engine::value::{Image, PixelFormat};
 use kura_engine::{Digest, Engine, Graph, NoMonitor, Value};
+use kura_test_support::testing::{FakePlatformDecoder, RenamedDecoder};
 use rusqlite::params;
 use serde_json::json;
 

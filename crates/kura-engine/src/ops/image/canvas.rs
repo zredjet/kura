@@ -456,7 +456,7 @@ impl Op for Canvas {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::render_value;
+    use crate::test_helpers::render_value;
 
     fn run(input: Value, rect: IRect, fill: Option<[u8; 4]>) -> Result<Value, EngineError> {
         render_value(

@@ -210,7 +210,7 @@ fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testfiles::tiny_ttf;
+    use crate::test_helpers::tiny_ttf;
 
     fn source(name: &str, bytes: Vec<u8>) -> FontSource {
         FontSource {

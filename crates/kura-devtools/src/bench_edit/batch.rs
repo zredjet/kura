@@ -10,11 +10,11 @@ use kura_engine::codec::CodecSet;
 use kura_engine::doc::{DecodeOptions, Graph, InputId, OutputId};
 use kura_engine::render::estimate::{EstimateSpec, Sink, Source};
 use kura_engine::render::{Engine, InputValue};
-use kura_engine::testing::bench::cases::{
+use kura_engine::{Digest, EngineError, Limits, NoMonitor};
+use kura_test_support::testing::bench::cases::{
     analysis_requests, bulk_doc, bulk_png, save_doc, save_jpeg,
 };
-use kura_engine::testing::bench::{measure, program_audio, sprite_batch};
-use kura_engine::{Digest, EngineError, Limits, NoMonitor};
+use kura_test_support::testing::bench::{measure, program_audio, sprite_batch};
 use rayon::prelude::*;
 use serde_json::json;
 

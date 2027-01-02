@@ -535,7 +535,7 @@ mod tests {
     #[test]
     fn params_are_validated() {
         let run = |v: serde_json::Value| {
-            crate::testing::render_single(
+            crate::test_helpers::render_single(
                 Resize::ID,
                 1,
                 v,

@@ -32,8 +32,8 @@ use kura_core::library::{LibrarySession, Services};
 use kura_engine::budget::Usage;
 use kura_engine::doc::NodeId;
 use kura_engine::session::{CommitMode, Edit};
-use kura_engine::testing::bench::Stats;
 use kura_engine::value::AUDIO_CHUNK;
+use kura_test_support::testing::bench::Stats;
 use serde_json::json;
 
 use super::report::Record;
@@ -440,7 +440,7 @@ impl<'s> AudioEditor<'s> {
             44_100
         } else {
             u32::try_from(self.rate)
-                .map(kura_engine::testing::bench::cases::resample_target)
+                .map(kura_test_support::testing::bench::cases::resample_target)
                 .map_err(|_| "レートが大きすぎます".to_string())?
                 .into()
         };
@@ -904,7 +904,7 @@ pub(super) fn bench(ctx: &mut Ctx) -> Result<(), String> {
                 judged,
                 load,
             )
-            .with_note(kura_engine::testing::bench::OUT_OF_SCOPE_RESAMPLE)
+            .with_note(kura_test_support::testing::bench::OUT_OF_SCOPE_RESAMPLE)
             .out_of_scope(),
         );
         let (restored, after, work_files) = ed.close()?;

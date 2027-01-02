@@ -109,7 +109,8 @@ impl BitOut<'_> {
 
 /// 番号の列 `data`（どれも `1 << min_size` より小さいこと）を、最小の符号の長さ `min_size`（2〜8）で LZW にして `out` に
 /// 足す（サブブロックには分けない）。番号が範囲の外なら偽を返す（何も足さない）。
-pub(crate) fn encode(data: &[u8], min_size: u32, out: &mut Vec<u8>) -> bool {
+#[doc(hidden)]
+pub fn encode(data: &[u8], min_size: u32, out: &mut Vec<u8>) -> bool {
     if !(2..=8).contains(&min_size) || data.iter().any(|&b| u32::from(b) >= 1 << min_size) {
         return false;
     }
@@ -160,11 +161,13 @@ pub(crate) fn encode(data: &[u8], min_size: u32, out: &mut Vec<u8>) -> bool {
 
 /// 展開のエラー（表にない符号）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct InvalidCode;
+#[doc(hidden)]
+pub struct InvalidCode;
 
 /// LZW の展開。入力を少しずつ渡し（[`Decoder::feed`]）、出力のストアが満ちるか end で止まる。ストアに入りきらなかった
 /// 文字列の残りは保持しておき、次の呼び出しのストアの先頭に書く（行ずつのストアで読める）。
-pub(crate) struct Decoder {
+#[doc(hidden)]
+pub struct Decoder {
     min_size: u32,
     clear: u32,
     end: u32,
@@ -186,7 +189,8 @@ pub(crate) struct Decoder {
 
 impl Decoder {
     /// 最小の符号の長さ `min_size`（1〜11）の展開。
-    pub(crate) fn new(min_size: u32) -> Self {
+    #[doc(hidden)]
+    pub fn new(min_size: u32) -> Self {
         let min_size = min_size.clamp(1, 11);
         let n = MAX_ENTRIES as usize;
         let mut d = Decoder {
@@ -250,7 +254,8 @@ impl Decoder {
 
     /// 入力 `inp` を読み、`out[*at..]` に画素を書く。出力が満ちるか end か入力の終わりで止まり、読んだ入力のバイト数を返す
     /// （満ちたら残りの入力は読まない）。表にない符号はエラー。
-    pub(crate) fn feed(
+    #[doc(hidden)]
+    pub fn feed(
         &mut self,
         inp: &[u8],
         out: &mut [u8],

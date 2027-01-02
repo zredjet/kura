@@ -2150,7 +2150,7 @@ mod tests {
         let missing_hash = "3333333333333333333333333333333333333333333333333333333333333333";
         let orphan_hash = "4444444444444444444444444444444444444444444444444444444444444444";
 
-        let cube_bytes = kura_engine::model::sample_glbs()
+        let cube_bytes = kura_test_support::model_build::sample_glbs()
             .unwrap()
             .into_iter()
             .find(|(n, _)| *n == "cube")
@@ -2185,7 +2185,7 @@ mod tests {
             "bufferViews": [{ "buffer": 0, "byteLength": 12 }],
             "buffers": [{ "byteLength": 12 }]
         });
-        let over_bytes = kura_engine::model::glb_bytes(&over_json, &[0u8; 12]);
+        let over_bytes = kura_test_support::model_build::glb_bytes(&over_json, &[0u8; 12]);
         let big_path =
             layout.content_path(&kura_core::library::parse_hex32(big_hash).unwrap(), "glb");
         std::fs::create_dir_all(big_path.parent().unwrap()).unwrap();

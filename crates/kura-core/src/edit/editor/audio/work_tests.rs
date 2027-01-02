@@ -14,9 +14,9 @@ use kura_engine::codec::{CodecEnv, CodecSet, DecodeOut, Decoder, Held, ReadSeek,
 use kura_engine::doc::{DecodeOptions, InputId};
 use kura_engine::render::cache::Fingerprint;
 use kura_engine::testgen::InputGen;
-use kura_engine::testing::platform::FakePlatformDecoder;
 use kura_engine::value::LoopRange;
 use kura_engine::{Digest, EngineError, Graph, Limits, Monitor, NoMonitor, Shape, Value};
+use kura_test_support::testing::platform::FakePlatformDecoder;
 use serde_json::json;
 
 use super::session_tests::*;

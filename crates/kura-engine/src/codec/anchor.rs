@@ -1788,7 +1788,7 @@ mod tests {
         assert_eq!(crc32(b"IEND", &[]), 0xAE42_6082);
         assert_eq!(
             crc32(b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0]),
-            crate::testfiles::crc32(b"IHDR\0\0\0\x01\0\0\0\x01\x08\x02\0\0\0")
+            crate::codec::zlib::crc32(b"IHDR\0\0\0\x01\0\0\0\x01\x08\x02\0\0\0")
         );
     }
 

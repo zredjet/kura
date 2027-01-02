@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/kura-core", "crates/kura-engine", "crates/kura-mac", "crates/kura-devtools", "crates/vorbis-tables", "crates/aac-tables", "src-tauri"]
+members = ["crates/kura-core", "crates/kura-engine", "crates/kura-test-support", "crates/kura-engine-tests", "crates/kura-mac", "crates/kura-devtools", "crates/vorbis-tables", "crates/aac-tables", "src-tauri"]
 
 [workspace.package]
 version = "0.4.0"
@@ -13,6 +13,7 @@ repository = "https://github.com/zredjet/kura"
 [workspace.dependencies]
 kura-core = { path = "crates/kura-core" }
 kura-engine = { path = "crates/kura-engine" }
+kura-test-support = { path = "crates/kura-test-support" }
 kura-mac = { path = "crates/kura-mac" }
 # aoTuV の Vorbis のエンコーダの表（BSD-3-Clause。第三者のライセンスの一覧に、移植の kura-engine と同じ節で載る）
 vorbis-tables = { path = "crates/vorbis-tables" }
@@ -86,6 +87,15 @@ debug = false
 
 [profile.dev.build-override]
 opt-level = 0
+
+# テスト実行時の kura-engine 最適化（ADR-297）：
+# ワークスペース全体のテスト実行時間の約 8 割が kura-engine の数値・音声・画像計算（opt-level = 0）だったため、
+# test プロファイルのみ kura-engine を opt-level = 2 にして全テスト実行を約 3.5 倍高速化しつつ、
+# dev プロファイル（pnpm tauri dev / cargo check）は opt-level = 0 のまま保つ。
+# 2 MiB デバッグスタック前提の SVG 入れ子深度テスト（codec/svg.rs）は、/verify と CI で
+# `--config 'profile.test.package.kura-engine.opt-level=0'` を明示して別途検証する。
+[profile.test.package.kura-engine]
+opt-level = 2
 
 [profile.release]
 codegen-units = 1

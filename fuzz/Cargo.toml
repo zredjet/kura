@@ -12,6 +12,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 kura-engine = { path = "../crates/kura-engine", default-features = false }
+kura-test-support = { path = "../crates/kura-test-support", default-features = false }
 kura-core = { path = "../crates/kura-core", default-features = false }
 
 [workspace]

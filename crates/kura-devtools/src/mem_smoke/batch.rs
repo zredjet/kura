@@ -213,7 +213,7 @@ pub(super) fn batch_1000_stays_within_the_budget() {
         session.wait_ready();
         let items = crate::bench_app::import_all(&session, &src).unwrap();
         assert_eq!(items.len(), BATCH_ITEMS);
-        let graph = kura_engine::testing::bench::cases::bulk_doc().unwrap();
+        let graph = kura_test_support::testing::bench::cases::bulk_doc().unwrap();
         insert_recipe(&session, RECIPE_NAME, &graph).unwrap();
         crate::bench_app::settle(&session).unwrap();
         session.close();

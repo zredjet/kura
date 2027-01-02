@@ -601,7 +601,7 @@ mod tests {
     use super::*;
     use crate::codec::CodecSet;
     use crate::monitor::NoMonitor;
-    use crate::testing::render_value;
+    use crate::test_helpers::render_value;
     use std::f64::consts::PI;
 
     fn sine_audio(rate: u32, channels: u16, frames: u64, freq: f64, phase: f64) -> Value {

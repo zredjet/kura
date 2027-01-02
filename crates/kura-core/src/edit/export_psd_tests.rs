@@ -17,9 +17,9 @@ use kura_engine::ops::layer::blend::LayerBlendMode;
 use kura_engine::ops::mask::shape::{FillRule, ShapeKind};
 use kura_engine::paint::{Blend, Brush, BrushShape, PaintAction, PaintColor, PointList, Tool};
 use kura_engine::session::{CommitMode, Edit};
-use kura_engine::testfiles::{AseCel, AseFrame, AseLayer, FileGen};
 use kura_engine::value::{Image, ImageMeta, PixelFormat, Raster, RasterBuilder, Value};
 use kura_engine::{EngineError, Limits, NoMonitor};
+use kura_test_support::testfiles::{AseCel, AseFrame, AseLayer, FileGen};
 use rusqlite::params;
 use serde_json::json;
 

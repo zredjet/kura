@@ -1322,7 +1322,7 @@ mod tests {
     use crate::limits::Limits;
     use crate::monitor::NoMonitor;
     use crate::render::Engine;
-    use crate::testing::{render_full, single_node_graph};
+    use crate::test_helpers::{render_full, single_node_graph};
     use crate::value::AudioMeta;
 
     fn run(p: &BandEditParams, input: &Value) -> Vec<Vec<f32>> {

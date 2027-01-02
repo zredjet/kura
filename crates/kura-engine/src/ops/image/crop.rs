@@ -276,7 +276,7 @@ impl Op for Crop {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::render_single;
+    use crate::test_helpers::render_single;
     use proptest::prelude::*;
 
     #[test]
@@ -290,7 +290,7 @@ mod tests {
         .generate()
         .unwrap();
         let rect = IRect::new(250, 7, 300, 280);
-        let out = crate::testing::render_value(
+        let out = crate::test_helpers::render_value(
             Crop::ID,
             1,
             serde_json::to_value(CropParams { rect }).unwrap(),
@@ -346,8 +346,8 @@ mod tests {
             let r1 = IRect::new(x1, y1, w1, h1);
             let r2 = IRect::new(x2, y2, w2, h2);
             let once = render_single(Crop::ID, 1, serde_json::to_value(CropParams { rect: IRect::new(x1 + x2, y1 + y2, w2, h2) }).unwrap(), std::slice::from_ref(&input)).unwrap();
-            let first = crate::testing::render_value(Crop::ID, 1, serde_json::to_value(CropParams { rect: r1 }).unwrap(), input.generate().unwrap()).unwrap();
-            let twice = crate::testing::render_value(Crop::ID, 1, serde_json::to_value(CropParams { rect: r2 }).unwrap(), first).unwrap();
+            let first = crate::test_helpers::render_value(Crop::ID, 1, serde_json::to_value(CropParams { rect: r1 }).unwrap(), input.generate().unwrap()).unwrap();
+            let twice = crate::test_helpers::render_value(Crop::ID, 1, serde_json::to_value(CropParams { rect: r2 }).unwrap(), first).unwrap();
             prop_assert_eq!(once, twice);
         }
     }

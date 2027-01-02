@@ -589,7 +589,7 @@ mod tests {
         assert_eq!(json["font"]["glyphs"], 1686);
         assert!(json.get("model").is_none());
 
-        let glbs = kura_engine::model::sample_glbs().unwrap();
+        let glbs = kura_test_support::model_build::sample_glbs().unwrap();
         let glb = &glbs.iter().find(|(n, _)| *n == "triangle").unwrap().1;
         let engine = kura_engine::model::read_info(glb, &Default::default()).unwrap();
         let model = MediaInfo {

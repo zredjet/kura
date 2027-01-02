@@ -1414,7 +1414,7 @@ fn action_area(act: &PaintAction, clip: IRect) -> Area {
 mod tests {
     use super::*;
     use crate::monitor::NoMonitor;
-    use crate::testing::render_single;
+    use crate::test_helpers::render_single;
 
     fn run(input: InputGen, actions: Vec<PaintAction>) -> Result<Value, EngineError> {
         render_single(
@@ -1526,7 +1526,7 @@ mod tests {
             let n = [1usize, 2, 9, 17, 64, 257, 600][case as usize % 7];
             // 画像の外（-20〜）にもはみ出す経路
             let points: Vec<IPoint> =
-                crate::testing::bench::walk_stroke(case, n, 340, 240, 4 + case as u32 % 20)
+                crate::test_helpers::walk_stroke(case, n, 340, 240, 4 + case as u32 % 20)
                     .into_iter()
                     .map(|p| IPoint {
                         x: p.x - 20,
@@ -1552,7 +1552,7 @@ mod tests {
             };
             let out = run(input.clone(), vec![act.clone()]).unwrap();
             let area = action_area(&act, clip);
-            crate::testing::region::check_contains(&base, &out, &area)
+            crate::test_helpers::check_contains(&base, &out, &area)
                 .unwrap_or_else(|m| panic!("{case}（{n} 点・{size}px）: {m}"));
             // 区切りの矩形は、1 つの外接矩形の中にある
             let whole = crate::paint::stroke::stroke_bounds(&points, act_brush(&act), clip);

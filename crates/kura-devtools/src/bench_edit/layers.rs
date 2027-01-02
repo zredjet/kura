@@ -43,11 +43,11 @@ use kura_engine::render::cache::FingerprintedInput;
 use kura_engine::session::{Edit, NodeParamUpdate};
 use kura_engine::shape::{Dim, Shape};
 use kura_engine::testgen::InputGen;
-use kura_engine::testing::bench::cases::{EditFn, PHOTO_LEVEL, save_jpeg};
-use kura_engine::testing::bench::path::Step;
-use kura_engine::testing::bench::{PHOTO_FALLBACK, Stats, measure};
 use kura_engine::value::{Image, ImageMeta, PixelFormat};
 use kura_engine::{EngineError, Limits, NoMonitor, Value};
+use kura_test_support::testing::bench::cases::{EditFn, PHOTO_LEVEL, save_jpeg};
+use kura_test_support::testing::bench::path::Step;
+use kura_test_support::testing::bench::{PHOTO_FALLBACK, Stats, measure};
 use serde_json::{Value as J, json};
 
 use super::batch::{match_record, save_fresh_multi, save_once_multi_timed};

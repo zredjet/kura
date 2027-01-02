@@ -123,7 +123,7 @@ impl Op for Invert {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::render_single;
+    use crate::test_helpers::render_single;
 
     /// 2 回の反転で元に戻り、アルファは変わらない。
     #[test]

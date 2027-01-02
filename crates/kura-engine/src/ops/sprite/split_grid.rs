@@ -273,7 +273,7 @@ impl Op for SplitGrid {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::render_single;
+    use crate::test_helpers::render_single;
 
     #[test]
     fn counts_cells_like_the_grid_metadata() {

@@ -235,7 +235,8 @@ use crate::shape::Shape;
 use crate::value::Value;
 
 /// 書き出しの規約のバージョン。書くバイト列が変わる変更はバージョンを上げる（R2。旧バージョンは残さなくてよい）。
-pub(crate) const ENC_ID: &str = "ogg-vorbis-kura-enc/1";
+#[doc(hidden)]
+pub const ENC_ID: &str = "ogg-vorbis-kura-enc/1";
 /// コメントヘッダの vendor（時刻やアプリのバージョンを入れない。R2）。
 pub(crate) const VENDOR: &str = "kura";
 /// 品質の下限（libvorbis の −0.1）。

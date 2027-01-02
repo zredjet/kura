@@ -388,7 +388,7 @@ mod tests {
                 let i = r.next_u32() as usize % b.len();
                 b[i] = r.next_u32() as u8;
             }
-            let res = crate::testing::catch_own_panic(|| {
+            let res = crate::test_helpers::catch_own_panic(|| {
                 let s = dec.shape(
                     &mut Cursor::new(b.clone()),
                     format,

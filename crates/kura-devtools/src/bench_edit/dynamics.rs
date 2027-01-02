@@ -22,8 +22,8 @@ use kura_core::edit::editor::AudioViewInfo;
 use kura_core::edit::editor::audio::dynamics::{DYN_TILE_BINS, DynamicsRequest};
 use kura_engine::Graph;
 use kura_engine::doc::NodeId;
-use kura_engine::testing::bench::Stats;
-use kura_engine::testing::single_node_graph;
+use kura_test_support::testing::bench::Stats;
+use kura_test_support::testing::single_node_graph;
 use serde_json::{Value as J, json};
 
 use super::audio::{AudioEditor, RATE, length_label};

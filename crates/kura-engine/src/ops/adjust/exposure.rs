@@ -165,7 +165,7 @@ impl Op for Exposure {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::render_single;
+    use crate::test_helpers::render_single;
 
     fn run(ev: f64, fmt: PixelFormat) -> (Value, Value) {
         let gen_ = InputGen::Noise {

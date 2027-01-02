@@ -2283,7 +2283,7 @@ mod tests {
     fn tiny_fonts() -> Vec<crate::codec::fonts::FontSource> {
         vec![crate::codec::fonts::FontSource {
             name: "kura.ttf".into(),
-            data: Arc::new(crate::testfiles::tiny_ttf("KuraTest", &['A', 'B'])),
+            data: Arc::new(crate::test_helpers::tiny_ttf("KuraTest", &['A', 'B'])),
         }]
     }
 
@@ -2779,7 +2779,7 @@ mod tests {
             ),
         ];
         for doc in cycles {
-            let r = crate::testing::catch_own_panic(|| decode(&doc));
+            let r = crate::test_helpers::catch_own_panic(|| decode(&doc));
             assert!(
                 matches!(r, Ok(Err(EngineError::Unsupported(_)))),
                 "{doc}: {r:?}"
@@ -3242,7 +3242,7 @@ mod tests {
             ),
         ];
         for doc in cycles {
-            let r = crate::testing::catch_own_panic(|| decode(&doc));
+            let r = crate::test_helpers::catch_own_panic(|| decode(&doc));
             assert!(
                 matches!(r, Ok(Err(EngineError::Unsupported(_)))),
                 "{doc}: {r:?}"
@@ -3287,7 +3287,7 @@ mod tests {
             format!(r#"<?xml version="1.0"?><!DOCTYPE svg [ü鞍 'あ' "い" <?pi う?>]><svg {svg}/>"#),
             format!(r#"<!-- 前置きの注釈 --><?pi え?><svg {svg}/>"#),
         ] {
-            let r = crate::testing::catch_own_panic(|| decode(&doc));
+            let r = crate::test_helpers::catch_own_panic(|| decode(&doc));
             assert!(r.is_ok(), "{doc}: {r:?}");
         }
         assert!(

@@ -176,7 +176,7 @@ pub(crate) fn write_value(
     path: &Path,
 ) -> Result<(), String> {
     let opts = if format == "jpeg" {
-        kura_engine::testing::bench::cases::save_jpeg()
+        kura_test_support::testing::bench::cases::save_jpeg()
     } else {
         json!({})
     };

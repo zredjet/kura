@@ -1223,7 +1223,7 @@ mod tests {
     /// aseprite（タグとコマの長さ）とアニメの WebP（他のツールで作ったフィクスチャ）も、ファイルからストリップにできる。
     #[test]
     fn get_reads_aseprite_tags_and_animated_webp() {
-        use kura_engine::testfiles::{AseCel, AseFrame, AseLayer, FileGen};
+        use kura_test_support::testfiles::{AseCel, AseFrame, AseLayer, FileGen};
 
         let dir = tempfile::tempdir().unwrap();
         let layout = Layout::new(dir.path());

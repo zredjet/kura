@@ -22,18 +22,18 @@ use kura_engine::render::cache::FingerprintedInput;
 use kura_engine::render::estimate::{CacheLease, EstimateSpec, Source};
 use kura_engine::session::{CommitMode, Edit};
 use kura_engine::testgen::InputGen;
-use kura_engine::testing::bench::cases::{
+use kura_engine::value::PixelFormat;
+use kura_engine::{EngineError, NoMonitor, Value};
+use kura_test_support::testing::bench::cases::{
     self, PHOTO_LEVEL, Sweep, fill_item, flat_canvas, nearest4, paint_doc, prior_strokes,
     stroke_item,
 };
-use kura_engine::testing::bench::path::{
+use kura_test_support::testing::bench::path::{
     EditorPath, LevelRender, Step, bulk_render, plain_inputs, single_input,
 };
-use kura_engine::testing::bench::{
+use kura_test_support::testing::bench::{
     OUT_OF_SCOPE_STROKE, PHOTO_FALLBACK, measure, measure_prepared, stroke_in_scope, walk_stroke,
 };
-use kura_engine::value::PixelFormat;
-use kura_engine::{EngineError, NoMonitor, Value};
 use serde_json::{Value as J, json};
 
 use super::report::{Record, Verdict};

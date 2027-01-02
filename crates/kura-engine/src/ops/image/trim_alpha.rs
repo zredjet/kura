@@ -433,7 +433,7 @@ impl Op for TrimAlpha {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::render_value;
+    use crate::test_helpers::render_value;
 
     fn trim(input: Value, threshold: u8, mode: TrimMode) -> Value {
         render_value(

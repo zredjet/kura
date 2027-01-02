@@ -15,6 +15,7 @@ pub mod digest;
 pub mod doc;
 pub mod doc_parts;
 pub mod error;
+pub mod font_gen;
 pub mod geom;
 pub mod imaging;
 pub mod limits;
@@ -33,9 +34,9 @@ pub mod session;
 pub mod shape;
 #[cfg(feature = "specta")]
 pub mod specta_types;
-pub mod testfiles;
+#[cfg(test)]
+pub(crate) mod test_helpers;
 pub mod testgen;
-pub mod testing;
 pub mod value;
 
 pub use analysis::{Analysis, AnalysisRequest, Analyzed};

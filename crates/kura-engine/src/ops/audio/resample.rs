@@ -325,7 +325,7 @@ impl Op for Resample {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::render_value;
+    use crate::test_helpers::render_value;
 
     #[test]
     fn length_and_loop_follow_the_rate() {

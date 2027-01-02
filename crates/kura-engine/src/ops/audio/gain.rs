@@ -228,7 +228,7 @@ impl Op for Gain {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::render_value;
+    use crate::test_helpers::render_value;
 
     #[test]
     fn zero_db_changes_nothing() {

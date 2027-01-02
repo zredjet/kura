@@ -9,7 +9,7 @@ license.workspace = true
 repository.workspace = true
 
 [features]
-default = ["specta"]
+default = ["specta", "kura-engine/default"]
 specta = ["kura-engine/specta"]
 
 [dependencies]
@@ -30,6 +30,7 @@ unicode-normalization.workspace = true
 walkdir.workspace = true
 
 [dev-dependencies]
+kura-test-support.workspace = true
 tempfile.workspace = true
 # tungstenite：DevTools の WebSocket（自作の `capture::ws`。M16 段 9）の試験のダミーのサーバー兼照合の相手
 tungstenite.workspace = true

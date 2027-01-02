@@ -146,8 +146,8 @@ mod tests {
 
     use super::*;
     use crate::error::EngineError;
+    use crate::test_helpers::{render_with, single_node_graph};
     use crate::testgen::InputGen;
-    use crate::testing::{render_with, single_node_graph};
     use crate::value::PixelFormat;
 
     /// 進捗を保持する親。

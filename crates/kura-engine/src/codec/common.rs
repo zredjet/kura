@@ -47,7 +47,8 @@ impl Media<'_> {
 }
 
 /// ファイルを読み込む（`max_value_bytes` まで）。
-pub(crate) fn read_all(src: &mut dyn ReadSeek, limits: &Limits) -> Result<Vec<u8>, EngineError> {
+#[doc(hidden)]
+pub fn read_all(src: &mut dyn ReadSeek, limits: &Limits) -> Result<Vec<u8>, EngineError> {
     let len = src.seek(SeekFrom::End(0))?;
     if len > limits.max_value_bytes {
         return Err(EngineError::Limit("ファイルが大きすぎます".into()));
@@ -319,8 +320,9 @@ const KNOWN_TAGS: [KnownTag; 7] = [
 ];
 
 /// 読み取りがコメントの名前に付ける意味（[`comment_name`]）。
+#[doc(hidden)]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum CommentName {
+pub enum CommentName {
     /// ループ点の始まり（LOOPSTART。大文字と小文字を区別しない）。
     LoopStart,
     /// ループ点の長さ（LOOPLENGTH。大文字と小文字を区別しない）。
@@ -339,7 +341,8 @@ fn vorbis_name_ok(name: &str) -> bool {
 
 /// 読み取り（[`meta_from_tags`]）がコメントの名前 `key` をどう扱うか。運ばない名前は None。`vorbis` なら、既知の名前と
 /// ループ点の名前のほかも `vorbis:<大文字の名前>` で運ぶ（Vorbis コメントとして書ける形のときだけ）。
-pub(crate) fn comment_name(key: &str, vorbis: bool) -> Option<CommentName> {
+#[doc(hidden)]
+pub fn comment_name(key: &str, vorbis: bool) -> Option<CommentName> {
     let upper = key.to_ascii_uppercase();
     match upper.as_str() {
         "LOOPSTART" => return Some(CommentName::LoopStart),
@@ -400,7 +403,8 @@ pub(crate) fn meta_from_tags(
 
 /// 書き出しで運ぶループ点：`start < end ≤ frames` のときだけ（WAV・AIFF の書き出しと同じ。`meta_from_tags` が読み直せる
 /// 範囲）。範囲の外・長さ 0・逆向きのループ点は書かない。
-pub(crate) fn writable_loop(l: Option<LoopRange>, frames: u64) -> Option<LoopRange> {
+#[doc(hidden)]
+pub fn writable_loop(l: Option<LoopRange>, frames: u64) -> Option<LoopRange> {
     l.filter(|l| l.start < l.end && l.end <= frames)
 }
 
@@ -411,7 +415,8 @@ pub(crate) fn writable_loop(l: Option<LoopRange>, frames: u64) -> Option<LoopRan
 ///   タグとして読む名前（[`comment_name`] が `Tag` を返す、Vorbis コメントとして書ける名前）だけ。読み取りが先に書いた
 ///   項目と同じタグにまとめる名前（大文字と小文字だけが違う名前、DESCRIPTION と COMMENT、`cprt` と COPYRIGHT）は書かない。
 ///   読み取りは同じ名前の 2 つめ以降を捨てるので、重複を書くと、書いて・読んで・書き直したときにコメントが変わる。
-pub(crate) fn vorbis_comments_for(meta: &AudioMeta, frames: u64) -> Vec<(String, String)> {
+#[doc(hidden)]
+pub fn vorbis_comments_for(meta: &AudioMeta, frames: u64) -> Vec<(String, String)> {
     let mut out = Vec::new();
     if let Some(l) = writable_loop(meta.loop_range, frames) {
         out.push(("LOOPSTART".to_string(), l.start.to_string()));

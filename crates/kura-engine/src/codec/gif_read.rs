@@ -490,6 +490,3 @@ pub(crate) fn decode_frame(
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

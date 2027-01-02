@@ -2,7 +2,7 @@
 
 kura-engine の外から来る入力を読むコード（デコーダと文書の読み込み・描画）を、カバレッジを見ながら変異させて試す。
 自前のエンコーダの書き出し（外から来た値のサンプルを書く）も試す。
-対象の本体は `kura_engine::testing::fuzz_decode`・`fuzz_encode`・`fuzz_document`・`fuzz_doc_parts`・`fuzz_peaks`・`fuzz_model`・`fuzz_svg_text`・`fuzz_recipe`・`fuzz_eq_args`・`fuzz_dyn_args`・`fuzz_icc`・`fuzz_m19_args`・`fuzz_m20_args`・`fuzz_m21_args`・`fuzz_m22_args`・`fuzz_psd_layers`・`fuzz_m23_args`・`fuzz_m24_args`・`fuzz_m25_args`・`fuzz_font_decode` および `kura_core::ml_worker::fuzz::fuzz_ml_wire`（自前のコードの panic・形と内容の食い違い・`Internal` を見つける）。
+対象の本体は `kura_test_support::testing::fuzz_decode`・`fuzz_encode`・`fuzz_document`・`fuzz_doc_parts`・`fuzz_peaks`・`fuzz_model`・`fuzz_svg_text`・`fuzz_recipe`・`fuzz_eq_args`・`fuzz_dyn_args`・`fuzz_icc`・`fuzz_m19_args`・`fuzz_m20_args`・`fuzz_m21_args`・`fuzz_m22_args`・`fuzz_psd_layers`・`fuzz_m23_args`・`fuzz_m24_args`・`fuzz_m25_args`・`fuzz_font_decode` および `kura_core::ml_worker::fuzz::fuzz_ml_wire`（自前のコードの panic・形と内容の食い違い・`Internal` を見つける）。
 対象は `fuzz_targets/` のファイル名（`decode_png`・`decode_jpeg`・`decode_gif`・`decode_webp`・`decode_aseprite`・`decode_psd`・`decode_svg`・`decode_svg_text`・`decode_wav`・`decode_aiff`・`decode_flac`・`decode_mp3`・`decode_ogg`・`decode_m4a`・`decode_aac`・`encode_ogg`・`document`・`doc_parts`・`decode_peaks`・`decode_anchor`・`model_glb`・`audio_source`・`recipe`・`eq_args`・`dyn_args`・`icc`・`m19_args`・`m20_args`・`m21_args`・`m22_args`・`psd_layers`・`m23_args`・`m24_args`・`m25_args`・`font_decode`・`ml_wire`）。
 
 - `decode_peaks`：波形のレベルのバイナリ（`kura-peaks`。解析 `audio.peaks` の正規の形で、kura-core がキャッシュから読み直すときのパーサー）を読み、読めたなら書き直すと同じバイト列に戻ることを確認する（`tests/fuzz_smoke.rs` の対象の名前は `peaks`）。
@@ -26,7 +26,7 @@ kura-engine の外から来る入力を読むコード（デコーダと文書�
 - `font_decode`：M25 で新設した純 Rust フォントデコーダ `FontCodec`（`font-kura-dec/1`：TTF / OTF / TTC / WOFF 1.0 / WOFF2 / `sbix`）へ変異・破損・悪意あるバイト列（重複／循環 TTC オフセット・過剰 `numFaces`/`numTables`・WOFF 1.0 展開爆弾／サイズ不一致／重複・未ソートタグ／末尾ゴミ／`compLength > origLength`）を投入する（M25 段 7。`testing::font_decode_fuzz`）。`shape`/`decode` の整合・上限遵守・2 回復号決定性、さらに復号成功時は `skrifa`/`harfrust`/`text.render` v1 描画まで通してパニック 0（上流クレートの破損 `glyf` パニック含む `catch_unwind` 防護）・`Internal` 0・100% 決定的動作を確認する。シードは `testing::font_decode_fuzz::font_decode_seeds`（`tests/fuzz_smoke.rs` の対象の名前も `font_decode`）。
 - `ml_wire`：M26 で新設した別プロセス ML ワーカー `--kura-ml-worker`（`kura-core` 側・`kura-engine` 完全非接触。M26 段 5。`kura_core::ml_worker::fuzz::fuzz_ml_wire`）のワイヤプロトコル・純整数双線形リサイズ・ハーメティック子側 `serve_request`・`CodecSet::pinned()` による小寸 `Gray8` PNG 符号化決定性＆復号 1 ビット往復一致・`alloc_limit_bytes` を構造化変異で網羅検証する。生フレーム（チャンク分割不変性・マジック前置のペイロード一致長／巨大長ヘッダ検査）、構造化 `RequestHead`/`ReplyHead`（往復一致・末尾ゴミ拒否）、`resize_gray8_bilinear`（異常寸法／巨大寸法早期拒否・2 回決定性・値域 `[min, max]` 保持・恒等性・水平＆垂直反転対称性）、ホスト任意 FS に一切触れないハーメティック `child::serve_request`（`input_path`/`output_path` を固定相対パスへサニタイズした応答整合）、小寸 `1..=64 × 1..=64`（上限 `4,096 px`）`Gray8` PNG の `CodecSet::pinned()` 2 回符号化 1 バイト一致＋復号 1 ビット一致（上限 `128 px / 4,096 px`）および任意破損バイト列の PNG 無パニック復号、`alloc_limit_bytes` 単調性＆`MlGenerator::parse` で panic・オーバーフロー・不変条件違反がないことを確認する（常時スモークは `crates/kura-core/tests/ml_worker.rs::e94_ml_wire_fuzz_smoke`、シードは `ml_wire_seeds`）。
 
-- `encode_ogg`：先頭の 19 バイト（`kura_engine::testing::FUZZ_ENCODE_HEADER`）で設定（品質 −1〜10・レート・チャンネル 1〜9・長さ 0〜16,384 フレーム）とメタデータ（ループ点：なし・(a, b)・始まりか終わりが u64 の端に近いもの。長さの外・長さ 0・逆向きを含む。タグ：0〜4 個。既知の名前とその別名（DESCRIPTION・小文字ちょうどの `cprt`）・大文字と小文字だけが違う名前・書けない名前と、空・`=` を含む・NUL・4,096 バイトの前後・70,000 バイトの値）を決め、残りを f32 のビット列（NaN・∞・巨大な値を含む）としてサンプルにし、自作の Ogg Vorbis のエンコーダで書いて、すべての ogg のデコーダで読み直す（長さ・レート・チャンネルが元と同じか）。書けない形（レート・チャンネルの範囲の外）は拒否すること、書けると応答した形は拒否しないことも確認する。メタデータは、書いたコメントヘッダを読んで、LOOPSTART・LOOPLENGTH が `start < end ≤ 長さ` のときだけ正しい値で書かれること、読み取りが同じタグにまとめる名前（大文字と小文字だけの違い・DESCRIPTION と COMMENT・小文字ちょうどの `cprt` と COPYRIGHT）が重複しないこと、`ENCODER=ogg-vorbis-kura-enc/1` があること、読み直したループ点が書いたものと同じこと、読み直したタグを書き直したときのコメントが書いたものと同じこと（読み取りが同じタグにまとめる名前の違いを除いて）を確認する。見出しの並びは `kura_engine::testing::fuzz_encode` の説明、シードの作り方は `fuzz_encode_input`・`fuzz_encode_input_meta`。
+- `encode_ogg`：先頭の 19 バイト（`kura_test_support::testing::FUZZ_ENCODE_HEADER`）で設定（品質 −1〜10・レート・チャンネル 1〜9・長さ 0〜16,384 フレーム）とメタデータ（ループ点：なし・(a, b)・始まりか終わりが u64 の端に近いもの。長さの外・長さ 0・逆向きを含む。タグ：0〜4 個。既知の名前とその別名（DESCRIPTION・小文字ちょうどの `cprt`）・大文字と小文字だけが違う名前・書けない名前と、空・`=` を含む・NUL・4,096 バイトの前後・70,000 バイトの値）を決め、残りを f32 のビット列（NaN・∞・巨大な値を含む）としてサンプルにし、自作の Ogg Vorbis のエンコーダで書いて、すべての ogg のデコーダで読み直す（長さ・レート・チャンネルが元と同じか）。書けない形（レート・チャンネルの範囲の外）は拒否すること、書けると応答した形は拒否しないことも確認する。メタデータは、書いたコメントヘッダを読んで、LOOPSTART・LOOPLENGTH が `start < end ≤ 長さ` のときだけ正しい値で書かれること、読み取りが同じタグにまとめる名前（大文字と小文字だけの違い・DESCRIPTION と COMMENT・小文字ちょうどの `cprt` と COPYRIGHT）が重複しないこと、`ENCODER=ogg-vorbis-kura-enc/1` があること、読み直したループ点が書いたものと同じこと、読み直したタグを書き直したときのコメントが書いたものと同じこと（読み取りが同じタグにまとめる名前の違いを除いて）を確認する。見出しの並びは `kura_test_support::testing::fuzz_encode` の説明、シードの作り方は `fuzz_encode_input`・`fuzz_encode_input_meta`。
 
 ## 用意
 
@@ -40,10 +40,10 @@ rustup toolchain install nightly --profile minimal --component llvm-tools-previe
 cargo install --locked cargo-fuzz
 ```
 
-- シード：`crates/kura-engine/tests/fuzz_smoke.rs` の `targets()`（各形式の小さなファイル・`fixtures/`・自作のエンコーダの出力・`encode_ogg` の見出しとサンプル）、デコーダのゴールデンに凍結した作り方（`FileGen`）、登録されたすべての操作の例（1 ノードの文書）。`fuzz/corpus/<対象>/` に書き出す（git には入れない）：
+- シード：`crates/kura-engine-tests/tests/fuzz_smoke.rs` の `targets()`（各形式の小さなファイル・`fixtures/`・自作のエンコーダの出力・`encode_ogg` の見出しとサンプル）、デコーダのゴールデンに凍結した作り方（`FileGen`）、登録されたすべての操作の例（1 ノードの文書）。`fuzz/corpus/<対象>/` に書き出す（git には入れない）：
 
 ```bash
-cargo test -p kura-engine --test suite fuzz_smoke::export_seeds -- --ignored
+cargo test -p kura-engine-tests --test suite fuzz_smoke::export_seeds -- --ignored
 ```
 
 ## 回す
@@ -80,15 +80,15 @@ $LLVM_COV show target/aarch64-apple-darwin/coverage/aarch64-apple-darwin/release
 
 ## nightly がないとき
 
-同じ対象を stable で変異させる `crates/kura-engine/tests/fuzz_smoke.rs` を回す（カバレッジは見ない）：
+同じ対象を stable で変異させる `crates/kura-engine-tests/tests/fuzz_smoke.rs` を回す（カバレッジは見ない）：
 
 ```bash
-KURA_FUZZ_SECS=60 cargo test --release -p kura-engine --test suite fuzz_smoke::long -- --ignored --nocapture
+KURA_FUZZ_SECS=60 cargo test --release -p kura-engine-tests --test suite fuzz_smoke::long -- --ignored --nocapture
 ```
 
 - `KURA_FUZZ_ONLY=svg,wav` で対象を選べる。見つけた入力は `target/fuzz-smoke/<対象>-<回>.bin` に残る。
 - 修正したら、残った入力を流し直して確認する：
 
 ```bash
-cargo test --release -p kura-engine --test suite fuzz_smoke::replay -- --ignored --nocapture
+cargo test --release -p kura-engine-tests --test suite fuzz_smoke::replay -- --ignored --nocapture
 ```

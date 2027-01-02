@@ -1,7 +1,7 @@
 //! 退役する読み取り側の移し替え（M16 段 5。`edit::retire`）の受け入れテスト。旧バージョンの読み取り側を今の Ogg の読み取り側にした組で保存して
 //! 旧識別子のバージョンを作り、組を今のもの（旧バージョンは旧バージョンの読み取り側）・旧バージョンを除いたものに差し替えて確認する。旧バージョンの読み取り側は、段 9 までは
 //! symphonia の Ogg Vorbis（`ogg-vorbis-symphonia-dec/3`）、段 10 で外したあとは、今の Ogg Vorbis の読み取り側を別の識別子と
-//! 退役のフラグで包んだ試験の読み取り側（`kura_engine::testing::RenamedDecoder`）。どのテストも終わりに `assert_consistent` で締める。
+//! 退役のフラグで包んだ試験の読み取り側（`kura_test_support::testing::RenamedDecoder`）。どのテストも終わりに `assert_consistent` で締める。
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -11,8 +11,8 @@ use kura_engine::codec::{CodecSet, Decoder};
 use kura_engine::digest::canonical;
 use kura_engine::doc::DecodeOptions;
 use kura_engine::testgen::InputGen;
-use kura_engine::testing::RenamedDecoder;
 use kura_engine::{Digest, NoMonitor};
+use kura_test_support::testing::RenamedDecoder;
 use rusqlite::params;
 use serde_json::{Value as Json, json};
 

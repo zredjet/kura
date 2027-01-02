@@ -202,7 +202,7 @@ impl Op for Replace {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::render_single;
+    use crate::test_helpers::render_single;
 
     #[test]
     fn checks_formats_indexes_and_duplicates() {
@@ -240,16 +240,16 @@ mod tests {
         use crate::value::Raster;
         for ex in Replace::examples() {
             let input = ex.inputs[0].generate().unwrap();
-            let out = crate::testing::render_with(
+            let out = crate::test_helpers::render_with(
                 &crate::render::Engine::new().unwrap(),
-                &crate::testing::single_node_graph(
+                &crate::test_helpers::single_node_graph(
                     Replace::ID,
                     1,
                     serde_json::to_value(&ex.params).unwrap(),
                 )
                 .unwrap(),
                 input.clone(),
-                crate::testing::source_of(&ex.inputs).unwrap(),
+                crate::test_helpers::source_of(&ex.inputs).unwrap(),
                 &crate::monitor::NoMonitor,
             )
             .unwrap();

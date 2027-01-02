@@ -12,11 +12,11 @@ use std::process::Command;
 
 use kura_engine::session::{CommitMode, Edit};
 use kura_engine::testgen::InputGen;
-use kura_engine::testing::bench::cases::{
+use kura_engine::{Digest, EngineError};
+use kura_test_support::testing::bench::cases::{
     flat_canvas, paint_doc, prior_strokes, save_doc, stroke_item,
 };
-use kura_engine::testing::bench::path::Step;
-use kura_engine::{Digest, EngineError};
+use kura_test_support::testing::bench::path::Step;
 use serde_json::{Value as J, json};
 
 use super::editor::Editor;

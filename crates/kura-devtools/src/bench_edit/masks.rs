@@ -26,10 +26,10 @@ use kura_engine::geom::IPoint;
 use kura_engine::ops::mask::paint::{MaskPaintAction, MaskPaintMode};
 use kura_engine::paint::{Brush, BrushShape, FixedPointList, PointList};
 use kura_engine::session::{CommitMode, Edit};
-use kura_engine::testing::bench::cases::{EditFn, PHOTO_LEVEL, save_jpeg};
-use kura_engine::testing::bench::path::Step;
-use kura_engine::testing::bench::{PHOTO_FALLBACK, Stats, measure};
 use kura_engine::{EngineError, math};
+use kura_test_support::testing::bench::cases::{EditFn, PHOTO_LEVEL, save_jpeg};
+use kura_test_support::testing::bench::path::Step;
+use kura_test_support::testing::bench::{PHOTO_FALLBACK, Stats, measure};
 use serde_json::{Value as J, json};
 
 use super::batch::{match_record, save_fresh_format, save_once_format_timed};

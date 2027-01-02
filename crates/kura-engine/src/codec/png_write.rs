@@ -24,7 +24,8 @@ use crate::value::{ImageMeta, PixelFormat, Raster, Value};
 pub(crate) const ENC_ID: &str = "png-kura-enc/1";
 
 /// 画像のデータのチャンクの大きさ（fdAT は番号の 4 バイトを除いた長さ）。
-pub(crate) const IDAT_MAX: usize = 1 << 20;
+#[doc(hidden)]
+pub const IDAT_MAX: usize = 1 << 20;
 /// PNG の 4 バイトの整数の上限（2³¹ − 1）。
 const PNG_INT_MAX: u32 = 0x7FFF_FFFF;
 
@@ -36,7 +37,8 @@ const BAND_BYTES: usize = 256 * 1024;
 /// バイト（[`IDAT_MAX`] 未満と、1 つのバンドで閉じるブロック・バンドの分か、フレームの全部。容量は倍々に伸びるので 2 倍）。
 /// 値の大きさによらず、幅に比例する量と定まった範囲だけ。メタデータ（ICC を圧縮したコピー・iCCP の圧縮器。`max_meta_bytes`
 /// まで）は形からはわからないので数えない（前の png クレートの書き出しも同じ）。
-pub(crate) fn work_bytes(level: Level, width: u64, height: u64, bpp: u64) -> u64 {
+#[doc(hidden)]
+pub fn work_bytes(level: Level, width: u64, height: u64, bpp: u64) -> u64 {
     let row = width.saturating_mul(bpp);
     let total = row.saturating_add(1).saturating_mul(height);
     let band = row.max(BAND_BYTES as u64).min(row.saturating_mul(height));
@@ -127,7 +129,8 @@ fn ppm(dpi: u32) -> u32 {
 
 /// 表示時間（ms）を fcTL の分数（秒）にする。65,535 ms までは ms のまま（読むと同じ値に戻る）、
 /// それより長いと 10 ms、さらに長いと 1 秒の単位に四捨五入する。
-pub(crate) fn delay_fraction(ms: u32) -> (u16, u16) {
+#[doc(hidden)]
+pub fn delay_fraction(ms: u32) -> (u16, u16) {
     if let Ok(n) = u16::try_from(ms) {
         (n, 1000)
     } else if let Ok(n) = u16::try_from((u64::from(ms) + 5) / 10) {
@@ -159,7 +162,8 @@ pub(crate) struct Spec<'a> {
 }
 
 /// `value`（画像か、キャンバスいっぱいのフレームの列）を PNG・APNG にして `w` へ書く。書いたバイト数を返す。
-pub(crate) fn encode(
+#[doc(hidden)]
+pub fn encode(
     value: &Value,
     level: Level,
     w: &mut dyn Write,
@@ -565,6 +569,3 @@ fn apply(kind: u8, cur: &[u8], prev: &[u8], bpp: usize, out: &mut [u8]) -> u64 {
         _ => apply_rows(o, x, a, b, c, |x, a, b, c| x.wrapping_sub(paeth(a, b, c))),
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -211,8 +211,8 @@ mod tests {
     use crate::imaging::pixels::{read_rgba, write_rgba};
     use crate::monitor::NoMonitor;
     use crate::render::Engine;
+    use crate::test_helpers::{render_with, single_node_graph};
     use crate::testgen::InputGen;
-    use crate::testing::{render_with, single_node_graph};
 
     /// 調整ごとの、既定でない引数（色のチャンネルを変えるものを含む）と、グレーの入力を RGB に広げるか。
     fn cases() -> Vec<(&'static str, serde_json::Value, bool)> {

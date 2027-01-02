@@ -1829,8 +1829,8 @@ mod tests {
     use kura_engine::ops::audio::eq::{Band, BandChannel, BandType, Eq, EqParams, Phase};
     use kura_engine::shape::Dim;
     use kura_engine::testgen::InputGen;
-    use kura_engine::testing::render_value;
     use kura_engine::value::{Audio, Value};
+    use kura_test_support::testing::render_value;
 
     fn profile_from_audio(a: &Audio) -> BandPowerProfile {
         let params = SpecParams::for_rate(a.rate()).unwrap();

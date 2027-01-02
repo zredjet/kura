@@ -31,11 +31,11 @@ use kura_engine::render::cache::FingerprintedInput;
 use kura_engine::render::delta::OutputChange;
 use kura_engine::session::{CommitMode, Edit, NodeParamUpdate};
 use kura_engine::testgen::InputGen;
-use kura_engine::testing::bench::cases::{EditFn, PHOTO_LEVEL};
-use kura_engine::testing::bench::path::Step;
-use kura_engine::testing::bench::{PHOTO_FALLBACK, measure};
 use kura_engine::value::{Image, ImageMeta, PixelFormat, Raster};
 use kura_engine::{EngineError, Value};
+use kura_test_support::testing::bench::cases::{EditFn, PHOTO_LEVEL};
+use kura_test_support::testing::bench::path::Step;
+use kura_test_support::testing::bench::{PHOTO_FALLBACK, measure};
 use serde_json::{Value as J, json};
 
 use super::editor::{Editor, check_paths};
@@ -889,10 +889,10 @@ mod tests {
                 .unwrap();
             let doc_json = editor.ed.document().unwrap();
             let fresh = Engine::new().unwrap();
-            let bulk = kura_engine::testing::bench::path::bulk_render(
+            let bulk = kura_test_support::testing::bench::path::bulk_render(
                 &fresh,
                 &doc_json,
-                &kura_engine::testing::bench::path::plain_inputs(editor.ed.inputs()),
+                &kura_test_support::testing::bench::path::plain_inputs(editor.ed.inputs()),
                 &NoMonitor,
             )
             .unwrap();

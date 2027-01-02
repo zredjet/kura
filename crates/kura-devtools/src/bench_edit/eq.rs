@@ -24,11 +24,11 @@ use kura_engine::codec::CodecSet;
 use kura_engine::doc::{InputId, OutputId};
 use kura_engine::render::Engine;
 use kura_engine::render::cache::{Fingerprint, FingerprintedInput, NodeCache};
-use kura_engine::testing::bench::Stats;
-use kura_engine::testing::single_node_graph;
-use kura_engine::testing::source::SyntheticSource;
 use kura_engine::value::{AUDIO_CHUNK, Audio, AudioMeta};
 use kura_engine::{Digest, Graph, NoMonitor, Value};
+use kura_test_support::testing::bench::Stats;
+use kura_test_support::testing::single_node_graph;
+use kura_test_support::testing::source::SyntheticSource;
 use serde_json::json;
 
 use super::audio::{AREA_CHUNKS, AudioEditor, RATE, length_label, quiet, services};

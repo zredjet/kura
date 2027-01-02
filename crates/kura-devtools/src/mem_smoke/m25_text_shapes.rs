@@ -499,6 +499,7 @@ pub(super) fn run_m25_layered_editor_flow(
     level: u8,
 ) -> Result<(u64, u64, u64), kura_engine::EngineError> {
     use kura_engine::budget::default_reserved;
+    use kura_engine::font_gen::{FontPreset, generate_font_value};
     use kura_engine::ops::layer::effects::{
         DropShadowEffect, InnerGlowEffect, LayerEffectsParams, OuterGlowEffect, StrokeEffect,
         StrokePosition, effects_pad,
@@ -506,8 +507,7 @@ pub(super) fn run_m25_layered_editor_flow(
     use kura_engine::render::cache::FingerprintedInput;
     use kura_engine::render::estimate::EstimateSpec;
     use kura_engine::session::{Edit, NodeParamUpdate};
-    use kura_engine::testing::bench::path::{EditorPath, Step};
-    use kura_engine::testing::font_gen::{FontPreset, generate_font_value};
+    use kura_test_support::testing::bench::path::{EditorPath, Step};
 
     let (bw, bh) = match &bg_val {
         Value::Image(im) => (im.px.width(), im.px.height()),
@@ -700,7 +700,7 @@ pub(super) fn run_m25_layered_editor_flow(
 /// 小寸レイヤーエディタでのクローズ後予算 0 復帰（`0 / 0 B`）と狭予算 `Limit` 安全拒否の常時スモーク。
 pub(super) fn m25_text_shapes_small_smoke() {
     use kura_core::edit::{EngineRuntime, RuntimeConfig};
-    use kura_engine::testing::font_gen::{FontPreset, generate_font_value};
+    use kura_engine::font_gen::{FontPreset, generate_font_value};
 
     let bg = InputGen::Photo {
         w: 512,
@@ -812,7 +812,7 @@ pub(super) fn m25_text_shapes_small_smoke() {
 /// （`photo_24mp_m25_text_shapes_stays_within_budget` が起動）。
 pub(super) fn m25_text_shapes_child() {
     use kura_core::edit::{EngineRuntime, RuntimeConfig};
-    use kura_engine::testing::font_gen::{FontPreset, generate_font_value};
+    use kura_engine::font_gen::{FontPreset, generate_font_value};
 
     let (Some(stage), Some(file)) = (std::env::var(CASE_ENV).ok(), std::env::var_os(FILE_ENV))
     else {

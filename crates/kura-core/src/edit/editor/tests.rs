@@ -2127,7 +2127,7 @@ fn formats_read_the_head_shape_without_a_whole_compile() {
 #[test]
 #[ignore]
 fn formats_with_many_strokes() {
-    use kura_engine::testing::bench::{pen, walk_stroke};
+    use kura_test_support::testing::bench::{pen, walk_stroke};
     const SIDE: u32 = 1024;
     let summary = |what: &str, mut ms: Vec<f64>| {
         ms.sort_by(f64::total_cmp);

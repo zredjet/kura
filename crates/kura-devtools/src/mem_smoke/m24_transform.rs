@@ -411,7 +411,7 @@ pub(super) fn run_m24_layered_editor_flow(
     use kura_engine::render::cache::FingerprintedInput;
     use kura_engine::render::estimate::EstimateSpec;
     use kura_engine::session::{CommitMode, Edit};
-    use kura_engine::testing::bench::path::{EditorPath, Step};
+    use kura_test_support::testing::bench::path::{EditorPath, Step};
 
     let (bw, bh) = match &bg_val {
         Value::Image(im) => (im.px.width(), im.px.height()),

@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use kura_engine::testing::bench::Stats;
+use kura_test_support::testing::bench::Stats;
 use serde_json::{Value as J, json};
 
 /// 判定。

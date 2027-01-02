@@ -28,6 +28,7 @@ use unicode_bidi::BidiInfo;
 use unicode_vo::{Orientation, char_orientation};
 
 use crate::error::{EngineError, IssueCode, Issues};
+use crate::font_gen::FontPreset;
 use crate::limits::Limits;
 use crate::mapping::{SpaceMap, TimeMap};
 use crate::monitor::{Monitor, NoMonitor};
@@ -43,7 +44,6 @@ use crate::ops::vector::{
 use crate::render::preview::{MAX_LEVEL, Preview, level_size, scale_len};
 use crate::shape::{Dim, Shape, ValueKind};
 use crate::testgen::InputGen;
-use crate::testing::font_gen::FontPreset;
 use crate::value::{FontData, Image, ImageMeta, PixelFormat, Value};
 
 /// `text` の UTF-8 最大バイト数（65,536 B）。

@@ -23,11 +23,11 @@ use std::time::{Duration, Instant};
 use kura_engine::NoMonitor;
 use kura_engine::codec::CodecSet;
 use kura_engine::geom::Size;
-use kura_engine::testfiles::{AseCel, AseFrame, AseLayer, FileGen, PsdGen};
 use kura_engine::value::{
     Audio, AudioMeta, Frame, Frames, Image, ImageMeta, LoopRange, PixelFormat, Raster,
 };
 use kura_engine::{Value, math};
+use kura_test_support::testfiles::{AseCel, AseFrame, AseLayer, FileGen, PsdGen};
 
 /// 書いた見本。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -476,7 +476,7 @@ impl Builder {
     }
 
     fn models(&mut self) -> Result<(), String> {
-        let samples = kura_engine::model::sample_glbs().map_err(|e| e.to_string())?;
+        let samples = kura_test_support::model_build::sample_glbs().map_err(|e| e.to_string())?;
         for (name, file) in [("cube", "cube.glb"), ("textured_quad", "textured.glb")] {
             let bytes = samples
                 .iter()

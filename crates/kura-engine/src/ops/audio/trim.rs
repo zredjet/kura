@@ -303,7 +303,7 @@ impl Op for Trim {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::render_value;
+    use crate::test_helpers::render_value;
 
     #[test]
     fn copies_samples_and_maps_metadata() {

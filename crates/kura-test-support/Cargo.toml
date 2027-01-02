@@ -1,0 +1,28 @@
+[package]
+name = "kura-test-support"
+description = "Kura 操作エンジン向けテスト支援・入力生成・ファズ・ベンチマーク補助（本番バイナリ非依存）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+# `kura-test-support` 自体は specta を使わず、default-features = false で依存する。
+# これにより `kura-core --no-default-features` や `fuzz/` へ specta を漏らさず、全ワークスペースと
+# 同一の feature 集合（[]）で単一ビルドされる（ADR-275・ADR-297）。
+kura-engine = { workspace = true, default-features = false }
+blake3 = { version = "=1.8.7", features = ["rayon"] }
+rand_chacha = "=0.10.0"
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+# 単独の `cargo test -p kura-test-support` でも `--workspace` と同じ `kura-engine` feature 集合
+# （default,specta）に揃え、再コンパイルを防ぐ（依存側には伝搬しない）。
+kura-engine = { workspace = true }
+
+[lints]
+workspace = true

@@ -8,8 +8,8 @@ use kura_engine::doc::{DecodeOptions, InputId, OutputId};
 use kura_engine::render::Engine;
 use kura_engine::render::estimate::{EstimateSpec, Sink, Source};
 use kura_engine::testgen::InputGen;
-use kura_engine::testing::single_node_graph;
 use kura_engine::{Digest, Graph, NoMonitor, Value};
+use kura_test_support::testing::single_node_graph;
 use serde_json::json;
 
 use super::harness::*;
@@ -66,8 +66,8 @@ pub(super) fn audio_flow() -> (u64, u64, u64) {
     use kura_engine::render::estimate::CacheProbe;
     use kura_engine::render::region::Area;
     use kura_engine::render::view::ViewRequest;
-    use kura_engine::testing::source::SyntheticSource;
     use kura_engine::value::{Audio, AudioMeta};
+    use kura_test_support::testing::source::SyntheticSource;
     use std::sync::Arc;
     let frames = AUDIO_SECONDS * AUDIO_RATE;
     let engine = Engine::new().unwrap();
@@ -628,8 +628,8 @@ pub(super) fn save_flow(
     out: &Path,
 ) -> u64 {
     use kura_engine::render::cache::{Fingerprint, FingerprintedInput, NodeCache};
-    use kura_engine::testing::source::SyntheticSource;
     use kura_engine::value::{Audio, AudioMeta};
+    use kura_test_support::testing::source::SyntheticSource;
     use std::sync::Arc;
     let frames = AUDIO_SECONDS * AUDIO_RATE;
     let engine = Engine::new().unwrap();
@@ -823,8 +823,8 @@ fn loop_crossfade_graph() -> Graph {
 }
 
 fn verify_loop_crossfade_wav(path: &Path) {
-    use kura_engine::testing::source::SyntheticSource;
     use kura_engine::value::{Audio, AudioMeta};
+    use kura_test_support::testing::source::SyntheticSource;
     use std::f64::consts::FRAC_PI_2;
     use std::io::{Read, Seek, SeekFrom};
     use std::sync::Arc;
@@ -1004,8 +1004,8 @@ fn loop_crossfade_estimate(format: &str, opts: &serde_json::Value) -> u64 {
 
 fn loop_crossfade_flow(format: &str, opts: &serde_json::Value, out: &Path) -> (u64, u64) {
     use kura_engine::render::cache::{Fingerprint, FingerprintedInput, NodeCache};
-    use kura_engine::testing::source::SyntheticSource;
     use kura_engine::value::{Audio, AudioMeta};
+    use kura_test_support::testing::source::SyntheticSource;
     use std::io::Write;
     use std::sync::Arc;
     let frames = AUDIO_SECONDS * AUDIO_RATE;

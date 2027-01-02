@@ -119,8 +119,8 @@ mod tests {
 
     use crate::monitor::NoMonitor;
     use crate::render::Engine;
+    use crate::test_helpers::{render_with, single_node_graph};
     use crate::testgen::InputGen;
-    use crate::testing::{render_with, single_node_graph};
     use crate::value::PixelFormat;
 
     /// 効果 4 操作の、全 9 形式に対する形式変換・恒等不変・メタデータ保持の共通性質。

@@ -171,9 +171,7 @@ pub enum InputGen {
         seed: u64,
     },
     /// 決定的な純 Rust 合成テストフォント（M25 段 1。OS フォント非依存）。
-    Font {
-        preset: crate::testing::font_gen::FontPreset,
-    },
+    Font { preset: crate::font_gen::FontPreset },
     /// 決定的な合成 3D LUT（`.cube`。M33b）。
     Lut { preset: LutPreset },
 }
@@ -1063,7 +1061,7 @@ impl InputGen {
                 px: pixel_sprite(w, h, fmt, seed)?,
                 meta: ImageMeta::default(),
             }))),
-            Self::Font { preset } => crate::testing::font_gen::generate_font_value(preset),
+            Self::Font { preset } => crate::font_gen::generate_font_value(preset),
             Self::Lut { preset } => generate_lut_preset(preset),
             // 上で扱った
             Self::WithMeta { .. } => Err(EngineError::Internal("WithMeta は上で扱う".into())),

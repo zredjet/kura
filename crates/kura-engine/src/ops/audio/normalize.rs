@@ -266,7 +266,7 @@ mod tests {
     use super::*;
     use crate::analysis::loudness;
     use crate::monitor::NoMonitor;
-    use crate::testing::render_value;
+    use crate::test_helpers::render_value;
 
     fn measure(v: &Value) -> loudness::Loudness {
         let Value::Audio(a) = v else {
@@ -291,13 +291,13 @@ mod tests {
         let noise = ex[1].inputs[0].generate().unwrap();
         let before = measure(&noise);
         let engine = crate::Engine::new().unwrap();
-        let graph = crate::testing::single_node_graph(
+        let graph = crate::test_helpers::single_node_graph(
             Normalize::ID,
             1,
             json!({ "target": -2.0, "peakLimit": -3.0 }),
         )
         .unwrap();
-        let r = crate::testing::render_full(
+        let r = crate::test_helpers::render_full(
             &engine,
             &graph,
             noise,
@@ -366,14 +366,14 @@ mod tests {
             Audio::new(8_000, vec![Arc::new(inf)], AudioMeta::default()).unwrap(),
         ));
         let engine = crate::Engine::new().unwrap();
-        let graph = crate::testing::single_node_graph(
+        let graph = crate::test_helpers::single_node_graph(
             Normalize::ID,
             1,
             json!({ "target": -23.0, "peakLimit": -1.0 }),
         )
         .unwrap();
         for v in [low, nan, inf] {
-            let r = crate::testing::render_full(
+            let r = crate::test_helpers::render_full(
                 &engine,
                 &graph,
                 v.clone(),

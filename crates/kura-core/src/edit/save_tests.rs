@@ -12,9 +12,9 @@ use kura_engine::codec::{CodecEnv, CodecSet, Decoder, ReadSeek, Tier};
 use kura_engine::doc::{DecodeOptions, FormatChoice, InputId};
 use kura_engine::render::InputValue;
 use kura_engine::testgen::InputGen;
-use kura_engine::testing::platform::FakePlatformDecoder;
 use kura_engine::value::PixelFormat;
 use kura_engine::{Digest, Engine, EngineError, Graph, Limits, Monitor, NoMonitor, Shape};
+use kura_test_support::testing::platform::FakePlatformDecoder;
 use rusqlite::params;
 use serde_json::{Value as Json, json};
 

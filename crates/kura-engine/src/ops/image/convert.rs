@@ -532,7 +532,7 @@ impl Op for Convert {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::render_value;
+    use crate::test_helpers::render_value;
 
     fn run(input: Value, p: ConvertParams) -> Value {
         render_value(Convert::ID, 1, serde_json::to_value(p).unwrap(), input).unwrap()

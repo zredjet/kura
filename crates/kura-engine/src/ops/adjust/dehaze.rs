@@ -588,8 +588,8 @@ mod tests {
     use crate::monitor::NoMonitor;
     use crate::render::Engine;
     use crate::render::region::Area;
-    use crate::testing::region::only_tiles;
-    use crate::testing::{render_with, single_node_graph};
+    use crate::test_helpers::only_tiles;
+    use crate::test_helpers::{render_with, single_node_graph};
     use crate::value::{ImageMeta, Palette};
 
     /// DCP+GF カーネルの任意タイル切り出し描画（5×5 タイル格子の内側タイル `(2, 2)`、厳密ハロー `2 * r_gf + r_dcp` の外は穴タイル＋書換）が、

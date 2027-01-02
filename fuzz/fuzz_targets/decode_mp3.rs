@@ -4,7 +4,7 @@
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
-    if let Err(e) = kura_engine::testing::fuzz_decode("mp3", data) {
+    if let Err(e) = kura_test_support::testing::fuzz_decode("mp3", data) {
         panic!("{e}");
     }
 });

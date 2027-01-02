@@ -52,4 +52,4 @@ if [ -n "$removed" ]; then
   echo "$removed"
   exit 1
 fi
-echo "ゴールデン：追記だけ（基準 $merge_base）"
+echo "ゴールデン：追記だけ（基準 ${merge_base}）"

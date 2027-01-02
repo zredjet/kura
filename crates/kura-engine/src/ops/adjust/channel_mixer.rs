@@ -388,7 +388,7 @@ mod tests {
         // エンジンの読み込みでも、欠けた項目は引数のエラー、範囲の外は範囲の指摘になる
         let code = |raw: serde_json::Value| {
             let engine = crate::render::Engine::new().unwrap();
-            let g = crate::testing::single_node_graph(ChannelMixer::ID, 1, raw).unwrap();
+            let g = crate::test_helpers::single_node_graph(ChannelMixer::ID, 1, raw).unwrap();
             let shape = Shape::Image {
                 w: crate::shape::Dim::Exact(4),
                 h: crate::shape::Dim::Exact(4),

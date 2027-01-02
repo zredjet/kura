@@ -1063,14 +1063,14 @@ mod tests {
     #[test]
     fn model_thumbnails_are_drawn_by_the_engine() {
         let dir = tempfile::tempdir().unwrap();
-        let samples = model::sample_glbs().unwrap();
+        let samples = kura_test_support::model_build::sample_glbs().unwrap();
         let cube = &samples.iter().find(|(n, _)| *n == "cube").unwrap().1;
         let path = dir.path().join("cube.glb");
         std::fs::write(&path, cube).unwrap();
         let draco_path = dir.path().join("draco.glb");
         std::fs::write(
             &draco_path,
-            model::glb_bytes(
+            kura_test_support::model_build::glb_bytes(
                 &serde_json::json!({
                     "asset": { "version": "2.0" },
                     "extensionsUsed": ["KHR_draco_mesh_compression"],

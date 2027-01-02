@@ -997,7 +997,7 @@ mod tests {
             .unwrap();
         let hex_hash = "4444444444444444444444444444444444444444444444444444444444444444";
         let raw_hash = kura_core::library::parse_hex32(hex_hash).unwrap();
-        let cube = kura_engine::model::sample_glbs()
+        let cube = kura_test_support::model_build::sample_glbs()
             .unwrap()
             .into_iter()
             .find(|(n, _)| *n == "cube")

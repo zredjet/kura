@@ -41,9 +41,9 @@ use kura_core::jobs::JobState;
 use kura_core::library::LibrarySession;
 use kura_engine::recipe::{Recipe, RecipeKind};
 use kura_engine::session::{CommitMode, Edit};
-use kura_engine::testing::bench::cases::{bulk_doc, bulk_png};
-use kura_engine::testing::bench::{Stats, sprite_batch};
 use kura_engine::{Graph, NoMonitor};
+use kura_test_support::testing::bench::cases::{bulk_doc, bulk_png};
+use kura_test_support::testing::bench::{Stats, sprite_batch};
 use serde_json::{Value as J, json};
 
 use super::report::emit;
@@ -153,7 +153,7 @@ pub(crate) fn photo_name(i: usize) -> String {
 /// M19 写真入力の JPEG を書く（件ごとにシードを変えて内容とヒストグラムを別にする）。
 pub(crate) fn write_adjust_inputs(src: &Path, n: usize, quick: bool) -> Result<(), String> {
     use kura_engine::testgen::InputGen;
-    use kura_engine::testing::bench::cases::save_jpeg;
+    use kura_test_support::testing::bench::cases::save_jpeg;
     std::fs::create_dir_all(src).map_err(|e| e.to_string())?;
     let codecs = crate::app_codecs(src);
     let (w, h) = if quick { (120, 80) } else { (640, 480) };

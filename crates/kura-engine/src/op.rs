@@ -1736,7 +1736,8 @@ impl Registry {
     }
 
     /// その操作のそのバージョンの実装。
-    pub(crate) fn get(&self, id: &str, v: u16) -> Option<Arc<dyn DynOp>> {
+    #[doc(hidden)]
+    pub fn get(&self, id: &str, v: u16) -> Option<Arc<dyn DynOp>> {
         self.ops
             .iter()
             .find(|((op, ver), _)| *op == id && *ver == v)

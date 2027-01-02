@@ -11,9 +11,9 @@ use kura_engine::budget::Class;
 use kura_engine::codec::{CodecSet, Decoder, ReadSeek, Tier};
 use kura_engine::doc::DecodeOptions;
 use kura_engine::testgen::InputGen;
-use kura_engine::testing::platform::FakePlatformDecoder;
 use kura_engine::value::{LoopRange, PixelFormat};
 use kura_engine::{EngineError, Limits, Monitor, NoMonitor, Shape, Value};
+use kura_test_support::testing::platform::FakePlatformDecoder;
 use rusqlite::params;
 use serde_json::json;
 
@@ -1888,7 +1888,7 @@ fn a_stage_refusing_the_stream_falls_through_to_the_next_stage() {
 fn a_later_platform_stage_does_not_size_the_wav_estimate() {
     use kura_engine::budget::MemoryBudget;
     use kura_engine::codec::platform::PlatformAudioDecoder;
-    use kura_engine::testing::platform::{FakeAudio, FakeAudioBackend};
+    use kura_test_support::testing::platform::{FakeAudio, FakeAudioBackend};
 
     let used = Arc::new(Mutex::new(Vec::new()));
     let budget: Arc<OnceLock<Arc<MemoryBudget>>> = Arc::default();

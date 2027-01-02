@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::io::Write as _;
 
-use kura_engine::testing::bench::{Judge, Stats, Target, target};
+use kura_test_support::testing::bench::{Judge, Stats, Target, target};
 use serde_json::{Value as J, json};
 
 /// 時間を判定する回のロードアベレージ（ケースを始めたときの 1 分値）の上限：これ以上の回の時間は判定せず「記録（負荷）」に
@@ -724,7 +724,7 @@ mod tests {
             )
         };
         let r = slow(3, true)
-            .with_note(kura_engine::testing::bench::OUT_OF_SCOPE_STROKE)
+            .with_note(kura_test_support::testing::bench::OUT_OF_SCOPE_STROKE)
             .out_of_scope();
         assert_eq!(r.verdict, Verdict::OutOfScope);
         assert_eq!(r.to_json()["verdict"], "out_of_scope");

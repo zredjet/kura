@@ -15,7 +15,6 @@
 //!   抑えたコンテナに読む（組み立てる確保の見積もりは [`ModelInfo::json_heap`]）。ノードのツリーは再帰せずにたどり、同じノードは 1 度だけ
 //!   （輪・共有の子を断つ）。自前の走査はどのブランチでも進む。panic しない（ファズの対象 `model_glb`）。
 
-mod build;
 mod details;
 mod gltf;
 mod info;
@@ -23,7 +22,6 @@ mod mesh_pack;
 mod raster;
 mod scene;
 
-pub use build::{GlbBuilder, glb_bytes, sample_glbs};
 pub use details::{
     AnimationDetail, INTERACTIVE_MODEL_LIMITS, InteractiveModelLimits, MAX_DETAIL_LIST,
     MaterialDetail, MeshDetail, ModelDetails, inspect_glb_details,

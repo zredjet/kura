@@ -1,3 +1,4 @@
+// Swift ヘルパー単体テスト（`SPEC-DEV-006`・ADR-297）。
 import CoreML
 import Foundation
 import XCTest

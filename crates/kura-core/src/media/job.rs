@@ -914,7 +914,7 @@ mod tests {
     fn fonts_and_models_get_their_own_thumbnails_and_info() {
         let dir = tempfile::tempdir().unwrap();
         let lib = Arc::new(Library::create(&dir.path().join("L")).unwrap());
-        let glbs = kura_engine::model::sample_glbs().unwrap();
+        let glbs = kura_test_support::model_build::sample_glbs().unwrap();
         let cube = &glbs.iter().find(|(n, _)| *n == "cube").unwrap().1;
         add(&lib, 1, "font", "ttf", None, None);
         add_bytes(&lib, 2, "model", "glb", None, None, cube);

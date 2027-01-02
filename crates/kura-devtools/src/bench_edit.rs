@@ -73,8 +73,8 @@ use kura_engine::budget::{default_reserved, default_total};
 use kura_engine::codec::{CodecSet, format_by_ext};
 use kura_engine::doc::DecodeOptions;
 use kura_engine::testgen::InputGen;
-use kura_engine::testing::bench::cases::save_jpeg;
 use kura_engine::{Limits, NoMonitor, Value};
+use kura_test_support::testing::bench::cases::save_jpeg;
 use serde_json::{Value as J, json};
 
 use report::{Record, Report, emit};
@@ -350,8 +350,8 @@ impl Sizes {
                 audio_rate: 44_100,
                 audio_secs: 300,
                 photo: (
-                    kura_engine::testing::bench::PHOTO_W,
-                    kura_engine::testing::bench::PHOTO_H,
+                    kura_test_support::testing::bench::PHOTO_W,
+                    kura_test_support::testing::bench::PHOTO_H,
                 ),
                 canvas: 4096,
                 priors: vec![0, 999, 50_000],
@@ -359,7 +359,7 @@ impl Sizes {
                 nearest_sides: vec![1024, 2048],
                 nearest_strokes: vec![8, 32],
                 edit_n: 30,
-                edit_warmup: kura_engine::testing::bench::WARMUP,
+                edit_warmup: kura_test_support::testing::bench::WARMUP,
                 save_n: 10,
                 save_warmup: 2,
                 bulk_items: 1_000,

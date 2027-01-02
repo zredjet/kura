@@ -1,0 +1,83 @@
+[package]
+name = "kura-engine-tests"
+description = "Kura 操作エンジン（kura-engine）の結合・ゴールデン・適合・性質テストスイート"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+# 結合テストは tests/suite.rs の 1 つのバイナリにまとめ、下の [[test]] だけを別にする（ADR-209・ADR-297）
+autotests = false
+
+[features]
+# ワークスペース全体（`default` + `specta`）と feature 集合を完全に一致させ、切替ごとの
+# `kura-engine`（opt-level=2）二重コンパイルを防ぐ（ADR-275・ADR-297）。
+# `--no-default-features` で specta なしの結合テストビルドを継続検証できる。
+default = ["specta", "kura-engine/default"]
+specta = ["kura-engine/specta"]
+
+[dependencies]
+# 結合テスト専用クレート（本番クレートからは依存されない）
+kura-engine = { workspace = true, default-features = false }
+kura-test-support = { workspace = true }
+
+[dev-dependencies]
+asefile = "=0.3.8"
+blake3 = { version = "=1.8.7", features = ["rayon"] }
+gif = { version = "=0.14.2", default-features = false, features = ["std", "raii_no_panic"] }
+lewton = { version = "=0.10.2", default-features = false }
+miniz_oxide = "=0.8.9"
+png = "=0.18.1"
+proptest.workspace = true
+rand_chacha = "=0.10.0"
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
+
+# 結合テストのバイナリ（autotests = false。ファイルを足したら tests/suite.rs の pub mod か、ここに足す）
+# - suite：ほかのすべての結合テスト（作り直したばかりの実行ファイルの起動待ちとリンクを 1 回にする。ADR-209）
+# - golden・codec_golden・analysis_golden・model_golden・replay：CI の push ごとの最低限が回すゴールデン（ADR-209）
+# - model_json_heap・stream_held・eq_heap・series_heap：#[global_allocator] で確保を数えるので、ほかのテストと同じプロセスにしない
+[[test]]
+name = "suite"
+path = "tests/suite.rs"
+
+[[test]]
+name = "golden"
+path = "tests/golden.rs"
+
+[[test]]
+name = "codec_golden"
+path = "tests/codec_golden.rs"
+
+[[test]]
+name = "analysis_golden"
+path = "tests/analysis_golden.rs"
+
+[[test]]
+name = "model_golden"
+path = "tests/model_golden.rs"
+
+[[test]]
+name = "replay"
+path = "tests/replay.rs"
+
+[[test]]
+name = "model_json_heap"
+path = "tests/model_json_heap.rs"
+
+[[test]]
+name = "stream_held"
+path = "tests/stream_held.rs"
+
+[[test]]
+name = "eq_heap"
+path = "tests/eq_heap.rs"
+
+[[test]]
+name = "series_heap"
+path = "tests/series_heap.rs"

@@ -230,9 +230,9 @@ mod tests {
     use kura_engine::codec::{CodecSet, Decoder, Tier, exif};
     use kura_engine::doc::DecodeOptions;
     use kura_engine::monitor::CancelAfter;
-    use kura_engine::testfiles::FileGen;
     use kura_engine::value::{Image, ImageMeta, PixelFormat, Raster};
     use kura_engine::{EngineError, Limits, NoMonitor, Value};
+    use kura_test_support::testfiles::FileGen;
     use rand_chacha::rand_core::Rng;
 
     use super::*;

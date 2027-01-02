@@ -1202,7 +1202,7 @@ mod tests {
 
     use kura_engine::codec::platform::PlatformAudioDecoder;
     use kura_engine::codec::{Held, PickedStage};
-    use kura_engine::testing::platform::{FakeAudio, FakeAudioBackend};
+    use kura_test_support::testing::platform::{FakeAudio, FakeAudioBackend};
 
     use super::{CodecSet, ITEM_CAP, estimate_stream, failure_code, item_cap, percentile};
 

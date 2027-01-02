@@ -2125,6 +2125,7 @@ dependencies = [
  "kura-core",
  "kura-engine",
  "kura-mac",
+ "kura-test-support",
  "serde",
  "serde_json",
  "specta",
@@ -2148,6 +2149,7 @@ dependencies = [
  "base64 0.22.1",
  "blake3",
  "kura-engine",
+ "kura-test-support",
  "rand_chacha",
  "rayon",
  "reflink-copy",
@@ -2172,6 +2174,7 @@ dependencies = [
  "kura-core",
  "kura-engine",
  "kura-mac",
+ "kura-test-support",
  "lewton",
  "libm",
  "rand_chacha",
@@ -2190,11 +2193,9 @@ name = "kura-engine"
 version = "0.4.0"
 dependencies = [
  "aac-tables",
- "asefile",
  "blake3",
  "ebur128",
  "fdeflate",
- "gif",
  "harfrust",
  "image-webp",
  "jpeg-encoder",
@@ -2202,7 +2203,6 @@ dependencies = [
  "libm",
  "miniz_oxide 0.8.9",
  "nanomp3",
- "png 0.18.1",
  "proptest",
  "rand_chacha",
  "rayon",
@@ -2221,11 +2221,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "kura-engine-tests"
+version = "0.4.0"
+dependencies = [
+ "asefile",
+ "blake3",
+ "gif",
+ "kura-engine",
+ "kura-test-support",
+ "lewton",
+ "miniz_oxide 0.8.9",
+ "png 0.18.1",
+ "proptest",
+ "rand_chacha",
+ "rayon",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "kura-mac"
 version = "0.4.0"
 dependencies = [
  "kura-core",
  "kura-engine",
+ "kura-test-support",
  "libc",
  "rand_chacha",
  "serde",
@@ -2233,6 +2253,18 @@ dependencies = [
  "swift-rs",
  "tempfile",
  "tracing",
+]
+
+[[package]]
+name = "kura-test-support"
+version = "0.4.0"
+dependencies = [
+ "blake3",
+ "kura-engine",
+ "rand_chacha",
+ "rayon",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

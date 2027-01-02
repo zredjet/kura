@@ -30,9 +30,9 @@ use kura_core::jobs::JobState;
 use kura_core::library::LibrarySession;
 use kura_engine::doc::{FormatChoice, Graph};
 use kura_engine::testgen::InputGen;
-use kura_engine::testing::bench::cases::{paint_doc, prior_strokes, save_doc, save_jpeg};
-use kura_engine::testing::bench::{PHOTO_H, PHOTO_W, Stats};
 use kura_engine::value::PixelFormat;
+use kura_test_support::testing::bench::cases::{paint_doc, prior_strokes, save_doc, save_jpeg};
+use kura_test_support::testing::bench::{PHOTO_H, PHOTO_W, Stats};
 use serde_json::{Value as J, json};
 
 use super::report::emit;

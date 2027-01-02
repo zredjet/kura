@@ -268,7 +268,7 @@ impl Op for Levels {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::render_single;
+    use crate::test_helpers::render_single;
 
     /// 範囲：0〜1・gamma 0.1〜10・入力の黒と白の差は 0.5/255 以上（隣り合う 8 ビットの値は通る）。出力の反転は通る。
     #[test]

@@ -27,3 +27,6 @@ node_modules/
 
 # 照合用のエンコーダ（crates/vorbis-tables/oracle/README.md）：出力は既定で /target/vorbis-oracle/。rlibm を直に cargo で組んだときの target
 /crates/vorbis-tables/oracle/rlibm/target/
+
+# SwiftPM テストビルド生成物（crates/kura-mac/swift）
+/crates/kura-mac/swift/.build/

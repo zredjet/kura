@@ -10,6 +10,7 @@ use std::time::Duration;
 use kura_engine::NoMonitor;
 use kura_engine::codec::{CodecSet, psd};
 use kura_engine::doc::{InputRole, NodeId, PortRef, SCHEMA};
+use kura_engine::font_gen::{FontPreset, preset_bytes};
 use kura_engine::geom::IPoint;
 use kura_engine::imaging::warp::{OutsideFill, TransformCanvas, WarpFilter};
 use kura_engine::ops::image::liquify::{LiquifyEdge, LiquifyStroke, LiquifyTool};
@@ -26,7 +27,6 @@ use kura_engine::paint::{
 };
 use kura_engine::recipe::Recipe;
 use kura_engine::session::{CommitMode, Edit};
-use kura_engine::testing::font_gen::{FontPreset, preset_bytes};
 use kura_engine::value::{Image, ImageMeta, PixelFormat, Raster, Value};
 use serde_json::json;
 

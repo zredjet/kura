@@ -8,8 +8,8 @@ use kura_engine::codec::CodecSet;
 use kura_engine::doc::{DecodeOptions, InputId, OutputId};
 use kura_engine::render::estimate::{EstimateSpec, MemoryEstimate, Sink, Source};
 use kura_engine::render::{Engine, InputValue};
-use kura_engine::testfiles::{AseCel, AseFrame, AseLayer, FileGen};
 use kura_engine::{Digest, Graph, NoMonitor, Value};
+use kura_test_support::testfiles::{AseCel, AseFrame, AseLayer, FileGen};
 
 use super::image_basic::{cases, heavy_image_cases, heavy_multilayer_cases, heavy_rotate_cases};
 use super::image_mask_color::heavy_mask_cases;

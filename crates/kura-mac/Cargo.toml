@@ -28,6 +28,7 @@ libc = "0.2"
 swift-rs = { workspace = true, features = ["build"] }
 
 [dev-dependencies]
+kura-test-support.workspace = true
 # rand_chacha：壊れた入力のテストの変異（ChaCha8。kura-engine の determinism::rng の生成器の trait を使う）
 rand_chacha.workspace = true
 tempfile.workspace = true

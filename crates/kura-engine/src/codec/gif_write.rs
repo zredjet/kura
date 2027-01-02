@@ -12,7 +12,8 @@ use super::lzw;
 use crate::error::EngineError;
 
 /// 書くフレーム。
-pub(crate) struct FrameOut<'a> {
+#[doc(hidden)]
+pub struct FrameOut<'a> {
     pub left: u16,
     pub top: u16,
     pub width: u16,
@@ -49,13 +50,15 @@ fn color_table(out: &mut Vec<u8>, rgb: &[u8]) -> Result<u8, EngineError> {
 
 /// GIF を組む。`global` は大域パレット（RGB）、`repeat` は NETSCAPE の繰り返し（`Some(0)` は無限、`Some(n)` は n 回の
 /// 繰り返し。`None` は書かない）。
-pub(crate) struct GifOut {
+#[doc(hidden)]
+pub struct GifOut {
     bytes: Vec<u8>,
 }
 
 impl GifOut {
     /// ヘッダ・論理画面・大域パレット・繰り返しを書く。
-    pub(crate) fn new(
+    #[doc(hidden)]
+    pub fn new(
         width: u16,
         height: u16,
         global: &[u8],
@@ -80,7 +83,8 @@ impl GifOut {
     }
 
     /// フレームを足す。
-    pub(crate) fn frame(&mut self, f: &FrameOut<'_>) -> Result<(), EngineError> {
+    #[doc(hidden)]
+    pub fn frame(&mut self, f: &FrameOut<'_>) -> Result<(), EngineError> {
         let n = usize::from(f.width) * usize::from(f.height);
         if f.indices.len() < n {
             return Err(EngineError::Internal(
@@ -121,7 +125,8 @@ impl GifOut {
     }
 
     /// 終わりを書いてバイト列を返す。
-    pub(crate) fn finish(mut self) -> Vec<u8> {
+    #[doc(hidden)]
+    pub fn finish(mut self) -> Vec<u8> {
         self.bytes.push(0x3B);
         self.bytes
     }
@@ -133,6 +138,3 @@ impl GifOut {
         Ok(bytes.len() as u64)
     }
 }
-
-#[cfg(test)]
-mod tests;

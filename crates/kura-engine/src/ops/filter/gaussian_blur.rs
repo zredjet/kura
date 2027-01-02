@@ -274,7 +274,7 @@ mod tests {
     use crate::imaging::pixels::color_bytes;
     use crate::monitor::NoMonitor;
     use crate::render::region::Tiles;
-    use crate::testing::render_single;
+    use crate::test_helpers::render_single;
     use crate::value::{Image, ImageMeta, TILE};
 
     fn blur_test(

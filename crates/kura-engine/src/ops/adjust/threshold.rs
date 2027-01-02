@@ -162,7 +162,7 @@ impl Op for Threshold {
 mod tests {
     use super::*;
     use crate::imaging::pixels::read_rgba;
-    use crate::testing::render_single;
+    use crate::test_helpers::render_single;
 
     /// 出力の色は 0 か M の灰色だけで、輝度がしきい値以上の画素だけが白。16 ビットはしきい値の 257 倍で比べる。
     #[test]

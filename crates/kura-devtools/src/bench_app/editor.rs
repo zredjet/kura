@@ -45,14 +45,14 @@ use kura_engine::budget::{Usage, default_reserved};
 use kura_engine::doc::{Graph, NodeId};
 use kura_engine::session::{CommitMode, Edit};
 use kura_engine::testgen::InputGen;
-use kura_engine::testing::bench::cases::{
+use kura_engine::value::PixelFormat;
+use kura_test_support::testing::bench::cases::{
     PHOTO_LEVEL, Sweep, fill_item, flat_canvas, nearest4, paint_doc, photo_sweeps, pixel_sweeps,
     prior_strokes, stroke_item,
 };
-use kura_engine::testing::bench::{
+use kura_test_support::testing::bench::{
     OUT_OF_SCOPE_STROKE, PHOTO_H, PHOTO_W, Stats, WARMUP, stroke_in_scope,
 };
-use kura_engine::value::PixelFormat;
 use serde_json::{Value as J, json};
 
 use super::report::{emit, ms};

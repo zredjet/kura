@@ -342,7 +342,7 @@ impl Op for Fade {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::render_value;
+    use crate::test_helpers::render_value;
 
     #[test]
     fn ends_are_silent_and_middle_is_kept() {

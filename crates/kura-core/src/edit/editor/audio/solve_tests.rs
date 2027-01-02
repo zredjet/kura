@@ -267,15 +267,16 @@ fn the_boundary_decides_by_the_estimate() {
     let frames = 4 * C;
     let bytes = noise_wav(8_000, 1, frames, 34);
     let id = add_audio(&env.lib, &bytes, "wav");
-    let all = Viewport::audio_idle();
-    let s = env.open_with(id, all.clone()).session.clone();
-    // 1 段：4 チャンク × 13.6 ns ≈ 3.6 ms
-    let out = env.step(&s, vec![add(0, "audio.eq", eq(2.0))], &all);
+    let no_work = vp(&[], false, false);
+    let s = env.open_with(id, Viewport::audio_idle()).session.clone();
+    // 1 段：4 チャンク × 13.6 ns ≈ 3.6 ms（work: false でも同期で解き終える）
+    let out = env.step(&s, vec![add(0, "audio.eq", eq(2.0))], &no_work);
     let info = shown_audio(&out.view);
     assert_eq!(info.solving, None);
     assert_eq!(info.rev, out.status.rev);
-    // 48 段：4 チャンク × 228 ns ≈ 60 ms
-    let out = env.step(&s, vec![set(1, heavy_eq(2.0))], &all);
+    // 48 段：4 チャンク × 228 ns ≈ 60 ms（work: false でバックグラウンド移行のゲート判定を決定的に検証する。
+    // `audio_idle()` は work: true のため opt-level >= 1 では初回スライス内で 4 チャンク完走しうる）
+    let out = env.step(&s, vec![set(1, heavy_eq(2.0))], &no_work);
     let info = shown_audio(&out.view);
     assert!(info.solving.is_some());
     assert!(info.rev < out.status.rev);

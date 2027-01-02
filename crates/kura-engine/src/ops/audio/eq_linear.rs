@@ -628,8 +628,9 @@ mod tests {
     /// 1 ノードの文書で描いた出力の平面。
     fn run(engine: &crate::Engine, p: &EqParams, input: &Value) -> Vec<Vec<f32>> {
         let graph =
-            crate::testing::single_node_graph(Eq::ID, 1, serde_json::to_value(p).unwrap()).unwrap();
-        let r = crate::testing::render_full(
+            crate::test_helpers::single_node_graph(Eq::ID, 1, serde_json::to_value(p).unwrap())
+                .unwrap();
+        let r = crate::test_helpers::render_full(
             engine,
             &graph,
             input.clone(),

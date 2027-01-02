@@ -236,9 +236,9 @@ mod tests {
     use kura_engine::determinism::par_blocks;
     use kura_engine::monitor::Monitor;
     use kura_engine::testgen::InputGen;
-    use kura_engine::testing::{render_with, single_node_graph};
     use kura_engine::value::PixelFormat;
     use kura_engine::{Digest, Graph, NoMonitor, Value};
+    use kura_test_support::testing::{render_with, single_node_graph};
 
     use super::*;
 

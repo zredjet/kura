@@ -8,7 +8,7 @@ publish.workspace = true
 # codec/vorbis/ は aoTuV・libvorbis（BSD-3-Clause）を移したもの（ADR-149。表示は src/codec/vorbis/LICENSE）。
 license = "(MIT OR Apache-2.0) AND BSD-3-Clause"
 repository.workspace = true
-# 結合テストは tests/suite.rs の 1 つのバイナリにまとめ、下の [[test]] だけを別にする（ADR-209。tests/suite.rs の冒頭）
+# 結合テストは crates/kura-engine-tests に分離している（ADR-297）。tests/vectors/ は保護資産のためここに残す。
 autotests = false
 
 # 結果に効く依存は `=` でバージョンを固定する（docs/editing.md §8.2、ADR-136）。上げるのはゴールデンが通るときだけ。
@@ -58,8 +58,6 @@ aac-tables.workspace = true
 zune-jpeg = { version = "=0.5.15", default-features = false, features = ["std"] }
 
 [dev-dependencies]
-# asefile：aseprite の合成の照合相手（Aseprite の blend_funcs.cpp の移植。tests/aseprite_ref.rs）
-asefile = "=0.3.8"
 # lewton：Ogg Vorbis の独立したデコーダ（E28 で自作のエンコーダの出力を読む。純 Rust。ogg・非同期の feature は入れない）
 lewton = { version = "=0.10.2", default-features = false }
 # ebur128：ラウドネス・LRA の照合相手（libebur128 の純 Rust の移植。短期ラウドネスを 1 秒ごとに取るので、kura の LRA を
@@ -73,57 +71,8 @@ miniz_oxide = "=0.8.9"
 # fdeflate：自作の展開の fdeflate の受け付け（`zlib::Flavor::Fdeflate`。PNG の IDAT・iCCP）の照合相手（png クレート 0.18.1 の
 # 中の展開と同じバージョン。M16 段 6）
 fdeflate = "=0.3.7"
-# png：前の PNG の読み書き（試験だけの `codec::png_old`）。読み取りは M16 段 6、書き出しは段 7 で自作（codec/png_read.rs・
-# png_write.rs・zlib.rs）に替えたので、照合の相手（同じ値に読む・書いたものを png クレートでも読める・大きさと速さの比べ）
-png = "=0.18.1"
-# gif・weezl：前の GIF の読み書き（試験だけの `codec::gif_old`）と LZW（`codec::lzw`）の照合の相手。M16 段 8 で自作
-# （codec/gif_read.rs・gif_write.rs・lzw.rs）に替えた。本番と同じバージョン・同じ feature
-gif = { version = "=0.14.2", default-features = false, features = ["std", "raii_no_panic"] }
+# weezl：LZW（`codec::lzw`）の照合の相手（M16 段 8）。前の PNG・GIF 照合（png・gif クレート）は kura-engine-tests へ移設
 weezl = "=0.1.12"
 
 [lints]
 workspace = true
-
-# 結合テストのバイナリ（autotests = false。ファイルを足したら tests/suite.rs の pub mod か、ここに足す）
-# - suite：ほかのすべての結合テスト（作り直したばかりの実行ファイルの起動待ちとリンクを 1 回にする。ADR-209）
-# - golden・codec_golden・analysis_golden・model_golden・replay：CI の push ごとの最低限が回すゴールデン（ADR-209）
-# - model_json_heap・stream_held・eq_heap：#[global_allocator] で確保を数えるので、ほかのテストと同じプロセスにしない
-[[test]]
-name = "suite"
-path = "tests/suite.rs"
-
-[[test]]
-name = "golden"
-path = "tests/golden.rs"
-
-[[test]]
-name = "codec_golden"
-path = "tests/codec_golden.rs"
-
-[[test]]
-name = "analysis_golden"
-path = "tests/analysis_golden.rs"
-
-[[test]]
-name = "model_golden"
-path = "tests/model_golden.rs"
-
-[[test]]
-name = "replay"
-path = "tests/replay.rs"
-
-[[test]]
-name = "model_json_heap"
-path = "tests/model_json_heap.rs"
-
-[[test]]
-name = "stream_held"
-path = "tests/stream_held.rs"
-
-[[test]]
-name = "eq_heap"
-path = "tests/eq_heap.rs"
-
-[[test]]
-name = "series_heap"
-path = "tests/series_heap.rs"
