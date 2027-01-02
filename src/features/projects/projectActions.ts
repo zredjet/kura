@@ -1,6 +1,8 @@
 import type { MenuEntry } from '../../components/Menu/menuStore';
 import { askConfirm, askText } from '../../components/Overlay/overlayStore';
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
+import { jaLibrary } from '../../i18n/ja/library';
+import { projects } from '../../i18n/ja/workflows/projects';
 import { pickProjectFolder } from '../../ipc/dialogs';
 import { setDragOutTarget } from '../../ipc/dragout';
 import { revealPath } from '../../ipc/library';
@@ -20,10 +22,10 @@ import { openPresetSheet } from './presetSheetStore';
 import { openProjectSyncSheet } from './projectSyncStore';
 import { useProjectStore } from './projectStore';
 
-const t = ja.projects;
+const t = projects;
 
 function fail(error: unknown): void {
-  notify(ja.common.failed(error instanceof Error ? error.message : String(error)));
+  notify(jaApp.common.failed(error instanceof Error ? error.message : String(error)));
 }
 
 /** プロジェクトと持ち出し先を読み直し、インスペクタ（使っているプロジェクト）も読み直す。 */
@@ -62,7 +64,7 @@ export async function renameProjectTo(id: number, name: string): Promise<void> {
 export async function renameProjectWithPrompt(project: ProjectDto): Promise<void> {
   const name = await askText({
     title: t.renameTitle,
-    label: ja.sidebar.projectName,
+    label: jaLibrary.sidebar.projectName,
     initial: project.name,
     confirm: t.rename,
   });

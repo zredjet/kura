@@ -3,7 +3,7 @@ import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from 'react'
 import { CheckIcon } from '../../components/icons/CheckIcon';
 import { CloseIcon } from '../../components/icons/CloseIcon';
 import { FolderIcon } from '../../components/icons/FolderIcon';
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import type { ItemDetailDto } from '../../ipc/items';
 import { isImeKey } from '../../lib/ime';
 import { useSidebarStore } from '../../stores/sidebarStore';
@@ -12,7 +12,7 @@ import { TagChips } from '../tags/TagChips';
 import { TagField } from '../tags/TagField';
 import styles from './TriageOverlay.module.css';
 
-const t = ja.triage;
+const t = jaLibrary.triage;
 
 /** タグを付ける・外すインラインポップオーバー（`T` で開き、入力欄へ自動フォーカス）。 */
 export function TriageTagPopover({

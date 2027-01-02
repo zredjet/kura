@@ -19,7 +19,7 @@ import {
 } from 'react';
 
 import { Button } from '../components/Button/Button';
-import { ja } from '../i18n/ja';
+import { jaApp } from '../i18n/ja/app';
 import styles from './lazyComponent.module.css';
 
 export interface CachedLazy<P extends object> {
@@ -142,13 +142,13 @@ export class LazyErrorBoundary extends Component<BoundaryProps, BoundaryState> {
         {...this.props.dataAttr}
       >
         <div className={styles.errorCard}>
-          <p className={styles.errorTitle}>{ja.editor.openFailed}</p>
+          <p className={styles.errorTitle}>{jaApp.common.openFailed}</p>
           <p className={styles.errorMessage}>{message}</p>
           <div className={styles.errorActions}>
             <Button variant="primary" onClick={this.handleRetry}>
-              {ja.editor.retry}
+              {jaApp.common.retry}
             </Button>
-            {this.props.onClose && <Button onClick={this.handleClose}>{ja.common.close}</Button>}
+            {this.props.onClose && <Button onClick={this.handleClose}>{jaApp.common.close}</Button>}
           </div>
         </div>
       </div>

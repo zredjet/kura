@@ -9,7 +9,7 @@
  * - 入れ子深さ上限は `MAX_LAYER_DEPTH = 64`（`depth` は `0..=63`、`baseDepth + subtreeHeight < 64`）。
  */
 
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
 import type {
   EditChainTargetDto,
   EditLayerModeDto,
@@ -21,7 +21,7 @@ import { opName, summarizeNode } from '../opsCatalog';
 import { findLayer, isLayerDocument } from './layerTransform';
 import { parseTextRenderParams, textLayerExcerpt } from './textParams';
 
-const t = ja.editor;
+const t = editor;
 
 /** レイヤーの入れ子深さ上限（Rust `MAX_LAYER_DEPTH` と一致：`depth` は `0..=63`）。 */
 export const MAX_LAYER_DEPTH = 64;

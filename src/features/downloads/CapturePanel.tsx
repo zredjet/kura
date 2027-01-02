@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 
 import { askText } from '../../components/Overlay/overlayStore';
 import { PlusIcon } from '../../components/icons/PlusIcon';
-import { ja } from '../../i18n/ja';
+import { downloads } from '../../i18n/ja/workflows/downloads';
 import {
   browserStatus,
   captureLoginStatus,
@@ -25,7 +25,7 @@ import { CaptureRuleSheet } from './CaptureRuleSheet';
 import { destLabel, fail } from './downloadActions';
 import styles from './Downloads.module.css';
 
-const t = ja.downloads.capture;
+const t = downloads.capture;
 
 /** アプリ内ブラウザが開いているかを確認する間隔。 */
 const BROWSER_POLL_MS = 1500;
@@ -81,7 +81,7 @@ function RuleCard({ rule, onEdit }: { rule: CaptureRuleDto; onEdit: () => void }
         )}
         {rule.destFolderId !== null && (
           <>
-            <span>{ja.downloads.dest}</span>
+            <span>{downloads.dest}</span>
             <span>{destLabel(rule.destFolderId)}</span>
           </>
         )}

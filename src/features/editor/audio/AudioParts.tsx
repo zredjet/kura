@@ -3,7 +3,8 @@ import { useMemo } from 'react';
 import { MinusIcon } from '../../../components/icons/MinusIcon';
 import { PlusIcon } from '../../../components/icons/PlusIcon';
 import { Segmented } from '../../../components/Segmented/Segmented';
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
+import { jaLibrary } from '../../../i18n/ja/library';
 import type { EditWritableFormatDto } from '../../../ipc/edit';
 import { formatCount } from '../../../lib/format';
 import { channelsText, khz } from '../../asset/describe';
@@ -52,7 +53,7 @@ const EQ_FIELDS: ParamFieldOverrides = {
  * 出力の形式・失うもの）。波形の面は `WaveStage`、下のカプセル（再生の操作・ツールの切り替え・ツールの欄）は `AudioCapsule`。
  */
 
-const t = ja.editor.audio;
+const t = editor.audio;
 
 /** 表示の切り替えの並び（M17 段 5・8）。 */
 const FACES: readonly AudioFace[] = AUDIO_FACES;
@@ -77,7 +78,7 @@ export function AudioTopTools() {
         options={FACES.map((f) => ({
           value: f,
           label: t.faceNames[f],
-          title: ja.editor.withKey(t.faceNames[f], t.faceKeys[f]),
+          title: editor.withKey(t.faceNames[f], t.faceKeys[f]),
         }))}
         onChange={setAudioFace}
       />
@@ -107,14 +108,16 @@ export function AudioMeta() {
   const channels = view?.channels ?? source?.channels ?? null;
   const frames = view?.frames ?? source?.frames ?? null;
   const bits =
-    source?.bits && !lossyFormat(originalFormat) ? ja.asset.bitsValue(String(source.bits)) : null;
+    source?.bits && !lossyFormat(originalFormat)
+      ? jaLibrary.asset.bitsValue(String(source.bits))
+      : null;
   // アイテムの今のファイルの形式（元と違う形式で保存したあとは、元の形式ではない）
   const format = (AUDIO_FORMATS.formatOfExt(item?.ext) ?? item?.ext ?? '').toUpperCase();
   const parts =
     rate !== null && channels !== null && frames !== null
       ? [
           t.meta(
-            ja.asset.rateValue(khz(rate)),
+            jaLibrary.asset.rateValue(khz(rate)),
             bits,
             channelsText(channels),
             timeText(frames, rate),
@@ -252,7 +255,7 @@ function useLosses(caps: AudioCaps | null): AudioLoss[] {
 /** 失うものの箇条（12px tertiary）。なければ出さない。 */
 function LossItems({ losses, format }: { losses: AudioLoss[]; format: string }) {
   if (losses.length === 0) return null;
-  const name = ja.editor.formats[format] ?? format.toUpperCase();
+  const name = editor.formats[format] ?? format.toUpperCase();
   return (
     <ul className={styles.losses} aria-label={t.losses}>
       {losses.map((l) => (

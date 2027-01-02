@@ -1,6 +1,6 @@
 import { type PointerEvent, useEffect, useReducer, useRef } from 'react';
 
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
 import styles from './Overlays.module.css';
 import { useEditorStore } from '../editorStore';
 import {
@@ -29,7 +29,7 @@ import {
 import { useToolStore } from './toolStore';
 import { screenToImage, toScreen } from './viewMath';
 
-const t = ja.editor;
+const t = editor;
 
 type PenPart = 'anchor' | 'handleIn' | 'handleOut';
 

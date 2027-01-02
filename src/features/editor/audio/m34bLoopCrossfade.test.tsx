@@ -38,7 +38,7 @@ vi.mock('../editorStore', async (importOriginal) => {
   };
 });
 
-import { ja } from '../../../i18n/ja';
+import { editorAudio } from '../../../i18n/ja/editor/audio';
 import type { EditNodeDto, EditStatusDto } from '../../../ipc/edit';
 import { useNoticeStore } from '../../../stores/noticeStore';
 import { type EditorDoc, useEditorStore } from '../editorStore';
@@ -306,18 +306,18 @@ describe('M34b: ループ点探索・シームレスループ作成', () => {
   it('開始位置が 0・短イントロ・短ループ長の場合に日本語ヒントを表示する', () => {
     setupLoopState({ loop: { start: 0, end: 48_000 } });
     render(<AudioCapsule />);
-    expect(screen.getByText(ja.editor.audio.loopCrossfade.hintStartZero)).toBeInTheDocument();
+    expect(screen.getByText(editorAudio.loopCrossfade.hintStartZero)).toBeInTheDocument();
 
     cleanup();
     setupLoopState({ loop: { start: 500, end: 48_000 } });
     render(<AudioCapsule />);
-    expect(screen.getByText(ja.editor.audio.loopCrossfade.hintShortIntro)).toBeInTheDocument();
+    expect(screen.getByText(editorAudio.loopCrossfade.hintShortIntro)).toBeInTheDocument();
 
     // start は十分長いが (end - start) / 2 < fadeFrames (2400 @ 50ms/48kHz)
     cleanup();
     setupLoopState({ loop: { start: 10_000, end: 13_000 } });
     render(<AudioCapsule />);
-    expect(screen.getByText(ja.editor.audio.loopCrossfade.hintShortLoop)).toBeInTheDocument();
+    expect(screen.getByText(editorAudio.loopCrossfade.hintShortLoop)).toBeInTheDocument();
   });
 
   it('ビジー・保存中・開き直し待ち・仮値・pendingSteps・solving・範囲なしではボタンが無効化される', () => {
@@ -335,10 +335,8 @@ describe('M34b: ループ点探索・シームレスループ作成', () => {
       cleanup();
       setupLoopState(over);
       render(<AudioCapsule />);
-      expect(screen.getByRole('button', { name: ja.editor.audio.loopSnap.button })).toBeDisabled();
-      expect(
-        screen.getByRole('button', { name: ja.editor.audio.loopCrossfade.button }),
-      ).toBeDisabled();
+      expect(screen.getByRole('button', { name: editorAudio.loopSnap.button })).toBeDisabled();
+      expect(screen.getByRole('button', { name: editorAudio.loopCrossfade.button })).toBeDisabled();
     }
   });
 
@@ -351,7 +349,7 @@ describe('M34b: ループ点探索・シームレスループ作成', () => {
       headRev: 3,
     });
     render(<AudioCapsule />);
-    fireEvent.click(screen.getByRole('button', { name: ja.editor.audio.loopSnap.button }));
+    fireEvent.click(screen.getByRole('button', { name: editorAudio.loopSnap.button }));
     await waitFor(() => expect(pushEditorStepsMock).toHaveBeenCalledTimes(1));
     expect(findLoopPointsMock).toHaveBeenCalledWith('sess-1', 12_000, 60_000, null);
     expect(pushEditorStepsMock).toHaveBeenCalledWith(
@@ -367,12 +365,13 @@ describe('M34b: ループ点探索・シームレスループ作成', () => {
     );
     await waitFor(() => expect(useNoticeStore.getState().message).toContain('100%'));
     // 相関 >= 0.85 で曲線既定が直線に切り替わり、利用者は等パワーへ戻せる
+    expect(screen.getByRole('button', { name: editorAudio.loopCrossfade.linear })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    fireEvent.click(screen.getByRole('button', { name: editorAudio.loopCrossfade.equalPower }));
     expect(
-      screen.getByRole('button', { name: ja.editor.audio.loopCrossfade.linear }),
-    ).toHaveAttribute('aria-pressed', 'true');
-    fireEvent.click(screen.getByRole('button', { name: ja.editor.audio.loopCrossfade.equalPower }));
-    expect(
-      screen.getByRole('button', { name: ja.editor.audio.loopCrossfade.equalPower }),
+      screen.getByRole('button', { name: editorAudio.loopCrossfade.equalPower }),
     ).toHaveAttribute('aria-pressed', 'true');
 
     // 陳腐化した headRev は適用しない
@@ -384,10 +383,8 @@ describe('M34b: ループ点探索・シームレスループ作成', () => {
       correlation: 0.9,
       headRev: 2,
     });
-    fireEvent.click(screen.getByRole('button', { name: ja.editor.audio.loopSnap.button }));
-    await waitFor(() =>
-      expect(useNoticeStore.getState().message).toBe(ja.editor.audio.loopSnap.stale),
-    );
+    fireEvent.click(screen.getByRole('button', { name: editorAudio.loopSnap.button }));
+    await waitFor(() => expect(useNoticeStore.getState().message).toBe(editorAudio.loopSnap.stale));
     expect(pushEditorStepsMock).not.toHaveBeenCalled();
 
     // 位置が変わらない場合は冗長な Undo 単位を投入せず no-op 通知する
@@ -399,9 +396,9 @@ describe('M34b: ループ点探索・シームレスループ作成', () => {
       correlation: 0.95,
       headRev: 3,
     });
-    fireEvent.click(screen.getByRole('button', { name: ja.editor.audio.loopSnap.button }));
+    fireEvent.click(screen.getByRole('button', { name: editorAudio.loopSnap.button }));
     await waitFor(() =>
-      expect(useNoticeStore.getState().message).toBe(ja.editor.audio.loopSnap.unchanged),
+      expect(useNoticeStore.getState().message).toBe(editorAudio.loopSnap.unchanged),
     );
     expect(pushEditorStepsMock).not.toHaveBeenCalled();
   });
@@ -415,7 +412,7 @@ describe('M34b: ループ点探索・シームレスループ作成', () => {
       headRev: 3,
     });
     render(<AudioCapsule />);
-    fireEvent.click(screen.getByRole('button', { name: ja.editor.audio.loopSnap.button }));
+    fireEvent.click(screen.getByRole('button', { name: editorAudio.loopSnap.button }));
     await waitFor(() => expect(pushEditorStepsMock).toHaveBeenCalledTimes(1));
     expect(pushEditorStepsMock).toHaveBeenCalledWith(
       [
@@ -440,16 +437,14 @@ describe('M34b: ループ点探索・シームレスループ作成', () => {
       }),
     );
     render(<AudioCapsule />);
-    fireEvent.click(screen.getByRole('button', { name: ja.editor.audio.loopSnap.button }));
+    fireEvent.click(screen.getByRole('button', { name: editorAudio.loopSnap.button }));
     act(() => {
       audioStore.setSelection({ start: 20_000, end: 60_000 });
     });
     await act(async () => {
       resolveSnap({ start: 10_100, end: 50_100, correlation: 0.95, headRev: 3 });
     });
-    await waitFor(() =>
-      expect(useNoticeStore.getState().message).toBe(ja.editor.audio.loopSnap.stale),
-    );
+    await waitFor(() => expect(useNoticeStore.getState().message).toBe(editorAudio.loopSnap.stale));
     expect(pushEditorStepsMock).not.toHaveBeenCalled();
 
     // 拒否された編集操作では成功通知を出さない
@@ -467,7 +462,7 @@ describe('M34b: ループ点探索・シームレスループ作成', () => {
       headRev: 3,
     });
     render(<AudioCapsule />);
-    fireEvent.click(screen.getByRole('button', { name: ja.editor.audio.loopSnap.button }));
+    fireEvent.click(screen.getByRole('button', { name: editorAudio.loopSnap.button }));
     await waitFor(() => expect(pushEditorStepsMock).toHaveBeenCalledTimes(1));
     await act(async () => {
       await Promise.resolve();
@@ -483,21 +478,17 @@ describe('M34b: ループ点探索・シームレスループ作成', () => {
         resolveSettle = resolve;
       });
     render(<AudioCapsule />);
-    const fadeInput = screen.getByLabelText(
-      ja.editor.audio.loopCrossfade.fadeMs,
-    ) as HTMLInputElement;
+    const fadeInput = screen.getByLabelText(editorAudio.loopCrossfade.fadeMs) as HTMLInputElement;
     // Backspace で空にしたときに "0" へ飛ばず、作成ボタンが無効になり、blur で直前の有効値へ戻る
     fireEvent.change(fadeInput, { target: { value: '' } });
     expect(fadeInput.value).toBe('');
-    expect(
-      screen.getByRole('button', { name: ja.editor.audio.loopCrossfade.button }),
-    ).toBeDisabled();
+    expect(screen.getByRole('button', { name: editorAudio.loopCrossfade.button })).toBeDisabled();
     fireEvent.blur(fadeInput);
     expect(fadeInput.value).toBe('50');
 
     fireEvent.change(fadeInput, { target: { value: '80' } });
-    fireEvent.click(screen.getByRole('button', { name: ja.editor.audio.loopCrossfade.linear }));
-    const createBtn = screen.getByRole('button', { name: ja.editor.audio.loopCrossfade.button });
+    fireEvent.click(screen.getByRole('button', { name: editorAudio.loopCrossfade.linear }));
+    const createBtn = screen.getByRole('button', { name: editorAudio.loopCrossfade.button });
     // 高速二重クリックでも 1 操作しか投入しない
     fireEvent.click(createBtn);
     fireEvent.click(createBtn);
@@ -531,7 +522,7 @@ describe('M34b: ループ点探索・シームレスループ作成', () => {
     });
     await waitFor(() =>
       expect(useNoticeStore.getState().message).toBe(
-        ja.editor.audio.loopCrossfade.applied(80, ja.editor.audio.loopCrossfade.linear),
+        editorAudio.loopCrossfade.applied(80, editorAudio.loopCrossfade.linear),
       ),
     );
 
@@ -563,12 +554,13 @@ describe('M34b: ループ点探索・シームレスループ作成', () => {
     pushEditorStepsMock.mockClear();
     render(<AudioCapsule />);
     expect(
-      (screen.getByLabelText(ja.editor.audio.loopCrossfade.fadeMs) as HTMLInputElement).value,
+      (screen.getByLabelText(editorAudio.loopCrossfade.fadeMs) as HTMLInputElement).value,
     ).toBe('200');
-    expect(
-      screen.getByRole('button', { name: ja.editor.audio.loopCrossfade.linear }),
-    ).toHaveAttribute('aria-pressed', 'true');
-    fireEvent.click(screen.getByRole('button', { name: ja.editor.audio.loopCrossfade.button }));
+    expect(screen.getByRole('button', { name: editorAudio.loopCrossfade.linear })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    fireEvent.click(screen.getByRole('button', { name: editorAudio.loopCrossfade.button }));
     expect(pushEditorStepsMock).toHaveBeenCalledTimes(1);
     expect(pushEditorStepsMock).toHaveBeenCalledWith(
       [

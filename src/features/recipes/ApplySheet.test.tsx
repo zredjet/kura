@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../i18n/ja';
+import { batch } from '../../i18n/ja/workflows/recipes';
 import { startBatch } from '../../ipc/batch';
 import { formatCount } from '../../lib/format';
 import { useSettingsStore } from '../../stores/settingsStore';
@@ -59,7 +59,7 @@ describe('ApplySheet（L3 unchecked 重複除外）', () => {
     });
 
     render(<ApplySheet />);
-    expect(screen.getByText(ja.batch.unchecked(formatCount(1)))).toBeInTheDocument();
+    expect(screen.getByText(batch.unchecked(formatCount(1)))).toBeInTheDocument();
   });
 
   it('precheck.modelUnavailable 時に警告と［AIモデル設定を開く］ボタンを表示し設定の models タブへ遷移する', () => {
@@ -106,7 +106,7 @@ describe('ApplySheet（L3 unchecked 重複除外）', () => {
     expect(
       screen.getByText('BiRefNet モデルが未導入です（設定 › AIモデル から導入してください）'),
     ).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: ja.batch.openModelsSettings }));
+    fireEvent.click(screen.getByRole('button', { name: batch.openModelsSettings }));
     expect(showSpy).toHaveBeenCalledWith('models');
     expect(useApplyStore.getState().phase).toBe('closed');
     showSpy.mockRestore();
@@ -159,7 +159,7 @@ describe('ApplySheet（L3 unchecked 重複除外）', () => {
     });
 
     render(<ApplySheet />);
-    expect(screen.getByRole('button', { name: ja.batch.openModelsSettings })).toBeDisabled();
+    expect(screen.getByRole('button', { name: batch.openModelsSettings })).toBeDisabled();
 
     // startApply 実行中に閉じて開き直した場合、古い完了が新状態を上書きしないこと
     useApplyStore.setState({ starting: false });

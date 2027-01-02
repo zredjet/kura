@@ -11,6 +11,8 @@
         "kura-engine-tests::goldens": { "baselineSec": 0.92, "warnSec": 4.0 },
         "kura-engine-tests::heaps": { "baselineSec": 20.08, "warnSec": 35.0 },
         "kura-engine-tests::suite": { "baselineSec": 27.71, "warnSec": 45.0 },
+        "kura-fs-os": { "baselineSec": 0.05, "warnSec": 2.0 },
+        "kura-ml-models": { "baselineSec": 0.9, "warnSec": 5.0 },
         "kura-edit-contract": { "baselineSec": 0.1, "warnSec": 3.0 },
         "kura-core": { "baselineSec": 35.0, "warnSec": 70.0 },
         "kura-editor-runtime": { "baselineSec": 35.0, "warnSec": 70.0 },

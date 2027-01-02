@@ -2,7 +2,7 @@ import { type CSSProperties, memo } from 'react';
 
 import { CloseIcon } from '../../components/icons/CloseIcon';
 import { RatingInput } from '../../components/RatingInput/RatingInput';
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import type { ItemDetailDto, ItemSummaryDto } from '../../ipc/items';
 import { formatBytes, formatCount } from '../../lib/format';
 import type { FontCardSurface } from './fontCompareStore';
@@ -16,7 +16,7 @@ import {
 } from './fontMetadata';
 import styles from './FontCompareOverlay.module.css';
 
-const t = ja.fontCompare;
+const t = jaLibrary.fontCompare;
 
 interface FontCompareCardProps {
   itemId: number;
@@ -114,7 +114,7 @@ export const FontCompareCard = memo(function FontCompareCard({
           <RatingInput
             value={rating}
             label={t.ratingLabel(title)}
-            starLabel={ja.inspector.setRating}
+            starLabel={jaLibrary.inspector.setRating}
             disabled={ratingBusy || !item || isTrashed}
             onChange={(next) => onRate(itemId, next)}
           />

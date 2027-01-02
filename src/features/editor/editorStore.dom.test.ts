@@ -17,7 +17,7 @@ import {
   viewEdit,
 } from '../../ipc/edit';
 import type { ItemSummaryDto } from '../../ipc/items';
-import { ja } from '../../i18n/ja';
+import { editor } from '../../i18n/ja/editor';
 import { IpcError } from '../../ipc/result';
 import { unpackPoints } from '../../lib/paint';
 import { useNoticeStore } from '../../stores/noticeStore';
@@ -862,7 +862,7 @@ describe('パレットの番号・スポイトの順番', () => {
     expect(strokeStart([1, 1], false)).toBe(false);
     fillAt([1, 1]);
     expect(stepEdit).not.toHaveBeenCalled();
-    expect(useNoticeStore.getState().message).toBe(ja.editor.indexedPick);
+    expect(useNoticeStore.getState().message).toBe(editor.indexedPick);
     // 取得した番号で描く
     vi.mocked(sampleEdit).mockResolvedValue({ rgba: [0, 0, 255, 255], index: 3 });
     await sampleAt([2, 2]);
@@ -928,7 +928,7 @@ describe('切り抜きの枠の基準', () => {
     expect(useImageStore.getState().crop).toBeNull();
     expect(useEditorStore.getState().selected).toBe(4);
     expect(useToolStore.getState().tool).toBe('pen');
-    expect(useNoticeStore.getState().message).toBe(ja.editor.cropUseParams);
+    expect(useNoticeStore.getState().message).toBe(editor.cropUseParams);
     confirmCrop();
     await flush();
     expect(stepEdit).not.toHaveBeenCalled();

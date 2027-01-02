@@ -8,7 +8,7 @@
 import { isTauri } from '@tauri-apps/api/core';
 import { useEffect } from 'react';
 
-import { ja } from '../../i18n/ja';
+import { dragOut } from '../../i18n/ja/workflows/export';
 import { onDragOutEnded, startDragOut } from '../../ipc/dragout';
 import { formatCount } from '../../lib/format';
 import { notify } from '../../stores/noticeStore';
@@ -57,12 +57,12 @@ export async function beginDragOut(ids: readonly number[]): Promise<boolean> {
     const result = await startDragOut([...ids]);
     ownDirs.add(comparable(result.dir));
     if (result.started && result.skipped > 0) {
-      notify(ja.dragOut.skipped(formatCount(result.skipped)));
+      notify(dragOut.skipped(formatCount(result.skipped)));
     }
     return result.started;
   } catch (error) {
     console.warn('ドラッグアウトを始められませんでした', error);
-    notify(ja.dragOut.failed(messageOf(error)));
+    notify(dragOut.failed(messageOf(error)));
     return false;
   }
 }
@@ -70,13 +70,13 @@ export async function beginDragOut(ids: readonly number[]): Promise<boolean> {
 /** 終わったときに通知する一言（渡せなかった項目・フォルダの中で作れなかったファイル。なければ null）。 */
 export function endedMessage(missed: number, incomplete: number): string | null {
   if (missed > 0 && incomplete > 0) {
-    return ja.dragOut.missedAndIncomplete(formatCount(missed), formatCount(incomplete));
+    return dragOut.missedAndIncomplete(formatCount(missed), formatCount(incomplete));
   }
   if (missed > 0) {
-    return ja.dragOut.missed(formatCount(missed));
+    return dragOut.missed(formatCount(missed));
   }
   if (incomplete > 0) {
-    return ja.dragOut.incomplete(formatCount(incomplete));
+    return dragOut.incomplete(formatCount(incomplete));
   }
   return null;
 }

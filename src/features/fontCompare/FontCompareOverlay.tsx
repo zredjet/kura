@@ -12,7 +12,7 @@ import {
 import { Button } from '../../components/Button/Button';
 import { CloseIcon } from '../../components/icons/CloseIcon';
 import { SearchIcon } from '../../components/icons/SearchIcon';
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import { formatCount } from '../../lib/format';
 import { isImeKey } from '../../lib/ime';
 import { isReplayed, isTextEntry } from '../../lib/keys';
@@ -28,7 +28,7 @@ import { MAX_ACTIVE_FONT_FACES } from './fontFacePool';
 import { type FontFeatures, parseFontMetadata } from './fontMetadata';
 import styles from './FontCompareOverlay.module.css';
 
-const t = ja.fontCompare;
+const t = jaLibrary.fontCompare;
 
 const FOCUSABLE =
   'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';

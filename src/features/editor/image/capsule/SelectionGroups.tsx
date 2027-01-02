@@ -20,7 +20,7 @@ import { MinusIcon } from '../../../../components/icons/MinusIcon';
 import { PlusIcon } from '../../../../components/icons/PlusIcon';
 import { Segmented } from '../../../../components/Segmented/Segmented';
 import { Switch } from '../../../../components/Switch/Switch';
-import { ja } from '../../../../i18n/ja';
+import { editor } from '../../../../i18n/ja/editor';
 import type { EditSelectionCombineDto } from '../../../../ipc/edit';
 import { isImeKey } from '../../../../lib/ime';
 import { useEditorStore } from '../../editorStore';
@@ -54,7 +54,7 @@ import {
 import { BRUSH_MAX, BRUSH_MIN, SELECTION_COMBINE_MODES, useToolStore } from '../toolStore';
 import { clampAboveAnchor, NumberField } from './CapsulePrimitives';
 
-const t = ja.editor;
+const t = editor;
 
 const ADJUST_POP_W = 340;
 

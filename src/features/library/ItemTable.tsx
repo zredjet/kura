@@ -5,7 +5,7 @@ import { KindIcon } from '../../components/icons/KindIcon';
 import { MediaImage } from '../../components/MediaImage/MediaImage';
 import { StarIcon } from '../../components/icons/StarIcon';
 import { UnitIcon } from '../../components/icons/UnitIcon';
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import { isUnitEntry, type ItemSummaryDto, type SortKey, unitIdOf } from '../../ipc/items';
 import { hasDuration, kindLabel } from '../../ipc/kinds';
 import type { UnitSummaryDto } from '../../ipc/units';
@@ -141,18 +141,18 @@ export function ItemTable() {
 
   if (empty) {
     return (
-      <section className={styles.table} aria-label={ja.library.gridLabel}>
+      <section className={styles.table} aria-label={jaLibrary.library.gridLabel}>
         <EmptyView view={view} />
       </section>
     );
   }
 
   return (
-    <section className={styles.table} aria-label={ja.library.gridLabel}>
+    <section className={styles.table} aria-label={jaLibrary.library.gridLabel}>
       <div className={styles.header} style={{ marginRight: `calc(var(--space-2) + ${gutter}px)` }}>
         <span className={styles.thumbCell} />
         {COLUMNS.map(({ key, className }) => {
-          const label = ja.table.columns[key];
+          const label = jaLibrary.table.columns[key];
           if (key === 'kind' || !sortable) {
             return (
               <span key={key} className={`${styles.cell} ${className}`}>
@@ -167,7 +167,7 @@ export function ItemTable() {
               type="button"
               className={`${styles.cell} ${styles.headerButton} ${className}`}
               aria-pressed={active}
-              aria-label={ja.table.sortBy(label)}
+              aria-label={jaLibrary.table.sortBy(label)}
               onClick={() => changeSort(key)}
             >
               {label}
@@ -224,7 +224,7 @@ const TableRow = memo(function TableRow({
   dropSide,
   handlers,
 }: TableRowProps) {
-  const t = ja.table;
+  const t = jaLibrary.table;
   const kind = item?.kind;
   const name = unit ? unit.name : (item?.title ?? '');
   const kindText = unit ? t.unitKind(formatCount(unit.count)) : kindLabel(kind);
@@ -238,7 +238,7 @@ const TableRow = memo(function TableRow({
   const thumb = unit ? unit.cover : item;
   const label = item
     ? spokenLabel(item)
-    : [name, kindText, duration, rating > 0 ? ja.inspector.rating(Math.round(rating)) : '']
+    : [name, kindText, duration, rating > 0 ? jaLibrary.inspector.rating(Math.round(rating)) : '']
         .filter(Boolean)
         .join('、');
   const kindIcon = (

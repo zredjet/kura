@@ -9,7 +9,7 @@ import {
   useState,
 } from 'react';
 
-import { ja } from '../../../../i18n/ja';
+import { editorCore } from '../../../../i18n/ja/editor/core';
 import type { EditNodeDto, JsonValue } from '../../../../ipc/edit';
 import { useThemeStore } from '../../../../stores/themeStore';
 import { autoAdjustNode, sendParam, useEditorStore } from '../../editorStore';
@@ -20,7 +20,7 @@ import { requestNodeHistogram, useImageStore } from '../imageStore';
 import styles from './Widgets.module.css';
 import { drawHistogramCanvas, useWidgetPending } from './widgetUtils';
 
-const t = ja.editor.levelsWidget;
+const t = editorCore.levelsWidget;
 
 type LevelsChannelKey = 'master' | 'red' | 'green' | 'blue';
 const CHANNELS: readonly LevelsChannelKey[] = ['master', 'red', 'green', 'blue'];
@@ -383,10 +383,10 @@ export function LevelsEditor({ node }: { node: EditNodeDto }) {
             type="button"
             className={styles.smallBtn}
             disabled={!open}
-            aria-label={ja.editor.autoAdjustLabel(opName('adjust.levels'))}
+            aria-label={editorCore.autoAdjustLabel(opName('adjust.levels'))}
             onClick={() => autoAdjustNode(node.id)}
           >
-            {ja.editor.autoAdjust}
+            {editorCore.autoAdjust}
           </button>
         </div>
       )}

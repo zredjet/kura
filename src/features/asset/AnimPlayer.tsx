@@ -15,7 +15,7 @@ import { ChevronRightIcon } from '../../components/icons/ChevronRightIcon';
 import { ExportIcon } from '../../components/icons/ExportIcon';
 import { PauseIcon } from '../../components/icons/PauseIcon';
 import { PlayIcon } from '../../components/icons/PlayIcon';
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import type { AnimDto } from '../../ipc/asset';
 import { animUrl } from '../../ipc/media';
 import { type AlphaKind, checkerFor, pixelFit } from '../../lib/asset/pixel';
@@ -43,7 +43,7 @@ import { registerQuickLookAnim } from '../library/quickLookMedia';
 import styles from './Asset.module.css';
 import { secondsText } from './describe';
 
-const t = ja.asset;
+const t = jaLibrary.asset;
 
 /** 幅を測れないとき（測る前・jsdom）の枠の幅：インスペクタの内容の幅。 */
 const FALLBACK_WIDTH = 272;

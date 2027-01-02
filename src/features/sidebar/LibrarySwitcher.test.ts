@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
 import { checkLocation } from '../../ipc/library';
 import { pickExistingLibrary, pickNewLibraryLocation } from '../../ipc/dialogs';
 import { IpcError } from '../../ipc/result';
@@ -67,7 +67,7 @@ describe('サイドバー・設定の「別のライブラリを開く…」「�
     vi.mocked(pickExistingLibrary).mockResolvedValue('/B.kuralib');
     useLibraryStore.setState({ open: vi.fn(async () => Promise.reject(tooNew)) });
     await openOther();
-    expect(notify).toHaveBeenCalledWith(ja.welcome.failed(tooNew.message));
+    expect(notify).toHaveBeenCalledWith(jaApp.welcome.failed(tooNew.message));
   });
 
   // design.md §3.1「画像エディタ」：設定のシート・サイドバーから切り替えるとき、エディタに保存していない変更があれば聞く
@@ -138,6 +138,6 @@ describe('サイドバー・設定の「別のライブラリを開く…」「�
     useLibraryStore.setState({ open: vi.fn(async () => Promise.reject(inUse)) });
     await openOther();
     expect(useLibraryStore.getState()).toMatchObject({ status: 'open', info });
-    expect(notify).toHaveBeenCalledWith(ja.welcome.failed(inUse.message));
+    expect(notify).toHaveBeenCalledWith(jaApp.welcome.failed(inUse.message));
   });
 });

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import { getAsset } from '../../ipc/asset';
 import type { AuditionOutcome } from '../../lib/assetAudio';
 import { IpcError } from '../../ipc/result';
@@ -27,7 +27,7 @@ vi.mock('../../ipc/asset', () => ({ getAsset: vi.fn() }));
 vi.mock('../../stores/noticeStore', () => ({ notify: vi.fn() }));
 vi.mock('../player/playerActions', () => ({ playerController: vi.fn() }));
 
-const t = ja.asset;
+const t = jaLibrary.asset;
 const PLAN = { mode: 'loop', intro: null, body: [0, 10], offset: 0 } as const;
 const FACTS = { frames: 10, rate: 44_100, channels: 2, loop: null };
 

@@ -1,5 +1,5 @@
 import { CloseIcon } from '../../components/icons/CloseIcon';
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import { tagLabel, type TagRefDto } from '../../ipc/tags';
 import { openTagDialog } from './tagDialogStore';
 import styles from './Tags.module.css';
@@ -25,7 +25,7 @@ export function TagChips({ tags, onRemove, partial = [], total = 0, onApplyAll }
           <button
             type="button"
             className={styles.chipName}
-            aria-label={ja.inspector.editTag(tagLabel(tag))}
+            aria-label={jaLibrary.inspector.editTag(tagLabel(tag))}
             onClick={() => openTagDialog(tag.id)}
           >
             {tag.color && <span className={styles.dot} aria-hidden="true" />}
@@ -35,7 +35,7 @@ export function TagChips({ tags, onRemove, partial = [], total = 0, onApplyAll }
           <button
             type="button"
             className={styles.chipRemove}
-            aria-label={ja.inspector.removeTag(tagLabel(tag))}
+            aria-label={jaLibrary.inspector.removeTag(tagLabel(tag))}
             onClick={() => onRemove(tag)}
           >
             <CloseIcon size={9} strokeWidth={3} />
@@ -47,8 +47,8 @@ export function TagChips({ tags, onRemove, partial = [], total = 0, onApplyAll }
           <button
             type="button"
             className={styles.chipName}
-            aria-label={ja.inspector.applyToAll(tagLabel(tag))}
-            title={ja.inspector.partial(String(count), String(total))}
+            aria-label={jaLibrary.inspector.applyToAll(tagLabel(tag))}
+            title={jaLibrary.inspector.partial(String(count), String(total))}
             onClick={() => onApplyAll?.(tag)}
           >
             {tag.namespace && <span className={styles.namespace}>{tag.namespace}</span>}
@@ -60,7 +60,7 @@ export function TagChips({ tags, onRemove, partial = [], total = 0, onApplyAll }
           <button
             type="button"
             className={styles.chipRemove}
-            aria-label={ja.inspector.removeTag(tagLabel(tag))}
+            aria-label={jaLibrary.inspector.removeTag(tagLabel(tag))}
             onClick={() => onRemove(tag)}
           >
             <CloseIcon size={9} strokeWidth={3} />

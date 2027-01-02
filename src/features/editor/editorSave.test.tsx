@@ -2,7 +2,9 @@ import { isTauri } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ja } from '../../i18n/ja';
+import { jaApp as jaA } from '../../i18n/ja/app';
+import { editor } from '../../i18n/ja/editor';
+import { savingJob } from '../../i18n/ja/workflows/export';
 import { type AssetDto, getAsset } from '../../ipc/asset';
 import {
   closeEdit,
@@ -126,8 +128,7 @@ vi.mock('../../stores/itemCache', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../stores/itemCache')>()),
   invalidateItems: vi.fn(),
 }));
-
-const t = ja.editor;
+const t = editor;
 
 /** 保存のジョブのイベント（本物と同じく、jobsStore が受けてからエディタへ回す）。 */
 function onEditorJob(event: JobProgress): void {
@@ -375,7 +376,6 @@ const AUDIO_ROWS: EditWritableFormatDto[] = [
   formatRow('ogg', true, { loopPoints: true }),
   formatRow('opus', false, { loopPoints: true }),
 ];
-
 const formatUnavailable = () =>
   new IpcError({ code: 'FormatUnavailable', message: 'mp3 には書けません（既定は ogg）' });
 
@@ -756,7 +756,7 @@ describe('書けない形式（FormatUnavailable）', () => {
       closeAfter: 'library',
     });
     expect(closed).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: ja.common.cancel }));
+    fireEvent.click(screen.getByRole('button', { name: jaA.common.cancel }));
     await flush();
     expect(closed).toBe(false);
     expect(useEditorStore.getState().phase).toBe('open');
@@ -875,7 +875,7 @@ describe('書けない形式（FormatUnavailable）', () => {
     await act(async () => reject(formatUnavailable()));
     await flush();
     expect(useEditorStore.getState().sheet).toMatchObject({ kind: 'format', closeAfter: 'window' });
-    fireEvent.click(screen.getByRole('button', { name: ja.common.cancel }));
+    fireEvent.click(screen.getByRole('button', { name: jaA.common.cancel }));
     await flush();
     expect(closed).toBe(false);
     expect(useEditorStore.getState().phase).toBe('open');
@@ -1272,7 +1272,7 @@ describe('未保存で閉じる', () => {
       void requestCloseEditor().then((v) => (closed = v));
     });
     expect(screen.getByRole('heading', { name: t.unsavedTitle })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: ja.common.cancel }));
+    fireEvent.click(screen.getByRole('button', { name: jaA.common.cancel }));
     await flush();
     expect(closed).toBe(false);
     expect(useEditorStore.getState().phase).toBe('open');
@@ -2399,11 +2399,11 @@ describe('前の保存が終わっていないアイテムを開く（シート�
     expect(s.sheet).toEqual({ kind: 'pendingSave' });
     expect(s.session).toBeNull();
     expect(screen.getByRole('heading', { name: t.pendingSaveTitle })).toBeInTheDocument();
-    expect(screen.getByText(ja.savingJob.paused('hero'))).toBeInTheDocument();
+    expect(screen.getByText(savingJob.paused('hero'))).toBeInTheDocument();
     expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '42');
     const names = screen.getAllByRole('button').map((b) => b.textContent);
     expect(names.sort()).toEqual(
-      [t.pendingSaveResume, t.pendingSaveCancel, ja.common.close].sort(),
+      [t.pendingSaveResume, t.pendingSaveCancel, jaA.common.close].sort(),
     );
     fireEvent.click(screen.getByRole('button', { name: t.pendingSaveResume }));
     expect(resumeJob).toHaveBeenCalledWith(9);
@@ -2488,7 +2488,7 @@ describe('前の保存が終わっていないアイテムを開く（シート�
 
   it('［閉じる］・esc で閉じ、ジョブはそのままカプセルに残る（中止しない）', async () => {
     for (const close of [
-      () => fireEvent.click(screen.getByRole('button', { name: ja.common.close })),
+      () => fireEvent.click(screen.getByRole('button', { name: jaA.common.close })),
       () => fireEvent.keyDown(document, { key: 'Escape' }),
     ]) {
       await openHeld();
@@ -2587,7 +2587,7 @@ describe('前の保存が終わっていないアイテムを開く（シート�
     await openHeld(pending({ job: 60, progress: null, itemTitle: 'long-60min' }));
     render(<EditorSheets />);
     expect(useEditorStore.getState().sheet).toEqual({ kind: 'pendingSave' });
-    expect(screen.getByText(ja.savingJob.paused('long-60min'))).toBeInTheDocument();
+    expect(screen.getByText(savingJob.paused('long-60min'))).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: t.pendingSaveResume }));
     expect(resumeJob).toHaveBeenCalledWith(60);
   });
@@ -2627,7 +2627,7 @@ describe('前の保存が終わっていないアイテムを開く（シート�
     await flush();
     expect(openEdit).toHaveBeenCalledTimes(2);
     render(<EditorSheets />);
-    expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual([ja.common.close]);
+    expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual([jaA.common.close]);
     await act(() => closeEditor());
 
     // ふつうの形：2 回目は開ける

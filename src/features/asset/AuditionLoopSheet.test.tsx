@@ -1,14 +1,16 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
+import { editorAudioTimeField } from '../../i18n/ja/editor/timeField';
+import { jaLibrary } from '../../i18n/ja/library';
 import { setAssetSettings } from '../../ipc/asset';
 import { AuditionLoopSheet, checkAuditionLoop } from './AuditionLoopSheet';
 import { AUDIO_FACTS, audioAsset, withAuditionLoop } from './testAssets';
 
 vi.mock('../../ipc/asset', () => ({ setAssetSettings: vi.fn(async () => 1) }));
 
-const t = ja.asset;
+const t = jaLibrary.asset;
 const R = 44_100;
 /** 解析の長さ（100 秒）。 */
 const FRAMES = AUDIO_FACTS.frames!;
@@ -36,7 +38,7 @@ function open(
 }
 
 const choice = (name: string) => screen.getByRole('button', { name });
-const save = () => screen.getByRole('button', { name: ja.common.save });
+const save = () => screen.getByRole('button', { name: jaApp.common.save });
 
 /** 時刻の欄に打って欄を離れる（TimeField は離れたときに読む）。 */
 function type(label: string, text: string) {
@@ -89,8 +91,8 @@ describe('試聴のループのシート', () => {
     fireEvent.click(choice(t.auditionLoopCustom));
     expect(screen.getByLabelText(t.auditionLoopStart)).toHaveValue('0:04.200');
     expect(screen.getByLabelText(t.auditionLoopEnd)).toHaveValue('1:32.000');
-    expect(screen.getByText(ja.editor.audio.samples('185,220'))).toBeInTheDocument();
-    expect(screen.getByText(ja.editor.audio.samples('4,057,200'))).toBeInTheDocument();
+    expect(screen.getByText(editorAudioTimeField.samples('185,220'))).toBeInTheDocument();
+    expect(screen.getByText(editorAudioTimeField.samples('4,057,200'))).toBeInTheDocument();
   });
 
   it('ループ点のない音声の区間の初めは全体（長さは /pcm の応答で知る）', async () => {
@@ -106,8 +108,8 @@ describe('試聴のループのシート', () => {
     fireEvent.click(choice(t.auditionLoopCustom));
     type(t.auditionLoopStart, '0:10');
     type(t.auditionLoopEnd, '1:20.5');
-    expect(screen.getByText(ja.editor.audio.samples('441,000'))).toBeInTheDocument();
-    expect(screen.getByText(ja.editor.audio.samples('3,550,050'))).toBeInTheDocument();
+    expect(screen.getByText(editorAudioTimeField.samples('441,000'))).toBeInTheDocument();
+    expect(screen.getByText(editorAudioTimeField.samples('3,550,050'))).toBeInTheDocument();
     fireEvent.click(save());
     expect(setAssetSettings).toHaveBeenCalledWith(
       [2],
@@ -146,7 +148,7 @@ describe('試聴のループのシート', () => {
     expect(screen.getByLabelText(t.auditionLoopEnd)).toHaveValue('0:50.000');
     type(t.auditionLoopEnd, '1:40.001');
     expect(screen.queryByRole('alert')).toBeNull();
-    expect(screen.getByText(ja.editor.audio.samples('4,410,030'))).toBeInTheDocument();
+    expect(screen.getByText(editorAudioTimeField.samples('4,410,030'))).toBeInTheDocument();
     fireEvent.click(save());
     expect(setAssetSettings).toHaveBeenCalledWith(
       [2],
@@ -164,13 +166,13 @@ describe('試聴のループのシート', () => {
     await waitFor(() => expect(screen.getByLabelText(t.auditionLoopEnd)).toHaveValue('1:40.000'));
     type(t.auditionLoopEnd, '0:50');
     type(t.auditionLoopEnd, '1:40');
-    expect(screen.getByText(ja.editor.audio.samples('4,410,020'))).toBeInTheDocument();
+    expect(screen.getByText(editorAudioTimeField.samples('4,410,020'))).toBeInTheDocument();
     // 1 ミリ秒でも違えば寄せない
     type(t.auditionLoopEnd, '1:40.001');
     expect(screen.getByRole('alert')).toHaveTextContent(t.auditionLoopPastEnd('1:40.000'));
     expect(save()).toBeDisabled();
     type(t.auditionLoopEnd, '1:39.999');
-    expect(screen.getByText(ja.editor.audio.samples('4,409,956'))).toBeInTheDocument();
+    expect(screen.getByText(editorAudioTimeField.samples('4,409,956'))).toBeInTheDocument();
     expect(save()).toBeEnabled();
   });
 
@@ -209,7 +211,7 @@ describe('試聴のループのシート', () => {
   it('キャンセルは何も送らずに閉じる', () => {
     const { onClose } = open(withAuditionLoop(audioAsset(), R, R * 2));
     type(t.auditionLoopStart, '0:00.5');
-    fireEvent.click(screen.getByRole('button', { name: ja.common.cancel }));
+    fireEvent.click(screen.getByRole('button', { name: jaApp.common.cancel }));
     expect(onClose).toHaveBeenCalled();
     expect(setAssetSettings).not.toHaveBeenCalled();
   });

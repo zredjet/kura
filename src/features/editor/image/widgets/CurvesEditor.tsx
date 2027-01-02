@@ -10,7 +10,7 @@ import {
 } from 'react';
 
 import { TrashIcon } from '../../../../components/icons/TrashIcon';
-import { ja } from '../../../../i18n/ja';
+import { editorCore } from '../../../../i18n/ja/editor/core';
 import type { EditNodeDto, JsonValue } from '../../../../ipc/edit';
 import { useThemeStore } from '../../../../stores/themeStore';
 import { sendParam } from '../../editorStore';
@@ -34,7 +34,7 @@ import {
 import styles from './Widgets.module.css';
 import { drawHistogramCanvas, readCssColor, useWidgetPending } from './widgetUtils';
 
-const t = ja.editor.curves;
+const t = editorCore.curves;
 
 type CurveChannel = 'master' | 'red' | 'green' | 'blue';
 const CHANNELS: readonly CurveChannel[] = ['master', 'red', 'green', 'blue'];

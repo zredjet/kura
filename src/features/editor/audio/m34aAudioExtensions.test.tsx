@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../../i18n/ja';
+import { editorAudio } from '../../../i18n/ja/editor/audio';
 import { pickAudioReferenceFile } from '../../../ipc/dialogs';
 import {
   cancelEqMatch,
@@ -168,7 +168,7 @@ afterEach(() => {
 describe('M34a EQ マッチ UI', () => {
   it('EqBandsField に「EQ マッチ…」ボタンが表示され、押すと対象ノードでダイアログが開く', () => {
     render(<EqBandsField node={1} />);
-    const btn = screen.getByRole('button', { name: ja.editor.audio.eqMatch.button });
+    const btn = screen.getByRole('button', { name: editorAudio.eqMatch.button });
     fireEvent.click(btn);
     expect(audioStore.useAudioStore.getState().eqMatchDialog).toEqual({ node: 1 });
   });
@@ -197,7 +197,7 @@ describe('M34a EQ マッチ UI', () => {
       );
     });
 
-    const applyBtn = await screen.findByRole('button', { name: ja.editor.audio.eqMatch.apply });
+    const applyBtn = await screen.findByRole('button', { name: editorAudio.eqMatch.apply });
     await waitFor(() => expect(applyBtn).not.toBeDisabled());
     fireEvent.click(applyBtn);
 
@@ -210,9 +210,9 @@ describe('M34a EQ マッチ UI', () => {
     // 外部ファイルタブでの解析呼び出しも確認
     vi.mocked(computeEqMatch).mockClear();
     act(() => audioStore.openEqMatch(null));
-    const fileTab = await screen.findByRole('button', { name: ja.editor.audio.eqMatch.tabFile });
+    const fileTab = await screen.findByRole('button', { name: editorAudio.eqMatch.tabFile });
     fireEvent.click(fileTab);
-    fireEvent.click(screen.getByRole('button', { name: ja.editor.audio.eqMatch.pickFile }));
+    fireEvent.click(screen.getByRole('button', { name: editorAudio.eqMatch.pickFile }));
 
     await waitFor(() => {
       expect(computeEqMatch).toHaveBeenCalledWith(
@@ -225,7 +225,7 @@ describe('M34a EQ マッチ UI', () => {
     });
 
     // 閉じると cancelEqMatch が呼ばれる
-    fireEvent.click(screen.getByRole('button', { name: ja.editor.audio.eqMatch.cancel }));
+    fireEvent.click(screen.getByRole('button', { name: editorAudio.eqMatch.cancel }));
     expect(cancelEqMatch).toHaveBeenCalledWith('sess-1');
 
     openedSpy.mockRestore();
@@ -253,7 +253,7 @@ describe('M34a EQ マッチ UI', () => {
         <AudioCapsule />
       </>,
     );
-    const buttons = screen.getAllByRole('button', { name: ja.editor.audio.eqMatch.button });
+    const buttons = screen.getAllByRole('button', { name: editorAudio.eqMatch.button });
     expect(buttons.length).toBeGreaterThanOrEqual(2);
     for (const b of buttons) expect(b).toBeDisabled();
     unmount();
@@ -298,7 +298,7 @@ describe('M34a EQ マッチ UI', () => {
     await act(async () => {
       resolveCompute({ ...MOCK_RESULT, headRev: 1 });
     });
-    const applyBtn = screen.getByRole('button', { name: ja.editor.audio.eqMatch.apply });
+    const applyBtn = screen.getByRole('button', { name: editorAudio.eqMatch.apply });
     expect(applyBtn).toBeDisabled();
     unmountDlg();
 
@@ -310,12 +310,12 @@ describe('M34a EQ マッチ UI', () => {
     render(<EqMatchDialog />);
     const itemBtn2 = await screen.findByRole('option', { name: /reference-master\.wav/ });
     fireEvent.click(itemBtn2);
-    const applyBtn2 = await screen.findByRole('button', { name: ja.editor.audio.eqMatch.apply });
+    const applyBtn2 = await screen.findByRole('button', { name: editorAudio.eqMatch.apply });
     await waitFor(() => expect(applyBtn2).not.toBeDisabled());
     fireEvent.click(applyBtn2);
     expect(failApplySpy).toHaveBeenCalled();
     expect(audioStore.useAudioStore.getState().eqMatchDialog).toEqual({ node: 1 });
-    expect(useNoticeStore.getState().message).toBe(ja.editor.audio.eqMatch.applyFailed);
+    expect(useNoticeStore.getState().message).toBe(editorAudio.eqMatch.applyFailed);
 
     openedSpy.mockRestore();
     failApplySpy.mockRestore();
@@ -383,7 +383,7 @@ describe('M34a スペクトログラム帯域選択・帯域消しゴム UI', ()
       });
     });
     render(<AudioCapsule />);
-    expect(screen.getByRole('button', { name: ja.editor.audio.bandEdit.toolBand })).toBeTruthy();
+    expect(screen.getByRole('button', { name: editorAudio.bandEdit.toolBand })).toBeTruthy();
 
     const press = (key: string) => {
       const e = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
@@ -409,7 +409,7 @@ describe('M34a スペクトログラム帯域選択・帯域消しゴム UI', ()
         channel: 'all',
       });
     });
-    expect(screen.getByRole('button', { name: ja.editor.audio.bandEdit.apply })).not.toBeDisabled();
+    expect(screen.getByRole('button', { name: editorAudio.bandEdit.apply })).not.toBeDisabled();
 
     expect(press('Escape')).toBe(true);
     expect(audioStore.useAudioStore.getState().bandSelection).toBeNull();
@@ -551,19 +551,17 @@ describe('M34a スペクトログラム帯域選択・帯域消しゴム UI', ()
     });
 
     render(<BandEditRegionsField node={2} />);
-    expect(
-      screen.getByText(ja.editor.audio.bandEdit.regionCount(1, MAX_BAND_REGIONS)),
-    ).toBeTruthy();
+    expect(screen.getByText(editorAudio.bandEdit.regionCount(1, MAX_BAND_REGIONS))).toBeTruthy();
     // 24,000 frame @ inRate 24,000 Hz = 0:01.000（出力 48,000 Hz だと 0:00.500 になるはず）
     expect(screen.getByText(/0:01\.000/)).toBeTruthy();
 
     // モノラル時は L/R/M/S オプションが無効化される
     const leftOpt = screen.getByRole('option', {
-      name: ja.editor.audio.bandEdit.channels.left,
+      name: editorAudio.bandEdit.channels.left,
     }) as HTMLOptionElement;
     expect(leftOpt.disabled).toBe(true);
 
-    fireEvent.click(screen.getByRole('button', { name: ja.editor.audio.bandEdit.removeRegion }));
+    fireEvent.click(screen.getByRole('button', { name: editorAudio.bandEdit.removeRegion }));
     expect(sendParam).toHaveBeenCalledWith(2, 'regions', { kind: 'set', value: [] });
   });
 });

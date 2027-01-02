@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../i18n/ja';
+import { recipes, saveRecipe } from '../../i18n/ja/workflows/recipes';
 import type { EditNodeDto } from '../../ipc/edit';
 import { createRecipe, listRecipes, replaceRecipe } from '../../ipc/recipes';
 import { useAudioStore } from '../editor/audio/audioStore';
@@ -142,8 +142,8 @@ describe('SaveRecipeSheet（M32a ML・無音自動トリム）', () => {
     });
 
     render(<SaveRecipeSheet closeAfter={null} />);
-    expect(screen.getByText(ja.saveRecipe.mlIncludedBadge)).toBeInTheDocument();
-    expect(screen.getByText(ja.recipes.mlBadge('vision.foreground/1'))).toBeInTheDocument();
+    expect(screen.getByText(saveRecipe.mlIncludedBadge)).toBeInTheDocument();
+    expect(screen.getByText(recipes.mlBadge('vision.foreground/1'))).toBeInTheDocument();
     expect(screen.getAllByRole('checkbox')[0]).toBeChecked();
   });
 
@@ -249,13 +249,13 @@ describe('SaveRecipeSheet（M32a ML・無音自動トリム）', () => {
     });
 
     render(<SaveRecipeSheet closeAfter={null} />);
-    expect(screen.getByText(ja.saveRecipe.mlIncludedBadge)).toBeInTheDocument();
-    expect(screen.getByText(ja.recipes.mlBadge('coreml.birefnet/1'))).toBeInTheDocument();
+    expect(screen.getByText(saveRecipe.mlIncludedBadge)).toBeInTheDocument();
+    expect(screen.getByText(recipes.mlBadge('coreml.birefnet/1'))).toBeInTheDocument();
     expect(screen.getAllByRole('checkbox')[0]).toBeChecked();
-    fireEvent.change(screen.getByRole('textbox', { name: ja.saveRecipe.name }), {
+    fireEvent.change(screen.getByRole('textbox', { name: saveRecipe.name }), {
       target: { value: 'BiRefNet 切り抜き' },
     });
-    fireEvent.click(screen.getByRole('button', { name: ja.saveRecipe.save }));
+    fireEvent.click(screen.getByRole('button', { name: saveRecipe.save }));
     await waitFor(() => {
       expect(createRecipe).toHaveBeenCalledTimes(1);
     });
@@ -389,12 +389,12 @@ describe('SaveRecipeSheet（M32a ML・無音自動トリム）', () => {
 
     render(<SaveRecipeSheet closeAfter={null} />);
     const checkbox = screen.getByRole('checkbox', {
-      name: new RegExp(ja.saveRecipe.audioTrimSilence().replace(/[()]/g, '\\$&')),
+      name: new RegExp(saveRecipe.audioTrimSilence().replace(/[()]/g, '\\$&')),
     });
     fireEvent.click(checkbox);
-    const nameInput = screen.getByLabelText(ja.saveRecipe.name);
+    const nameInput = screen.getByLabelText(saveRecipe.name);
     fireEvent.change(nameInput, { target: { value: '無音トリム Ogg' } });
-    fireEvent.click(screen.getByRole('button', { name: ja.saveRecipe.save }));
+    fireEvent.click(screen.getByRole('button', { name: saveRecipe.save }));
 
     await waitFor(() => {
       expect(createRecipe).toHaveBeenCalledWith(
@@ -467,10 +467,10 @@ describe('SaveRecipeSheet（M32a ML・無音自動トリム）', () => {
 
     render(<SaveRecipeSheet closeAfter={null} />);
     const checkbox = screen.getByRole('checkbox', {
-      name: new RegExp(ja.saveRecipe.audioTrimSilence(-48, 35).replace(/[()]/g, '\\$&')),
+      name: new RegExp(saveRecipe.audioTrimSilence(-48, 35).replace(/[()]/g, '\\$&')),
     });
     expect(checkbox).toBeChecked();
-    fireEvent.click(screen.getByRole('button', { name: ja.saveRecipe.save }));
+    fireEvent.click(screen.getByRole('button', { name: saveRecipe.save }));
 
     await waitFor(() => {
       expect(replaceRecipe).toHaveBeenCalledWith(
@@ -657,8 +657,8 @@ describe('SaveRecipeSheet（M32a ML・無音自動トリム）', () => {
     });
 
     render(<SaveRecipeSheet closeAfter={null} />);
-    fireEvent.change(screen.getByLabelText(ja.saveRecipe.name), { target: { value: '反転' } });
-    fireEvent.click(screen.getByRole('button', { name: ja.saveRecipe.save }));
+    fireEvent.change(screen.getByLabelText(saveRecipe.name), { target: { value: '反転' } });
+    fireEvent.click(screen.getByRole('button', { name: saveRecipe.save }));
     expect(createRecipe).toHaveBeenCalledTimes(1);
 
     // 完了前に別セッションへ切り替える
@@ -731,8 +731,8 @@ describe('SaveRecipeSheet（M32a ML・無音自動トリム）', () => {
     });
 
     render(<SaveRecipeSheet closeAfter={null} />);
-    fireEvent.change(screen.getByLabelText(ja.saveRecipe.name), { target: { value: '反転' } });
-    const saveBtn = screen.getByRole('button', { name: ja.saveRecipe.save });
+    fireEvent.change(screen.getByLabelText(saveRecipe.name), { target: { value: '反転' } });
+    const saveBtn = screen.getByRole('button', { name: saveRecipe.save });
     fireEvent.click(saveBtn);
     expect(saveBtn).toBeDisabled();
 
@@ -856,11 +856,11 @@ describe('SaveRecipeSheet（M32a ML・無音自動トリム）', () => {
     useImageStore.setState({ view: samView });
 
     const { unmount } = render(<SaveRecipeSheet closeAfter={null} />);
-    expect(screen.queryByText(ja.saveRecipe.mlIncludedBadge)).toBeNull();
+    expect(screen.queryByText(saveRecipe.mlIncludedBadge)).toBeNull();
     const normalCb = screen.getAllByRole('checkbox')[0]!;
     expect(normalCb).not.toBeChecked();
     expect(normalCb).toBeDisabled();
-    expect(screen.getByText(ja.saveRecipe.unsupportedMlMaskReason)).toBeInTheDocument();
+    expect(screen.getByText(saveRecipe.unsupportedMlMaskReason)).toBeInTheDocument();
     // 無効化されたチェックボックスをクリックしてもチェックされず keep に混入しない（M4）
     fireEvent.click(normalCb);
     expect(normalCb).not.toBeChecked();
@@ -880,7 +880,7 @@ describe('SaveRecipeSheet（M32a ML・無音自動トリム）', () => {
       },
     });
     const { unmount: unmountSample } = render(<SaveRecipeSheet closeAfter={null} />);
-    expect(screen.queryByText(ja.saveRecipe.mlIncludedBadge)).toBeNull();
+    expect(screen.queryByText(saveRecipe.mlIncludedBadge)).toBeNull();
     const sampleCb = screen.getAllByRole('checkbox')[0]!;
     expect(sampleCb).not.toBeChecked();
     expect(sampleCb).toBeDisabled();
@@ -915,6 +915,6 @@ describe('SaveRecipeSheet（M32a ML・無音自動トリム）', () => {
     const lamaCb = screen.getAllByRole('checkbox')[0]!;
     expect(lamaCb).not.toBeChecked();
     expect(lamaCb).toBeDisabled();
-    expect(screen.getByText(ja.saveRecipe.unsupportedMlPatchReason)).toBeInTheDocument();
+    expect(screen.getByText(saveRecipe.unsupportedMlPatchReason)).toBeInTheDocument();
   });
 });

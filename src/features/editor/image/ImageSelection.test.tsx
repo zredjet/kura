@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
 import type { EditNodeDto, EditSelectionDto } from '../../../ipc/edit';
 import type { ItemSummaryDto } from '../../../ipc/items';
 import { useEditorStore } from '../editorStore';
@@ -78,7 +78,7 @@ vi.mock('../../../ipc/items', async (importOriginal) => ({
   getItemDetail: vi.fn(async () => ({ originalName: 'hero.png' })),
 }));
 
-const t = ja.editor;
+const t = editor;
 
 const SINGLE_VIEW = {
   rev: 1,

@@ -5,7 +5,7 @@ import { CheckIcon } from '../../components/icons/CheckIcon';
 import { ChevronDownIcon } from '../../components/icons/ChevronDownIcon';
 import { MoreIcon } from '../../components/icons/MoreIcon';
 import { WarningIcon } from '../../components/icons/WarningIcon';
-import { ja } from '../../i18n/ja';
+import { downloads } from '../../i18n/ja/workflows/downloads';
 import { pickToolFile } from '../../ipc/dialogs';
 import {
   type CookieSourceDto,
@@ -23,7 +23,7 @@ import styles from './Downloads.module.css';
 import { RulesSheet } from './RulesSheet';
 import { TextSheet } from './TextSheet';
 
-const t = ja.downloads;
+const t = downloads;
 
 /** 取得・キャプチャに要るツール（ないと入れ方を案内する）。ffprobe は ffmpeg と一緒に入る。 */
 const REQUIRED = ['yt-dlp', 'gallery-dl', 'deno', 'ffmpeg', 'chrome'];

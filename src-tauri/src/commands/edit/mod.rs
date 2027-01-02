@@ -836,10 +836,7 @@ pub async fn edit_versions(
 ) -> Result<Vec<EditVersionDto>, AppError> {
     let lib = state.session()?;
     blocking(move || {
-        let list = lib
-            .library()
-            .db()
-            .read(|c| editor::version_list(c, item_id))?;
+        let list = editor::version_list(lib.editor_storage(), item_id)?;
         Ok(list.into_iter().map(Into::into).collect())
     })
     .await

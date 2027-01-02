@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
-import { ja } from '../../i18n/ja';
+import { downloads } from '../../i18n/ja/workflows/downloads';
 import type { PreviousDownloadDto } from '../../ipc/downloads';
 import { previousMessage } from './previous';
 
-const t = ja.downloads.previous;
+const t = downloads.previous;
 
 const previous = (patch: Partial<PreviousDownloadDto>): PreviousDownloadDto => ({
   jobId: 1,

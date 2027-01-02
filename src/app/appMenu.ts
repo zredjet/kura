@@ -40,7 +40,8 @@ import { createNew, openOther } from '../features/sidebar/LibrarySwitcher';
 import { useFontCompareStore } from '../features/fontCompare/fontCompareStore';
 import { useNearDupStore } from '../features/nearDup/nearDupStore';
 import { useTriageStore } from '../features/triage/triageStore';
-import { ja } from '../i18n/ja';
+import { jaApp as jaA } from '../i18n/ja/app';
+import { jaLibrary as jaL } from '../i18n/ja/library';
 import type { AssetChoiceDto } from '../ipc/asset';
 import { isTextEntry, markReplayed } from '../lib/keys';
 import { useItemCacheVersion } from '../stores/itemCache';
@@ -57,7 +58,6 @@ import {
 /** Tauri が macOS の「ウインドウ」「ヘルプ」メニューとして扱う ID（`WINDOW_SUBMENU_ID`・`HELP_SUBMENU_ID`）。 */
 export const WINDOW_MENU_ID = '__tauri_window_menu__';
 export const HELP_MENU_ID = '__tauri_help_menu__';
-
 type MenuItems = NonNullable<MenuOptions['items']>;
 
 /** メニューの項目が押したことにするキー（design.md §6）。 */
@@ -151,12 +151,12 @@ export function viewItemOptions(
   collapseUnits: CheckMenuItemOptions;
   sidebar: MenuItemOptions;
 } {
-  const t = ja.appMenu;
+  const t = jaA.appMenu;
   const layout = (mode: LayoutMode, digit: string): CheckMenuItemOptions => {
     const spec = { key: digit, code: `Digit${digit}`, ...META };
     return {
       id: `${idPrefix}-layout-${mode}`,
-      text: ja.layouts[mode],
+      text: jaL.layouts[mode],
       checked: state.layout === mode,
       accelerator: acceleratorOf(spec),
       action: () => run({ kind: 'key', spec }),
@@ -170,7 +170,7 @@ export function viewItemOptions(
     },
     collapseUnits: {
       id: `${idPrefix}-collapse-units`,
-      text: ja.library.collapseUnits,
+      text: jaL.library.collapseUnits,
       checked: state.collapseUnits,
       action: () => run({ kind: 'command', id: 'collapseUnits' }),
     },
@@ -194,7 +194,7 @@ export function historyItemOptions(run: RunMenuAction): {
   undo: MenuItemOptions;
   redo: MenuItemOptions;
 } {
-  const t = ja.appMenu;
+  const t = jaA.appMenu;
   return {
     undo: {
       text: t.undo,
@@ -218,7 +218,7 @@ export function saveItemOptions(run: RunMenuAction): {
   save: MenuItemOptions;
   saveAs: MenuItemOptions;
 } {
-  const t = ja.appMenu;
+  const t = jaA.appMenu;
   return {
     save: { ...keyItem(run, t.save, { key: 's', code: 'KeyS', ...META }), enabled: false },
     saveAs: {
@@ -230,7 +230,7 @@ export function saveItemOptions(run: RunMenuAction): {
 
 /** 表示メニューの内容（ライブラリ）。 */
 export function libraryViewItems(run: RunMenuAction, view: ViewItems): MenuItems {
-  const t = ja.appMenu;
+  const t = jaA.appMenu;
   return [
     view.layouts.justify,
     view.layouts.grid,
@@ -261,7 +261,7 @@ type EditorViewItems = (MenuItemOptions | PredefinedMenuItemOptions)[];
  */
 const EDITOR_VIEW_ITEMS: Readonly<Record<EditorKind, (run: RunMenuAction) => EditorViewItems>> = {
   image: (run) => {
-    const t = ja.appMenu;
+    const t = jaA.appMenu;
     return [
       keyItem(run, t.editorFit, { key: '0', code: 'Digit0', ...META }),
       keyItem(run, t.editorActualSize, { key: '1', code: 'Digit1', ...META }),
@@ -274,7 +274,7 @@ const EDITOR_VIEW_ITEMS: Readonly<Record<EditorKind, (run: RunMenuAction) => Edi
     ];
   },
   audio: (run) => {
-    const t = ja.appMenu;
+    const t = jaA.appMenu;
     return [
       keyItem(run, t.editorFit, { key: '0', code: 'Digit0', ...META }),
       keyItem(run, t.editorZoomIn, { key: '=', code: 'Equal', ...META }),
@@ -309,9 +309,9 @@ export function audioFaceItemOptions(
     };
   };
   return {
-    wave: item('wave', '1', ja.appMenu.editorWave),
-    spectrum: item('spectrum', '2', ja.appMenu.editorSpectrum),
-    spectrogram: item('spectrogram', '3', ja.appMenu.editorSpectrogram),
+    wave: item('wave', '1', jaA.appMenu.editorWave),
+    spectrum: item('spectrum', '2', jaA.appMenu.editorSpectrum),
+    spectrogram: item('spectrogram', '3', jaA.appMenu.editorSpectrogram),
   };
 }
 
@@ -355,7 +355,7 @@ export function pixelArtItemOptions(
 ): PixelArtOptions {
   return {
     id: `${idPrefix}-pixel-art`,
-    text: ja.mediaView.pixelArt,
+    text: jaL.mediaView.pixelArt,
     enabled: state.enabled,
     items: PIXEL_ART_CHOICES.map((choice) => ({
       id: `${idPrefix}-pixel-art-${choice}`,
@@ -368,7 +368,7 @@ export function pixelArtItemOptions(
 
 /** ファイルメニューの内容（ライブラリ：⇧⌘N 新規フォルダを含む）。 */
 export function libraryFileItems(run: RunMenuAction, save: SaveItems): MenuItems {
-  const t = ja.appMenu;
+  const t = jaA.appMenu;
   return [
     keyItem(run, t.import, { key: 'o', code: 'KeyO', ...META }),
     keyItem(run, t.newFolder, { key: 'n', code: 'KeyN', meta: true, shift: true }),
@@ -391,7 +391,7 @@ export function libraryFileItems(run: RunMenuAction, save: SaveItems): MenuItems
  * ⇧⌘N は「レイヤー › 新規画素レイヤー」へ動的切替するため「新しいフォルダ」を外して重複アクセラレータを防ぐ。
  */
 export function imageEditorFileItems(run: RunMenuAction, save: SaveItems): MenuItems {
-  const t = ja.appMenu;
+  const t = jaA.appMenu;
   return [
     keyItem(run, t.import, { key: 'o', code: 'KeyO', ...META }),
     { text: t.newPlaylist, action: () => run({ kind: 'command', id: 'newPlaylist' }) },
@@ -413,13 +413,13 @@ export function libraryItemsMenuItems(
   run: RunMenuAction,
   pixelArt: SubmenuOptions | Submenu,
 ): MenuItems {
-  const t = ja.appMenu;
+  const t = jaA.appMenu;
   return [
     keyItem(run, t.play, { key: 'Enter', code: 'Enter', ...META }),
     keyItem(run, t.quickLook, { key: ' ', code: 'Space' }, 'Space'),
     keyItem(run, t.editItem, { key: 'e', code: 'KeyE', ...META }),
     keyItem(run, t.applyRecipe, { key: 'e', code: 'KeyE', meta: true, alt: true }),
-    keyItem(run, ja.asset.menuAudition, { key: 'l', code: 'KeyL' }, 'L'),
+    keyItem(run, jaL.asset.menuAudition, { key: 'l', code: 'KeyL' }, 'L'),
     { item: 'Separator' },
     keyItem(run, t.group, { key: 'g', code: 'KeyG', ...META }),
     keyItem(run, t.ungroup, { key: 'g', code: 'KeyG', meta: true, shift: true }),
@@ -446,7 +446,7 @@ export function libraryItemsMenuItems(
  * ライブラリの ⇧⌘N・⌘G・⇧⌘G 競合を解消し、レイヤー操作・自由変形（⌘T）の 6 種をネイティブメニューバーへ切り替える。
  */
 export function imageLayerMenuItems(run: RunMenuAction): MenuItems {
-  const t = ja.appMenu;
+  const t = jaA.appMenu;
   return [
     keyItem(run, t.newPixelLayer, { key: 'n', code: 'KeyN', meta: true, shift: true }),
     keyItem(run, t.duplicateLayer, { key: 'j', code: 'KeyJ', ...META }),
@@ -496,8 +496,8 @@ export function appMenuItems(
   fileMenu?: Submenu,
   itemsMenu?: Submenu,
 ): MenuItems {
-  const t = ja.appMenu;
-  const app = ja.app.name;
+  const t = jaA.appMenu;
+  const app = jaA.app.name;
   return [
     {
       text: app,
@@ -808,7 +808,7 @@ export async function installAppMenu(): Promise<void> {
         void view.layouts[mode].setChecked(now.layout === mode);
       }
       void view.collapseUnits.setChecked(now.collapseUnits);
-      void view.sidebar.setText(now.sidebar ? ja.appMenu.hideSidebar : ja.appMenu.showSidebar);
+      void view.sidebar.setText(now.sidebar ? jaA.appMenu.hideSidebar : jaA.appMenu.showSidebar);
     };
     const run: RunMenuAction = (action) => {
       runMenuAction(action);
@@ -909,9 +909,9 @@ export async function installAppMenu(): Promise<void> {
       lastRemoveBgEnabled = removeBgEnabled;
       void removeBgMenuItem.setEnabled(removeBgEnabled);
     };
-    const fileMenu = await Submenu.new({ text: ja.appMenu.file, items: libraryFile });
-    const viewMenu = await Submenu.new({ text: ja.appMenu.view, items: libraryView });
-    const itemsMenu = await Submenu.new({ text: ja.appMenu.items, items: libraryItems });
+    const fileMenu = await Submenu.new({ text: jaA.appMenu.file, items: libraryFile });
+    const viewMenu = await Submenu.new({ text: jaA.appMenu.view, items: libraryView });
+    const itemsMenu = await Submenu.new({ text: jaA.appMenu.items, items: libraryItems });
     const menu = await Menu.new({
       items: appMenuItems(run, view, pixelArt, history, viewMenu, save, fileMenu, itemsMenu),
     });
@@ -954,14 +954,14 @@ export async function installAppMenu(): Promise<void> {
             for (const item of await itemsMenu.items()) {
               await itemsMenu.remove(item);
             }
-            await itemsMenu.setText(ja.appMenu.layer);
+            await itemsMenu.setText(jaA.appMenu.layer);
             await itemsMenu.append(imageLayerItems);
           } else {
             // 先にレイヤーメニューを外してから項目メニュー・ファイルメニューの ⇧⌘N を戻す
             for (const item of await itemsMenu.items()) {
               await itemsMenu.remove(item);
             }
-            await itemsMenu.setText(ja.appMenu.items);
+            await itemsMenu.setText(jaA.appMenu.items);
             await itemsMenu.append(libraryItems);
             if (newFolderItem && !newFolderAttached) {
               await fileMenu.insert(newFolderItem, 1);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import { ANALYSIS_ERROR_CODES, type AnimDto } from '../../ipc/asset';
 import {
   alphaText,
@@ -25,7 +25,7 @@ import {
 } from './describe';
 import { AUDIO_FACTS, IMAGE_FACTS } from './testAssets';
 
-const t = ja.asset;
+const t = jaLibrary.asset;
 
 const IMAGE = IMAGE_FACTS;
 const AUDIO = AUDIO_FACTS;

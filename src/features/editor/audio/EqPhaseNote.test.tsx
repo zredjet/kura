@@ -1,7 +1,7 @@
 import { act, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../../i18n/ja';
+import { editorAudio } from '../../../i18n/ja/editor/audio';
 import type { EditEqCurveDto } from '../../../ipc/edit';
 import { useEditorStore } from '../editorStore';
 import { useAudioStore } from './audioStore';
@@ -26,7 +26,7 @@ vi.mock('../../../ipc/edit', async (importOriginal) => ({
   }),
 }));
 
-const t = ja.editor.audio.eqPhase;
+const t = editorAudio.eqPhase;
 
 function setEq(phase: 'minimum' | 'linear', q = 2) {
   useEditorStore.setState({

@@ -1,6 +1,6 @@
 import { type PointerEvent, useEffect, useReducer, useRef } from 'react';
 
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
 import { formatCount } from '../../../lib/format';
 import styles from './Overlays.module.css';
 import { useEditorStore } from '../editorStore';
@@ -55,7 +55,7 @@ import { isShapeTool, useToolStore } from './toolStore';
 import { RULER_SIZE } from './RulersOverlay';
 import { type Rect, screenToImage, toScreen } from './viewMath';
 
-const t = ja.editor;
+const t = editor;
 
 /** 上部ツールバー（.top: y = 12..48px）＋上側バッジ高さを避けるしきい値（px）。 */
 const BADGE_TOP_CLEARANCE = 72;

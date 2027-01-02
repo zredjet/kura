@@ -5,7 +5,7 @@ import { ImageIcon } from '../../components/icons/ImageIcon';
 import { MusicIcon } from '../../components/icons/MusicIcon';
 import { PlusIcon } from '../../components/icons/PlusIcon';
 import { Segmented } from '../../components/Segmented/Segmented';
-import { ja } from '../../i18n/ja';
+import { recipes } from '../../i18n/ja/workflows/recipes';
 import {
   importStarterRecipe,
   listStarterRecipes,
@@ -20,7 +20,7 @@ import { refreshRecipes } from './recipeActions';
 import { useRecipeStore } from './recipeStore';
 import styles from './StarterRecipesView.module.css';
 
-const t = ja.recipes.starters;
+const t = recipes.starters;
 
 type MediaFilter = 'all' | StarterMediaKindDto;
 
@@ -181,13 +181,13 @@ export function StarterRecipesView() {
                       <div className={styles.metaBadges}>
                         {starter.mlInputs.map((m) => (
                           <span key={m.slot} className={styles.featureBadge}>
-                            {ja.recipes.mlBadge(m.generator)}
+                            {recipes.mlBadge(m.generator)}
                           </span>
                         ))}
                         {starter.preSteps.map((p, idx) =>
                           p.type === 'audioTrimSilence' ? (
                             <span key={`pre-${idx}`} className={styles.featureBadge}>
-                              {ja.recipes.preStepSilenceBadge}
+                              {recipes.preStepSilenceBadge}
                             </span>
                           ) : null,
                         )}

@@ -1,7 +1,8 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
+import { jaLibrary } from '../../i18n/ja/library';
 import { retryAnalysis, setAssetSettings } from '../../ipc/asset';
 import { invalidateItems } from '../../stores/itemCache';
 import { bumpRevision } from '../../stores/revisionStore';
@@ -35,7 +36,7 @@ vi.mock('./WaveformView', () => ({
   ),
 }));
 
-const t = ja.asset;
+const t = jaLibrary.asset;
 
 function data(asset: AssetData['asset'], patch: Partial<AssetData> = {}): AssetData {
   return { asset, anim: { status: 'none' }, reload: vi.fn(), ...patch };
@@ -166,7 +167,7 @@ describe('AssetSection（インスペクタの素材の欄）', () => {
     const sheet = screen.getByRole('dialog', { name: t.auditionLoopTitle });
     expect(container.contains(sheet)).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: t.auditionLoopCustom }));
-    fireEvent.click(screen.getByRole('button', { name: ja.common.save }));
+    fireEvent.click(screen.getByRole('button', { name: jaApp.common.save }));
     expect(setAssetSettings).toHaveBeenCalledWith(
       [2],
       {

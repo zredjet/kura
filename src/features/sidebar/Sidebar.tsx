@@ -10,7 +10,8 @@ import { TagIcon } from '../../components/icons/TagIcon';
 import { TrashIcon } from '../../components/icons/TrashIcon';
 import { UnsortedIcon } from '../../components/icons/UnsortedIcon';
 import { UntaggedIcon } from '../../components/icons/UntaggedIcon';
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
+import { nearDup } from '../../i18n/ja/workflows/nearDup';
 import type { ListView } from '../../ipc/items';
 import { formatCount } from '../../lib/format';
 import { selectActiveCount, useDownloadsStore } from '../../stores/downloadsStore';
@@ -38,20 +39,32 @@ export const ACTION_ATTR = 'data-sidebar-action';
 type LibraryKind = 'all' | 'recent' | 'unsorted' | 'untagged' | 'random' | 'trash';
 
 const LIBRARY_ROWS: { kind: LibraryKind; label: string; icon: ReactNode }[] = [
-  { kind: 'all', label: ja.sidebar.all, icon: <AllItemsIcon size={16} strokeWidth={1.8} /> },
-  { kind: 'recent', label: ja.sidebar.recent, icon: <ClockIcon size={16} strokeWidth={1.8} /> },
+  { kind: 'all', label: jaLibrary.sidebar.all, icon: <AllItemsIcon size={16} strokeWidth={1.8} /> },
+  {
+    kind: 'recent',
+    label: jaLibrary.sidebar.recent,
+    icon: <ClockIcon size={16} strokeWidth={1.8} />,
+  },
   {
     kind: 'unsorted',
-    label: ja.sidebar.unsorted,
+    label: jaLibrary.sidebar.unsorted,
     icon: <UnsortedIcon size={16} strokeWidth={1.8} />,
   },
   {
     kind: 'untagged',
-    label: ja.sidebar.untagged,
+    label: jaLibrary.sidebar.untagged,
     icon: <UntaggedIcon size={16} strokeWidth={1.8} />,
   },
-  { kind: 'random', label: ja.sidebar.random, icon: <DiceIcon size={16} strokeWidth={1.8} /> },
-  { kind: 'trash', label: ja.sidebar.trash, icon: <TrashIcon size={16} strokeWidth={1.8} /> },
+  {
+    kind: 'random',
+    label: jaLibrary.sidebar.random,
+    icon: <DiceIcon size={16} strokeWidth={1.8} />,
+  },
+  {
+    kind: 'trash',
+    label: jaLibrary.sidebar.trash,
+    icon: <TrashIcon size={16} strokeWidth={1.8} />,
+  },
 ];
 
 function viewFor(kind: LibraryKind): ListView {
@@ -109,14 +122,14 @@ export function Sidebar() {
     // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
     <nav
       className={`${glass.panel} ${styles.sidebar}`}
-      aria-label={ja.sidebar.label}
+      aria-label={jaLibrary.sidebar.label}
       onKeyDown={onKeyDown}
     >
       <div className={styles.titlebar} data-tauri-drag-region />
       <LibrarySwitcher />
       <div className={styles.scroll}>
-        <section className={styles.section} aria-label={ja.sidebar.librarySection}>
-          <h2 className={styles.sectionTitle}>{ja.sidebar.librarySection}</h2>
+        <section className={styles.section} aria-label={jaLibrary.sidebar.librarySection}>
+          <h2 className={styles.sectionTitle}>{jaLibrary.sidebar.librarySection}</h2>
           {LIBRARY_ROWS.map((row) => {
             const selected = current?.kind === row.kind && !capturesOpen;
             const count = row.kind === 'random' ? null : (counts?.[row.kind] ?? null);
@@ -154,7 +167,7 @@ export function Sidebar() {
                       <span className={styles.rowIcon}>
                         <TagIcon size={16} strokeWidth={1.8} />
                       </span>
-                      <span className={styles.rowLabel}>{ja.sidebar.tags}</span>
+                      <span className={styles.rowLabel}>{jaLibrary.sidebar.tags}</span>
                     </button>
                     <button
                       type="button"
@@ -168,7 +181,7 @@ export function Sidebar() {
                       <span className={styles.rowIcon}>
                         <UnsortedIcon size={16} strokeWidth={1.8} />
                       </span>
-                      <span className={styles.rowLabel}>{ja.triage.sidebarEntry}</span>
+                      <span className={styles.rowLabel}>{jaLibrary.triage.sidebarEntry}</span>
                     </button>
                     <button
                       type="button"
@@ -182,7 +195,7 @@ export function Sidebar() {
                       <span className={styles.rowIcon}>
                         <AllItemsIcon size={16} strokeWidth={1.8} />
                       </span>
-                      <span className={styles.rowLabel}>{ja.nearDup.sidebarEntry}</span>
+                      <span className={styles.rowLabel}>{nearDup.sidebarEntry}</span>
                     </button>
                   </>
                 )}
@@ -195,8 +208,8 @@ export function Sidebar() {
         <PlaylistList />
         <RecipeList />
         <ProjectList current={current} />
-        <section className={styles.section} aria-label={ja.sidebar.fetchSection}>
-          <h2 className={styles.sectionTitle}>{ja.sidebar.fetchSection}</h2>
+        <section className={styles.section} aria-label={jaLibrary.sidebar.fetchSection}>
+          <h2 className={styles.sectionTitle}>{jaLibrary.sidebar.fetchSection}</h2>
           <button
             type="button"
             className={styles.row}
@@ -210,7 +223,7 @@ export function Sidebar() {
             <span className={styles.rowIcon}>
               <DownloadIcon size={16} strokeWidth={1.8} />
             </span>
-            <span className={styles.rowLabel}>{ja.sidebar.downloads}</span>
+            <span className={styles.rowLabel}>{jaLibrary.sidebar.downloads}</span>
             {activeDownloads > 0 && (
               <span className={styles.count}>{formatCount(activeDownloads)}</span>
             )}
@@ -229,7 +242,7 @@ export function Sidebar() {
             <span className={styles.rowIcon}>
               <CameraIcon size={16} strokeWidth={1.8} />
             </span>
-            <span className={styles.rowLabel}>{ja.sidebar.captures}</span>
+            <span className={styles.rowLabel}>{jaLibrary.sidebar.captures}</span>
             {counts && <span className={styles.count}>{formatCount(counts.captures)}</span>}
           </button>
         </section>

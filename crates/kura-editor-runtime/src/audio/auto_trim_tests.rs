@@ -792,7 +792,7 @@ fn rejects_invalid_threshold_provisional_saving_and_image_session() {
     let img_env = kura_core_test_support::EditTestEnv::new();
     let (img_id, _, _) = img_env.png(1);
     let img_eenv = crate::EditorEnv {
-        library: &img_env.lib,
+        storage: img_env.lib.editor_storage(),
         jobs: &img_env.jobs,
         engine: &img_env.engine,
     };

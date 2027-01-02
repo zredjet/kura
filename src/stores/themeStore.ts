@@ -1,7 +1,7 @@
 import { isTauri } from '@tauri-apps/api/core';
 import { create } from 'zustand';
 
-import { ja } from '../i18n/ja';
+import { jaApp } from '../i18n/ja/app';
 import { setAppearanceTheme, type ThemePreference } from '../ipc/appearance';
 import { notify } from './noticeStore';
 
@@ -221,7 +221,7 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
             themeRevision: s.resolved !== rollbackResolved ? s.themeRevision + 1 : s.themeRevision,
           }));
           console.warn('テーマ設定を保存できませんでした', error);
-          notify(ja.common.failed(messageOf(error)));
+          notify(jaApp.common.failed(messageOf(error)));
         }
       } finally {
         inFlightSaves = Math.max(0, inFlightSaves - 1);

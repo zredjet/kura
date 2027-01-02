@@ -4,7 +4,8 @@
  */
 
 import { askConfirm, askPick, type PickerOption } from '../../components/Overlay/overlayStore';
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
+import { recipeMenu, recipes } from '../../i18n/ja/workflows/recipes';
 import { pickRecipeFile, pickRecipeSaveLocation } from '../../ipc/dialogs';
 import { getItems, type ItemSummaryDto, queryIds } from '../../ipc/items';
 import { kindWord } from '../../ipc/kinds';
@@ -24,11 +25,11 @@ import { openEditor } from '../editor/editorKinds';
 import { outputFormat, recipeMedia, type RecipeMedia } from './recipeMeta';
 import { useRecipeStore } from './recipeStore';
 
-const t = ja.recipes;
+const t = recipes;
 
 /** 失敗を通知する。 */
 function fail(error: unknown): void {
-  notify(ja.common.failed(error instanceof Error ? error.message : String(error)));
+  notify(jaApp.common.failed(error instanceof Error ? error.message : String(error)));
 }
 
 /** 一覧を読み直す。 */
@@ -63,9 +64,9 @@ export async function duplicateRecipeAction(recipe: RecipeSummaryDto): Promise<v
 /** 確認してから消す（開いていれば、すべての一覧へ）。 */
 export async function deleteRecipeWithConfirm(recipe: RecipeSummaryDto): Promise<void> {
   const ok = await askConfirm({
-    title: ja.recipeMenu.deleteTitle,
-    message: ja.recipeMenu.deleteMessage(recipe.name),
-    confirm: ja.recipeMenu.deleteConfirm,
+    title: recipeMenu.deleteTitle,
+    message: recipeMenu.deleteMessage(recipe.name),
+    confirm: recipeMenu.deleteConfirm,
   });
   if (!ok) return;
   try {

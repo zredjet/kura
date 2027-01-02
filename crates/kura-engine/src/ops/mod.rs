@@ -113,6 +113,9 @@ register_ops! {
 }
 
 #[cfg(test)]
+mod compat_lock_tests;
+
+#[cfg(test)]
 mod tests {
     use crate::limits::Limits;
     use crate::op::{InferCx, Lift, Work};

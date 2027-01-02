@@ -10,7 +10,7 @@
  *   文は、形式を選ぶシートと右パネルの出力の行で共有する（M13 段 7）。
  */
 
-import { ja } from '../../i18n/ja';
+import { editorCore } from '../../i18n/ja/editor/core';
 import type { EditWritableFormatDto, FormatChoice, OutputSpec } from '../../ipc/edit';
 import type { EditorKind } from './kindTraits';
 
@@ -129,7 +129,7 @@ export function unavailableRow(
 
 /** 書けない形式に添える言葉：書くツールがない（`missingTool`）なら「ffmpeg が要ります」、ほかは「この環境では書けません」。 */
 export function unavailableNote(row: EditWritableFormatDto): string {
-  return row.missingTool ? ja.editor.needsFfmpeg : ja.editor.formatNotWritable;
+  return row.missingTool ? editorCore.needsFfmpeg : editorCore.formatNotWritable;
 }
 
 /**
@@ -143,7 +143,7 @@ export function formatUnavailableText(
   row: EditWritableFormatDto | null | undefined,
   kind: EditorKind | null,
 ): string {
-  const t = ja.editor;
+  const t = editorCore;
   if (name === null) return t.formatUnavailableBodyAny;
   if (row?.missingTool) return t.formatUnavailableBody(name);
   if (kind === 'audio' && row && !row.available) return t.formatUnavailableBodyShape(name);

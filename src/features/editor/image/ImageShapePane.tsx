@@ -2,7 +2,7 @@ import { useId, useMemo, useState } from 'react';
 
 import { Segmented } from '../../../components/Segmented/Segmented';
 import { Switch } from '../../../components/Switch/Switch';
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
 import type { EditLayerSummaryDto } from '../../../ipc/edit';
 import { isImeKey } from '../../../lib/ime';
 import editorStyles from '../Editor.module.css';
@@ -68,7 +68,7 @@ import {
 import { TextRangeSlider } from './TextRangeSlider';
 import { useToolStore } from './toolStore';
 
-const t = ja.editor;
+const t = editor;
 
 export interface ImageShapePaneProps {
   layer: EditLayerSummaryDto;

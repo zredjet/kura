@@ -1,10 +1,10 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-
 import docTokensRaw from '../../../../docs/design/tokens.css?raw';
 import { historyMenuState, imageLayerMenuItems, runMenuAction } from '../../../app/appMenu';
 import { useMenuStore } from '../../../components/Menu/menuStore';
-import { ja } from '../../../i18n/ja';
+import { jaApp as jaA } from '../../../i18n/ja/app';
+import { editor } from '../../../i18n/ja/editor';
 import {
   cancelMlEdit,
   type EditImageView,
@@ -100,7 +100,7 @@ vi.mock('./tiles', async (importOriginal) => ({
   loadTile: vi.fn(async () => ({ close: vi.fn() })),
 }));
 
-const t = ja.editor;
+const t = editor;
 
 function makeItem(id = 1, w = 800, h = 600): ItemSummaryDto {
   return {
@@ -1098,7 +1098,7 @@ describe('M26 段 4（E93）：非破壊「背景を削除」4 入口・対象�
     // ネイティブメニュー（appMenu.ts）に項目があり runMenuAction で呼ばれる
     const layerMenuItems = imageLayerMenuItems(() => undefined);
     const nativeItem = layerMenuItems.find(
-      (it) => 'text' in it && it.text === ja.appMenu.removeBackground,
+      (it) => 'text' in it && it.text === jaA.appMenu.removeBackground,
     );
     expect(nativeItem).toBeDefined();
 

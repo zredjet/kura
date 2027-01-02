@@ -7,7 +7,7 @@
  * - 検索の語（`種類:フォント` の「フォント」）はラベルと別に持つ（Rust の `query::KIND_WORDS` を bindings の定数
  *   `QUERY_KIND_WORDS` で読む）。今はラベルと同じ語だが、ラベルを変えても式が壊れないようにする。
  */
-import { ja } from '../i18n/ja';
+import { jaKinds } from '../i18n/ja/kinds';
 import { ITEM_KINDS, type ItemKindDto, QUERY_KIND_WORDS } from './generated/constants';
 
 type KindRow = (typeof ITEM_KINDS)[number];
@@ -32,7 +32,7 @@ export const PLAYABLE_KINDS: readonly PlayableKind[] = ITEM_KINDS.filter(
 const ROWS = new Map<string, KindRow>(ITEM_KINDS.map((row) => [row.kind, row]));
 
 /** ラベル（`ja.kinds`。種類を足して文言を書き忘れると型で落ちる）。 */
-const LABELS: Readonly<Record<ItemKind, string>> = ja.kinds;
+const LABELS: Readonly<Record<ItemKind, string>> = jaKinds;
 
 /** 検索の語（Rust の `KIND_WORDS`。英語の名前は `kind` そのもの）。語のない種類は英語の名前で書く。 */
 const WORD_OF = new Map<string, string>(QUERY_KIND_WORDS.map(({ kind, word }) => [kind, word]));

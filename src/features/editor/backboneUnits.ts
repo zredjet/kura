@@ -3,7 +3,7 @@
  * 純粋グラフ解析は `./backboneGraph.ts` に分離し、ここでは `opsCatalog` を使う表示・幾何判定を提供する。
  */
 
-import { ja } from '../../i18n/ja';
+import { editorCore } from '../../i18n/ja/editor/core';
 import type { EditNodeDto, JsonValue } from '../../ipc/edit';
 import {
   type BackboneUnit,
@@ -66,7 +66,7 @@ function toSummaryNode(n: GraphNodeLike): EditNodeDto {
 
 /** メインチェーン単位の表示名（選択部分の変形は専用名、マスク付き調整は調整本体の名前、それ以外は代表ノードの名前）。 */
 export function unitDisplayName(unit: BackboneUnit, doc: GraphDocLike): string {
-  if (unit.kind === 'selectionTransform') return ja.editor.selectionTransformName;
+  if (unit.kind === 'selectionTransform') return editorCore.selectionTransformName;
   const n = doc.nodes[unit.primaryId] ?? doc.nodes[unit.repId];
   return n ? opName(n.op) : '';
 }

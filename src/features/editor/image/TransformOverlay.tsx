@@ -1,6 +1,6 @@
 import { type PointerEvent, useEffect, useReducer, useRef } from 'react';
 
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
 import type { EditStepDto } from '../../../ipc/edit';
 import { formatCount } from '../../../lib/format';
 import styles from './Overlays.module.css';
@@ -33,7 +33,7 @@ import { collectSnapLinesForRect, snapRect, snapResizeRect } from './snap';
 import { useToolStore } from './toolStore';
 import { type Rect, screenToImage, toScreen } from './viewMath';
 
-const t = ja.editor;
+const t = editor;
 
 /** 移動ドラッグ開始前の微小ブレ（クリック時の誤吸着・不要 Undo 生成）を抑える最小移動距離（CSS px）。 */
 const MOVE_DRAG_THRESHOLD_PX = 3;

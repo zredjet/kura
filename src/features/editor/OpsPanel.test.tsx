@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useMenuStore } from '../../components/Menu/menuStore';
-import { ja } from '../../i18n/ja';
+import { editor } from '../../i18n/ja/editor';
 import type { EditNodeDto, EditWritableFormatDto, OutputSpec } from '../../ipc/edit';
 import type { ItemSummaryDto } from '../../ipc/items';
 import { useEditorKeys } from './editorKeys';
@@ -56,7 +56,7 @@ function OpsPanelWithKeys() {
   return <OpsPanel />;
 }
 
-const t = ja.editor;
+const t = editor;
 
 function node(
   id: number,

@@ -21,10 +21,10 @@ use serde_json::json;
 use super::tests_support::stroke;
 use super::*;
 use kura_core::edit::{
-    ENGINE_WORK_DIR, EditHandler, EngineFactory, RuntimeConfig, recipes, starter_recipes,
+    ENGINE_WORK_DIR, EditHandler, EngineFactory, RuntimeConfig, recipes, starter_recipes, versions,
 };
 use kura_core::jobs::{EventSink, JobKind};
-use kura_core::library::{LibrarySession, Services};
+use kura_core::library::{Library, LibrarySession, Services};
 use kura_core_test_support::{FakeBackend, FakeEngineFactory};
 
 const WAIT: Duration = Duration::from_secs(60);
@@ -142,7 +142,7 @@ impl Env {
 
     fn env(&self) -> EditorEnv<'_> {
         EditorEnv {
-            library: &self.lib,
+            storage: self.lib.editor_storage(),
             jobs: &self.jobs,
             engine: &self.engine,
         }
@@ -985,7 +985,7 @@ fn saving_continues_editing_and_marks_the_saved_rev() {
         .unwrap();
     assert_eq!((head.version, head.ext.as_str()), (2, "webp"));
     // バージョンの一覧
-    let list = env.lib.db().read(|c| version_list(c, id)).unwrap();
+    let list = version_list(&env.lib.editor_storage(), id).unwrap();
     assert_eq!(
         list.iter().map(|v| (v.version, v.kind)).collect::<Vec<_>>(),
         vec![(0, "original"), (1, "edit"), (2, "edit")]
@@ -1851,7 +1851,7 @@ fn a_paused_save_still_refuses_opening_after_a_restart() {
 
     let (engine, jobs) = restart(&env);
     let restarted = EditorEnv {
-        library: &env.lib,
+        storage: env.lib.editor_storage(),
         jobs: &jobs,
         engine: &engine,
     };
@@ -1919,7 +1919,7 @@ fn save_as_and_revert_hold_the_item_they_came_from() {
     // バージョンに戻す（動かし始める前のジョブの管理で投入する）
     let (engine, jobs) = restart(&env);
     let held = EditorEnv {
-        library: &env.lib,
+        storage: env.lib.editor_storage(),
         jobs: &jobs,
         engine: &engine,
     };

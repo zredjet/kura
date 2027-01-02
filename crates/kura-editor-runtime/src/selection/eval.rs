@@ -685,7 +685,7 @@ pub fn selection_op(
         let evicted = super::super::sync_ml_pins(st);
         (res, evicted)
     };
-    super::super::drop_ml_pins_outside_lock(&editor.library, evicted_pins);
+    super::super::drop_ml_pins_outside_lock(&editor.storage, evicted_pins);
     res
 }
 

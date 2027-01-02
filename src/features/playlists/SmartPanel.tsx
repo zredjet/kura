@@ -4,7 +4,7 @@ import { CheckIcon } from '../../components/icons/CheckIcon';
 import { RatingInput } from '../../components/RatingInput/RatingInput';
 import { Switch } from '../../components/Switch/Switch';
 import { TagInput } from '../../components/TagInput/TagInput';
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import { type PlaylistDto, type PlaylistPatchDto, updatePlaylist } from '../../ipc/playlists';
 import type { SortKey } from '../../ipc/items';
 import { kindLabel } from '../../ipc/kinds';
@@ -13,7 +13,7 @@ import { Choice, PlaylistOptions } from './PlaylistSettings';
 import { fromClause, newRow, RULE_KINDS, type RuleField, type RuleRow, toClause } from './ruleRows';
 import styles from './PlaylistView.module.css';
 
-const t = ja.playlist;
+const t = jaLibrary.playlist;
 
 /** ルールを保存するまで待つ時間（入力の途中で何度も作り直さないため）。 */
 const SAVE_DELAY_MS = 600;
@@ -103,7 +103,7 @@ function RowValue({ row, onChange }: { row: RuleRow; onChange: (row: RuleRow) =>
         <RatingInput
           value={row.value}
           label={t.fields.rating}
-          starLabel={(n) => ja.inspector.rating(n)}
+          starLabel={(n) => jaLibrary.inspector.rating(n)}
           onChange={(value) => onChange({ ...row, value })}
         />
       );
@@ -138,7 +138,7 @@ function RowValue({ row, onChange }: { row: RuleRow; onChange: (row: RuleRow) =>
           tags={row.value}
           placeholder={t.tagPlaceholder}
           inputLabel={t.fields.tags}
-          removeLabel={ja.tagDialog.remove}
+          removeLabel={jaLibrary.tagDialog.remove}
           onChange={(value) => onChange({ ...row, value })}
         />
       );
@@ -293,7 +293,7 @@ export function SmartPanel({ playlist }: { playlist: PlaylistDto }) {
     ...sortKeys.flatMap((key) =>
       [true, false].map((desc) => ({
         value: `${key}-${desc ? 'desc' : 'asc'}`,
-        label: t.orderSort(ja.sort.keys[key], ja.sort.orders[key][desc ? 0 : 1]),
+        label: t.orderSort(jaLibrary.sort.keys[key], jaLibrary.sort.orders[key][desc ? 0 : 1]),
       })),
     ),
   ];

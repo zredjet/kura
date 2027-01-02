@@ -11,7 +11,7 @@ import {
 import { createPortal } from 'react-dom';
 
 import { CloseIcon } from '../../../components/icons/CloseIcon';
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
 import type { EditColorSpaceDto } from '../../../ipc/edit';
 import { formatCount } from '../../../lib/format';
 import { isImeKey } from '../../../lib/ime';
@@ -23,7 +23,7 @@ import { cssColor } from './color';
 import { isGrayFormat, targetPixelFormat, useImageStore } from './imageStore';
 import { GRADIENT_MAX_STOPS, GRADIENT_MIN_STOPS, useToolStore } from './toolStore';
 
-const t = ja.editor;
+const t = editor;
 
 const EDGE_GAP = 8;
 const POPOVER_GAP = 8;

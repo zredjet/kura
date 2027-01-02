@@ -3,7 +3,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { Segmented } from '../../components/Segmented/Segmented';
 import { Select, type SelectOption } from '../../components/Select/Select';
 import { Switch } from '../../components/Switch/Switch';
-import { ja } from '../../i18n/ja';
+import { exportOptions } from '../../i18n/ja/workflows/export';
 import {
   type ExportFormatsDto,
   type ExportPresetDto,
@@ -15,7 +15,7 @@ import {
 import { formatCount } from '../../lib/format';
 import styles from './Export.module.css';
 
-const t = ja.exportOptions;
+const t = exportOptions;
 
 /** 見本に出す名前の数（残りは「ほか N 件」）。 */
 const PREVIEW_ROWS = 6;

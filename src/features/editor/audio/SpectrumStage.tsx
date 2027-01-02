@@ -3,7 +3,7 @@ import { type PointerEvent, useEffect, useLayoutEffect, useRef, useState } from 
 import { ChevronDownIcon } from '../../../components/icons/ChevronDownIcon';
 import { MoreIcon } from '../../../components/icons/MoreIcon';
 import { type MenuAction, openMenuBelow } from '../../../components/Menu/menuStore';
-import { ja } from '../../../i18n/ja';
+import { editorAudio } from '../../../i18n/ja/editor/audio';
 import type { EditSpecChannelDto } from '../../../ipc/edit';
 import { useThemeStore } from '../../../stores/themeStore';
 import { useEditorStore } from '../editorStore';
@@ -28,7 +28,7 @@ import { SPECTRUM_CHOICES } from './spectrumController';
 import { SpectrogramStage } from './SpectrogramStage';
 import { measureWaveInsets, readWaveMetrics, WaveStage } from './WaveStage';
 
-const t = ja.editor.audio;
+const t = editorAudio;
 const ts = t.spectrum;
 
 /** 上部からさらにあける量（CSS px）。 */
@@ -104,9 +104,7 @@ function SpectrumLegend({ left }: { left: number }) {
       aria-label={ts.legendLabel}
       data-spec-chip=""
     >
-      {sidechain && (
-        <li className={styles.legendTitle}>{ja.editor.audio.dynamics.sidechainLegend}</li>
-      )}
+      {sidechain && <li className={styles.legendTitle}>{editorAudio.dynamics.sidechainLegend}</li>}
       <li>
         <span className={`${styles.swatch} ${styles.swatchPost}`} aria-hidden="true" />
         {sidechain ? ts.legend.input : hasTarget ? ts.legend.post : ts.legend.output}

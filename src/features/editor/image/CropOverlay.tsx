@@ -1,6 +1,6 @@
 import { type PointerEvent, useEffect, useReducer, useRef } from 'react';
 
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
 import { formatCount } from '../../../lib/format';
 import { CROP_HANDLES, type CropHandle, dragCrop, newCropRect } from './crop';
 import styles from './Overlays.module.css';
@@ -8,7 +8,7 @@ import { useEditorStore } from '../editorStore';
 import { editorController, setCropRect, useImageStore } from './imageStore';
 import { type Rect, screenToImage, toScreen } from './viewMath';
 
-const t = ja.editor;
+const t = editor;
 
 /** つかんだ位置と、つかんだ時の枠・点（画像の座標）。 */
 interface Grab {

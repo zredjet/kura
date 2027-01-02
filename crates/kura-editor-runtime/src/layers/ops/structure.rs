@@ -35,9 +35,9 @@ use crate::{
     Editor, EditorEnv, EditorError, LoadedFixed, State, commit_checked, commit_doc_checked,
     register_fixed_external, source,
 };
-use kura_core::edit::{anchors, versions};
+use kura_core::edit::anchors;
 use kura_core::import::format_id;
-use kura_core::library::{hex, ledger};
+use kura_core::library::hex;
 
 // ===== 1. 追加系 =====
 
@@ -106,20 +106,16 @@ pub(crate) fn add_image_layer(
         return Err(invalid("オフセット座標が範囲外です"));
     }
     let blank_spec = canvas_blank_spec(st)?;
-    let db = env.library.db();
-    let head = db
-        .read(|c| versions::head(c, item_id))?
+    let head = env
+        .storage
+        .version_head(item_id)?
         .ok_or_else(|| EditorError::NotFound(format!("アイテム {item_id}")))?;
     if head.trashed {
         return Err(EditorError::Conflict(
             "ゴミ箱のアイテムは画像レイヤーとして追加できません".into(),
         ));
     }
-    let default_title: Option<String> = db.read(|c| {
-        use rusqlite::OptionalExtension;
-        let mut stmt = c.prepare_cached("SELECT title FROM items WHERE id = ?1")?;
-        Ok(stmt.query_row([item_id], |r| r.get(0)).optional()?)
-    })?;
+    let default_title = env.storage.item_title(item_id)?;
     let layer_name = name.or(default_title).map(|s| clamp_meta_name(&s));
     add_image_layer_by_hash(
         env, editor, st, head.hash, target, at, offset, layer_name, blank_spec,
@@ -139,10 +135,9 @@ pub(in crate::layers) fn add_image_layer_by_hash(
     name: Option<String>,
     blank_spec: (u32, u32, PixelFormat),
 ) -> Result<Vec<NodeId>, EditorError> {
-    let db = env.library.db();
-    let layout = env.library.layout();
-    let (blob_id, ext, _) = db
-        .read(|c| ledger::blob_of(c, &hash))?
+    let (blob_id, ext, _) = env
+        .storage
+        .blob_of(&hash)?
         .ok_or_else(|| EditorError::NotFound(format!("固定の素材（{}）", hex(&hash))))?;
     let format =
         format_id(&ext).ok_or_else(|| invalid(format!("固定の素材の形式（{ext}）を読めません")))?;
@@ -151,14 +146,9 @@ pub(in crate::layers) fn add_image_layer_by_hash(
     let key = (Digest(hash), options_digest);
 
     let inserted_into_pool = if !st.fixed_pool.contains_key(&key) {
-        let anchor = db
-            .read(|c| anchors::find(c, &hash, &options_digest))?
-            .map(|a| {
-                let path = layout.content_path(&a.hash, &a.ext);
-                (a, path)
-            });
+        let anchor = env.storage.find_anchor(&hash, &options_digest)?;
         let limits = editor.runtime.preview(|e| e.limits().clone());
-        let original_path = layout.content_path(&hash, &ext);
+        let original_path = env.storage.content_path(&hash, &ext);
         let read = source::read(&source::SourceCx {
             runtime: &editor.runtime,
             codecs: &editor.codecs,

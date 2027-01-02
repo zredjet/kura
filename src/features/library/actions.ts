@@ -9,7 +9,8 @@ import {
   askText,
   type PickerOption,
 } from '../../components/Overlay/overlayStore';
-import { ja } from '../../i18n/ja';
+import { jaApp as jaA } from '../../i18n/ja/app';
+import { jaLibrary as jaL } from '../../i18n/ja/library';
 import {
   createFolder,
   deleteFolder,
@@ -54,7 +55,6 @@ import { useViewStore } from '../../stores/viewStore';
 import { descendantsOf, pathOf } from '../sidebar/tree';
 import { insertBefore, moveBlock } from './reorder';
 import { selectOne } from './selection';
-
 type ViewKind = ListView['kind'];
 
 function messageOf(error: unknown): string {
@@ -81,7 +81,7 @@ export async function attempt(action: () => Promise<void>): Promise<void> {
     await action();
   } catch (error) {
     console.warn('操作できませんでした', error);
-    notify(ja.common.failed(messageOf(error)));
+    notify(jaA.common.failed(messageOf(error)));
   }
 }
 
@@ -145,7 +145,7 @@ function updateWith(
       return;
     }
     if (done.members > 0) {
-      notify(ja.notice.appliedToMembers(formatCount(done.members)));
+      notify(jaA.notice.appliedToMembers(formatCount(done.members)));
     }
     await refresh(done.itemIds, listIn, sessionId);
   });
@@ -193,7 +193,7 @@ export function trashEntries(entries: readonly number[]): Promise<void> {
     if (isStaleSession(sessionId)) {
       return;
     }
-    notify(ja.notice.trashed(formatCount(n)));
+    notify(jaA.notice.trashed(formatCount(n)));
     await refresh(ids, 'always', sessionId);
   });
 }
@@ -210,7 +210,7 @@ export function restoreEntries(entries: readonly number[]): Promise<void> {
     if (isStaleSession(sessionId)) {
       return;
     }
-    notify(ja.notice.restored(formatCount(n)));
+    notify(jaA.notice.restored(formatCount(n)));
     await refresh(ids, 'always', sessionId);
   });
 }
@@ -224,9 +224,9 @@ export function emptyTrashWithConfirm(): Promise<void> {
       return;
     }
     const ok = await askConfirm({
-      title: ja.library.emptyTrash,
-      message: ja.library.emptyTrashMessage(formatCount(count)),
-      confirm: ja.library.emptyTrashConfirm,
+      title: jaL.library.emptyTrash,
+      message: jaL.library.emptyTrashMessage(formatCount(count)),
+      confirm: jaL.library.emptyTrashConfirm,
     });
     if (!ok || isStaleSession(sessionId)) {
       return;
@@ -237,8 +237,8 @@ export function emptyTrashWithConfirm(): Promise<void> {
     }
     notify(
       result.failed > 0
-        ? ja.notice.emptiedWithFailures(formatCount(result.items), formatCount(result.failed))
-        : ja.notice.emptied(formatCount(result.items)),
+        ? jaA.notice.emptiedWithFailures(formatCount(result.items), formatCount(result.failed))
+        : jaA.notice.emptied(formatCount(result.items)),
     );
     useViewStore.getState().select(null);
     await refresh([], 'always', sessionId);
@@ -283,7 +283,7 @@ export function folderOptions(
     !name.includes('/') &&
     !folders.some((f) => f.name === name && f.parentId === null)
   ) {
-    found.push({ key: 'new', label: ja.picker.newFolder(name), value: name });
+    found.push({ key: 'new', label: jaL.picker.newFolder(name), value: name });
   }
   return found;
 }
@@ -304,7 +304,7 @@ export function addToFolder(entries: readonly number[], folderId: number): Promi
     if (isStaleSession(sessionId)) {
       return;
     }
-    notify(ja.notice.addedToFolder(formatCount(ids.length), folderName(folderId)));
+    notify(jaA.notice.addedToFolder(formatCount(ids.length), folderName(folderId)));
     await refresh(ids, ['unsorted', 'folder'], sessionId);
   });
 }
@@ -318,9 +318,9 @@ export function pickFolderFor(entries: readonly number[]): Promise<void> {
     const sessionId = currentSessionId();
     const folders = useSidebarStore.getState().folders;
     const picked = await askPick<number | string>({
-      title: ja.picker.folderTitle,
-      placeholder: ja.picker.folderPlaceholder,
-      empty: ja.picker.noFolder,
+      title: jaL.picker.folderTitle,
+      placeholder: jaL.picker.folderPlaceholder,
+      empty: jaL.picker.noFolder,
       search: (q) => Promise.resolve(folderOptions(folders, q, { create: true })),
     });
     if (!picked || isStaleSession(sessionId)) {
@@ -357,7 +357,7 @@ export function removeFromViewedFolder(entries: readonly number[]): Promise<void
     if (isStaleSession(sessionId)) {
       return;
     }
-    notify(ja.notice.removedFromFolder(formatCount(ids.length), folderName(view.id)));
+    notify(jaA.notice.removedFromFolder(formatCount(ids.length), folderName(view.id)));
     await refresh(ids, 'always', sessionId);
   });
 }
@@ -428,14 +428,14 @@ export function pickFolderDestination(folder: FolderNodeDto): Promise<void> {
     const exclude = descendantsOf(folders, folder.id);
     const top: PickerOption<number | string> = {
       key: 'top',
-      label: ja.folderMenu.top,
-      detail: ja.folderMenu.topDetail,
+      label: jaL.folderMenu.top,
+      detail: jaL.folderMenu.topDetail,
       value: 'top',
     };
     const picked = await askPick<number | string>({
-      title: ja.folderMenu.moveTitle(folder.name),
-      placeholder: ja.picker.folderPlaceholder,
-      empty: ja.picker.noFolder,
+      title: jaL.folderMenu.moveTitle(folder.name),
+      placeholder: jaL.picker.folderPlaceholder,
+      empty: jaL.picker.noFolder,
       search: (q) =>
         Promise.resolve([...(q ? [] : [top]), ...folderOptions(folders, q, { exclude })]),
     });
@@ -452,9 +452,9 @@ export function deleteFolderWithConfirm(folder: FolderNodeDto): Promise<void> {
     const sessionId = currentSessionId();
     const removed = descendantsOf(useSidebarStore.getState().folders, folder.id);
     const ok = await askConfirm({
-      title: ja.folderMenu.deleteTitle,
-      message: ja.folderMenu.deleteMessage(folder.name, removed.size - 1),
-      confirm: ja.folderMenu.deleteConfirm,
+      title: jaL.folderMenu.deleteTitle,
+      message: jaL.folderMenu.deleteMessage(folder.name, removed.size - 1),
+      confirm: jaL.folderMenu.deleteConfirm,
     });
     if (!ok || isStaleSession(sessionId)) {
       return;
@@ -486,10 +486,10 @@ export function groupEntries(entries: readonly number[]): Promise<void> {
       return;
     }
     const name = await askText({
-      title: ja.group.title,
-      label: ja.group.label,
+      title: jaL.group.title,
+      label: jaL.group.label,
       initial: getCached(first)?.title ?? '',
-      confirm: ja.group.confirm,
+      confirm: jaL.group.confirm,
     });
     if (isStaleSession(sessionId) || !name) {
       return;
@@ -498,7 +498,7 @@ export function groupEntries(entries: readonly number[]): Promise<void> {
     if (isStaleSession(sessionId)) {
       return;
     }
-    notify(ja.notice.grouped(name));
+    notify(jaA.notice.grouped(name));
     await refresh(ids, 'always', sessionId);
     if (isStaleSession(sessionId)) {
       return;
@@ -526,7 +526,7 @@ export function dissolveUnits(entries: readonly number[]): Promise<void> {
     if (view.view.kind === 'unit') {
       view.back();
     }
-    notify(ja.notice.dissolved(names.filter(Boolean).join('」「')));
+    notify(jaA.notice.dissolved(names.filter(Boolean).join('」「')));
     await refresh([], 'always');
   });
 }
@@ -539,9 +539,9 @@ export function pickUnitFor(entries: readonly number[]): Promise<void> {
       return;
     }
     const picked = await askPick<number>({
-      title: ja.picker.unitTitle,
-      placeholder: ja.picker.unitPlaceholder,
-      empty: ja.picker.noUnit,
+      title: jaL.picker.unitTitle,
+      placeholder: jaL.picker.unitPlaceholder,
+      empty: jaL.picker.noUnit,
       search: async (q) =>
         (await listUnits(q, 'set')).map((unit) => ({
           key: `unit-${unit.id}`,
@@ -553,7 +553,7 @@ export function pickUnitFor(entries: readonly number[]): Promise<void> {
       return;
     }
     await addUnitItems(picked.value, ids);
-    notify(ja.notice.addedToUnit(formatCount(ids.length), picked.label));
+    notify(jaA.notice.addedToUnit(formatCount(ids.length), picked.label));
     await refresh(ids, 'always');
   });
 }
@@ -567,7 +567,7 @@ export function removeFromViewedUnit(entries: readonly number[]): Promise<void> 
       return;
     }
     await removeUnitItems(view.id, ids);
-    notify(ja.notice.removedFromUnit(formatCount(ids.length), getCachedUnit(view.id)?.name ?? ''));
+    notify(jaA.notice.removedFromUnit(formatCount(ids.length), getCachedUnit(view.id)?.name ?? ''));
     await refresh(ids, 'always');
   });
 }
@@ -625,7 +625,7 @@ export function makeCover(itemId: number): Promise<void> {
 export function makeFolderUnit(folder: FolderNodeDto): Promise<void> {
   return attempt(async () => {
     await createFolderUnit(folder.name, [{ folderId: folder.id, recursive: true, path: [] }]);
-    notify(ja.notice.folderUnit(folder.name));
+    notify(jaA.notice.folderUnit(folder.name));
     await refresh([], []);
   });
 }
@@ -665,9 +665,9 @@ export function pickRefFolder(unitId: number, current: readonly UnitFolderDto[])
     const folders = useSidebarStore.getState().folders;
     const exclude = new Set(current.map((f) => f.folderId));
     const picked = await askPick<number | string>({
-      title: ja.picker.refFolderTitle,
-      placeholder: ja.picker.folderPlaceholder,
-      empty: ja.picker.noFolder,
+      title: jaL.picker.refFolderTitle,
+      placeholder: jaL.picker.folderPlaceholder,
+      empty: jaL.picker.noFolder,
       search: (q) => Promise.resolve(folderOptions(folders, q, { exclude })),
     });
     if (!picked || typeof picked.value !== 'number') {

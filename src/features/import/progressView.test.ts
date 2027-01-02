@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { ja } from '../../i18n/ja';
+import { savingJob } from '../../i18n/ja/workflows/export';
 import type { JobProgress } from '../../ipc/jobs';
 import type { SaveJob } from '../../stores/jobsStore';
 import { progressView, saveProgressView } from './progressView';
@@ -140,7 +140,7 @@ describe('saveProgressView（保存のジョブのカプセル）', () => {
     const view = saveProgressView(save({ state: 'paused' }));
     expect(view).toMatchObject({
       title: '「long-60min」の保存を一時停止しています',
-      detail: ja.savingJob.resumeNote,
+      detail: savingJob.resumeNote,
       progress: 0.42,
       actions: ['resume', 'cancel'],
     });
@@ -171,7 +171,7 @@ describe('saveProgressView（保存のジョブのカプセル）', () => {
 
   it('アイテムの行がなくても出せる', () => {
     expect(saveProgressView(save({ itemTitle: null })).title).toBe(
-      `「${ja.savingJob.unnamed}」を保存しています`,
+      `「${savingJob.unnamed}」を保存しています`,
     );
   });
 });

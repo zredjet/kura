@@ -4,7 +4,7 @@ import { CloseIcon } from '../../../components/icons/CloseIcon';
 import { InfoIcon } from '../../../components/icons/InfoIcon';
 import { WarningIcon } from '../../../components/icons/WarningIcon';
 import { MediaImage } from '../../../components/MediaImage/MediaImage';
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
 import type { EditSelectionCombineDto } from '../../../ipc/edit';
 import { formatCount } from '../../../lib/format';
 import type { Point } from '../../../lib/paint';
@@ -118,7 +118,7 @@ import {
 import { VectorPenOverlay } from './VectorPenOverlay';
 import { type Insets, screenToImage, toScreen, wheelPixels, wheelZoomFactor } from './viewMath';
 
-const t = ja.editor;
+const t = editor;
 
 /** 「全体を表示」で上部・下のカプセルからさらにあける量（CSS px）。 */
 const FIT_GAP = 12;

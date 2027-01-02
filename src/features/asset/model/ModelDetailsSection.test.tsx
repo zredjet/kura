@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../../i18n/ja';
+import { jaLibrary } from '../../../i18n/ja/library';
 import { getModelDetails, type ModelDetailsDto } from '../../../ipc/asset';
 import { useLibraryStore } from '../../../stores/libraryStore';
 import { ModelDetailsSection } from './ModelDetailsSection';
@@ -76,12 +76,12 @@ describe('ModelDetailsSection', () => {
     expect(screen.getByText('Armor')).toBeInTheDocument();
     expect(screen.getByText('Walk')).toBeInTheDocument();
     expect(screen.getByText('KHR_materials_unlit')).toBeInTheDocument();
-    expect(screen.getByText(ja.asset.modelDetailsTruncated('1', '130'))).toBeInTheDocument();
-    expect(screen.getByText(ja.asset.modelDetailsInteractiveOk)).toBeInTheDocument();
-    expect(screen.getByText(ja.asset.modelDetailsDoubleSided)).toBeInTheDocument();
+    expect(screen.getByText(jaLibrary.asset.modelDetailsTruncated('1', '130'))).toBeInTheDocument();
+    expect(screen.getByText(jaLibrary.asset.modelDetailsInteractiveOk)).toBeInTheDocument();
+    expect(screen.getByText(jaLibrary.asset.modelDetailsDoubleSided)).toBeInTheDocument();
 
     // 折りたたみトグル
-    const toggle = screen.getByRole('button', { name: ja.asset.modelDetailsToggle });
+    const toggle = screen.getByRole('button', { name: jaLibrary.asset.modelDetailsToggle });
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByText('Body')).toBeNull();
@@ -142,11 +142,13 @@ describe('ModelDetailsSection', () => {
     await waitFor(() => {
       expect(
         screen.getByText(
-          ja.asset.modelDetailsInteractiveUnsupported(ja.asset.modelFallbackReasons.unsupported!),
+          jaLibrary.asset.modelDetailsInteractiveUnsupported(
+            jaLibrary.asset.modelFallbackReasons.unsupported!,
+          ),
         ),
       ).toBeInTheDocument();
     });
-    expect(screen.getByText(ja.asset.none)).toBeInTheDocument();
+    expect(screen.getByText(jaLibrary.asset.none)).toBeInTheDocument();
     expect(screen.queryByText(/ソフトウェア描画/)).toBeNull();
   });
 
@@ -163,7 +165,9 @@ describe('ModelDetailsSection', () => {
     await waitFor(() => {
       expect(
         screen.getByText(
-          ja.asset.modelDetailsInteractiveUnsupported(ja.asset.modelFallbackReasons.no_geometry!),
+          jaLibrary.asset.modelDetailsInteractiveUnsupported(
+            jaLibrary.asset.modelFallbackReasons.no_geometry!,
+          ),
         ),
       ).toBeInTheDocument();
     });

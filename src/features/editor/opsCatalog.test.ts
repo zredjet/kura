@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { ja } from '../../i18n/ja';
+import { editor } from '../../i18n/ja/editor';
 import type { EditNodeDto, ParamSpec } from '../../ipc/edit';
 import { EDIT_CATALOG } from '../../ipc/editConstants';
 import type { RecipeSummaryDto } from '../../ipc/recipes';
@@ -38,7 +38,7 @@ import {
   visibleParams,
 } from './opsCatalog';
 
-const t = ja.editor;
+const t = editor;
 
 function spec(id: string): NonNullable<ReturnType<typeof opSpec>> {
   const d = opSpec(id);
@@ -574,9 +574,9 @@ describe('足す操作', () => {
     const pad = param('image.pad', 'top');
     expect(valueSummary('image.pad', pad, { px: 4 })).toBe('4 px');
     const width = param('image.fit_canvas', 'width');
-    expect(valueSummary('image.fit_canvas', width, 'pow2')).toBe(ja.editor.canvasModes.pow2);
+    expect(valueSummary('image.fit_canvas', width, 'pow2')).toBe(editor.canvasModes.pow2);
     expect(valueSummary('image.fit_canvas', width, { multipleOf: 16 })).toBe(
-      ja.editor.canvasMultiple('16'),
+      editor.canvasMultiple('16'),
     );
   });
 

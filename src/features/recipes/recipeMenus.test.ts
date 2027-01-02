@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
+import { batch, merge } from '../../i18n/ja/workflows/recipes';
 import { LIST_FLAG } from '../../ipc/items';
 import { getCached } from '../../stores/itemCache';
 import type { MenuAction } from '../../components/Menu/menuStore';
@@ -63,11 +64,11 @@ describe('recipeMenus', () => {
       ],
     });
     const menu = applyRecipeSubmenu([1]);
-    expect(menu?.label).toBe(ja.itemMenu.applyRecipe);
+    expect(menu?.label).toBe(jaLibrary.itemMenu.applyRecipe);
     const labels = menu?.submenu.map((m) => m.label) ?? [];
     expect(labels).toHaveLength(MENU_RECIPES + 1);
     expect(labels).not.toContain('レシピ 2');
-    expect(labels[labels.length - 1]).toBe(ja.batch.pick);
+    expect(labels[labels.length - 1]).toBe(batch.pick);
     (menu?.submenu[0] as MenuAction).onSelect();
     expect(openApply).toHaveBeenCalledWith({ type: 'recipe', id: 1 }, [1]);
     expect(applyRecipeSubmenu([3])).toBeNull();
@@ -80,7 +81,7 @@ describe('recipeMenus', () => {
     expect(canMerge([(LIST_FLAG | 2) >>> 0])).toBe(true);
     expect(mergeSubmenu([1])).toBeNull();
     const menu = mergeSubmenu([1, 2]);
-    expect(menu?.submenu.map((m) => m.label)).toEqual([ja.merge.sprite]);
+    expect(menu?.submenu.map((m) => m.label)).toEqual([merge.sprite]);
     (menu?.submenu[0] as MenuAction).onSelect();
     expect(openMerge).toHaveBeenCalledWith([1, 2]);
   });

@@ -52,4 +52,11 @@ if [ -n "$removed" ]; then
   echo "$removed"
   exit 1
 fi
+# 独立永続互換ロック（ops_compat.lock.json）の削除・改名を禁止（内容の互換性は kura-engine ops::compat_lock が検証）
+compat_deleted=$(git diff --no-renames --name-only --diff-filter=D "$merge_base" HEAD -- crates/kura-engine/tests/compat/ops_compat.lock.json)
+if [ -n "$compat_deleted" ]; then
+  echo "永続互換ロックが削除・改名されています（ADR-304）:"
+  echo "$compat_deleted"
+  exit 1
+fi
 echo "ゴールデン：追記だけ（基準 ${merge_base}）"

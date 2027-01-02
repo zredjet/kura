@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { ja } from '../../../i18n/ja';
+import { editorAudio } from '../../../i18n/ja/editor/audio';
 import {
   BAND_EDIT_DEFAULT_FEATHER_MS,
   BAND_EDIT_DEFAULT_FEATHER_OCT,
@@ -140,7 +140,7 @@ describe('bandEditMath (スペクトログラム 1/48 オクターブ逆変換�
     });
 
     expect(bandRegionBadge(parsed[0]!, 48_000)).toContain('800');
-    expect(bandRegionDetail(parsed[0]!, 48_000, ja.editor.audio.bandEdit.channels)).toContain('M');
+    expect(bandRegionDetail(parsed[0]!, 48_000, editorAudio.bandEdit.channels)).toContain('M');
   });
 
   it('parseBandRegionsExact と bandRegionsJson は既存領域の正確な浮動小数精度を丸めず・1 Hz 拡張せず保持する', () => {

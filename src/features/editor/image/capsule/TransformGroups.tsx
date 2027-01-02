@@ -7,7 +7,7 @@ import { LiquifyPushIcon } from '../../../../components/icons/LiquifyPushIcon';
 import { LiquifyReconstructIcon } from '../../../../components/icons/LiquifyReconstructIcon';
 import { PlusIcon } from '../../../../components/icons/PlusIcon';
 import { Segmented } from '../../../../components/Segmented/Segmented';
-import { ja } from '../../../../i18n/ja';
+import { editor } from '../../../../i18n/ja/editor';
 import type { EditLayerInterpolationDto, EditPerspectiveModeDto } from '../../../../ipc/edit';
 import { isImeKey } from '../../../../lib/ime';
 import editorStyles from '../../Editor.module.css';
@@ -54,7 +54,7 @@ import { LIQUIFY_SUBTOOLS, SOFT_BRUSH_MAX, SOFT_BRUSH_MIN, useToolStore } from '
 import type { LiquifySubtool } from '../liquifyStream';
 import { NumberField } from './CapsulePrimitives';
 
-const t = ja.editor;
+const t = editor;
 
 /** 移動・軸平行拡大縮小ツール（V）の下部カプセル設定（X/Y/W/H・比率ロック・補間・画像レイヤー追加。M22 段 5）。 */
 export function MoveGroup() {

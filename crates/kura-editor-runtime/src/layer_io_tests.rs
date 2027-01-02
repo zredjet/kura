@@ -89,7 +89,7 @@ impl IoEnv {
 
     fn env(&self) -> EditorEnv<'_> {
         EditorEnv {
-            library: &self.lib,
+            storage: self.lib.editor_storage(),
             jobs: &self.jobs,
             engine: &self.engine,
         }
@@ -1851,7 +1851,7 @@ fn r2_compare_view_original_rolls_back_on_budget_settle_failure() {
     let outcome = std::thread::scope(|scope| {
         let handle = scope.spawn(move || {
             let eenv = EditorEnv {
-                library: &lib_c,
+                storage: lib_c.editor_storage(),
                 jobs: jobs_ref,
                 engine: &engine_c,
             };

@@ -13,9 +13,8 @@ use std::time::{Duration, Instant};
 
 use kura_engine::session::Snapshot;
 
-use kura_core::edit::drafts;
 use kura_core::edit::save::Base;
-use kura_core::library::Library;
+use kura_core::edit::storage::EditorStorage;
 
 /// 下書きを置く間隔の下限。
 pub const INTERVAL: Duration = Duration::from_secs(3);
@@ -56,7 +55,7 @@ pub(super) struct Autosave {
     shared: Shared,
     thread: Mutex<Option<JoinHandle<()>>>,
     /// スレッドを起動できなかったときに、その場で書くためのもの。
-    library: Arc<Library>,
+    storage: EditorStorage,
     item_id: i64,
     threaded: bool,
     /// 下書きを置かない（レシピの見本のモード。M14 段 7）。
@@ -66,12 +65,12 @@ pub(super) struct Autosave {
 impl Autosave {
     /// アイテム `item_id` の下書きを置くスレッドを起動する（間隔は `interval`）。スレッドを起動できなければ、要求したときにその場で
     /// 書く。
-    pub(super) fn start(library: Arc<Library>, item_id: i64, interval: Duration) -> Self {
+    pub(super) fn start(storage: EditorStorage, item_id: i64, interval: Duration) -> Self {
         let shared: Shared = Arc::new((Mutex::new(Queue::default()), Condvar::new()));
-        let (worker, lib) = (shared.clone(), library.clone());
+        let (worker, st) = (shared.clone(), storage.clone());
         let thread = std::thread::Builder::new()
             .name("kura-edit-draft".into())
-            .spawn(move || run(&worker, &lib, item_id, interval))
+            .spawn(move || run(&worker, &st, item_id, interval))
             .map_err(
                 |err| tracing::warn!(%err, "下書きのスレッドを起動できません（その場で書きます）"),
             )
@@ -80,18 +79,18 @@ impl Autosave {
             shared,
             threaded: thread.is_some(),
             thread: Mutex::new(thread),
-            library,
+            storage,
             item_id,
             off: false,
         }
     }
 
     /// 下書きを置かないもの（レシピの見本のモード：見本のアイテムの下書きに触れない。スレッドは起動しない）。
-    pub(super) fn off(library: Arc<Library>, item_id: i64) -> Self {
+    pub(super) fn off(storage: EditorStorage, item_id: i64) -> Self {
         Self {
             shared: Arc::new((Mutex::new(Queue::default()), Condvar::new())),
             thread: Mutex::new(None),
-            library,
+            storage,
             item_id,
             threaded: false,
             off: true,
@@ -113,7 +112,7 @@ impl Autosave {
             return;
         }
         if !self.threaded {
-            let _ = write(&self.library, self.item_id, job);
+            let _ = write(&self.storage, self.item_id, job);
             return;
         }
         let mut q = self.lock();
@@ -128,7 +127,7 @@ impl Autosave {
             return false;
         }
         if !self.threaded {
-            return write(&self.library, self.item_id, job).is_ok();
+            return write(&self.storage, self.item_id, job).is_ok();
         }
         let mut q = self.lock();
         if q.stop {
@@ -221,7 +220,7 @@ impl Drop for Autosave {
     }
 }
 
-fn run(shared: &Shared, library: &Library, item_id: i64, interval: Duration) {
+fn run(shared: &Shared, storage: &EditorStorage, item_id: i64, interval: Duration) {
     struct ExitGuard<'a>(&'a Shared);
     impl Drop for ExitGuard<'_> {
         fn drop(&mut self) {
@@ -258,7 +257,7 @@ fn run(shared: &Shared, library: &Library, item_id: i64, interval: Duration) {
             }
         };
         let ok = if let Some(job) = job {
-            write(library, item_id, job).is_ok()
+            write(storage, item_id, job).is_ok()
         } else {
             false
         };
@@ -271,15 +270,15 @@ fn run(shared: &Shared, library: &Library, item_id: i64, interval: Duration) {
     }
 }
 
-fn write(library: &Library, item_id: i64, job: DraftJob) -> kura_core::Result<()> {
+fn write(storage: &EditorStorage, item_id: i64, job: DraftJob) -> kura_core::Result<()> {
     let started = Instant::now();
     let r = match job {
         DraftJob::Put {
             snapshot,
             base,
             after_job,
-        } => drafts::save_in(library, item_id, &snapshot.to_graph(), base, after_job).map(|_| ()),
-        DraftJob::Discard => drafts::discard_in(library, item_id).map(|_| ()),
+        } => storage.save_draft(item_id, &snapshot.to_graph(), base, after_job),
+        DraftJob::Discard => storage.discard_draft(item_id).map(|_| ()),
     };
     match &r {
         Ok(()) => tracing::debug!(
@@ -295,6 +294,8 @@ fn write(library: &Library, item_id: i64, job: DraftJob) -> kura_core::Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kura_core::edit::drafts;
+    use kura_core::library::Library;
     use kura_engine::session::{EditSession, HistoryLimits};
     use kura_engine::{Digest, Engine, Graph};
 
@@ -349,7 +350,7 @@ mod tests {
                 .unwrap()
                 .root
         };
-        let autosave = Autosave::start(library.clone(), item, Duration::from_secs(3600));
+        let autosave = Autosave::start(library.editor_storage(), item, Duration::from_secs(3600));
         assert!(autosave.threaded);
         // 1 回目はすぐ置く
         autosave.request(put(1));
@@ -408,7 +409,7 @@ mod tests {
             .unwrap()
             .root;
         let autosave = Arc::new(Autosave::start(
-            library.clone(),
+            library.editor_storage(),
             item,
             Duration::from_secs(3600),
         ));

@@ -1,5 +1,5 @@
 import glass from '../../../components/glass/glass.module.css';
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
 import styles from '../Editor.module.css';
 import { useEditorStore } from '../editorStore';
 import {
@@ -12,7 +12,7 @@ import {
 import { LayerEditorBody } from './LayerEditorBody';
 import { findLayer } from './layerTransform';
 
-const t = ja.editor;
+const t = editor;
 
 /**
  * 案 L4 フローティング・ガラス編集パネルの外側配置シェル（M22 段 6・M25 段 5 で内側本体を `LayerEditorBody` へ分離）。

@@ -1,7 +1,8 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
+import { nearDup } from '../../i18n/ja/workflows/nearDup';
 import { useSidebarStore } from '../../stores/sidebarStore';
 import { useViewStore } from '../../stores/viewStore';
 import { ACTION_ATTR, Sidebar } from './Sidebar';
@@ -47,10 +48,10 @@ describe('Sidebar キーボード操作（M28-1）', () => {
 
   it('↑↓ で「未整理を仕分ける」を通過しても即起動せずフォーカスだけ移る', () => {
     render(<Sidebar />);
-    const tagsButton = screen.getByRole('button', { name: ja.sidebar.tags });
-    const triageButton = screen.getByRole('button', { name: ja.triage.sidebarEntry });
-    const nearDupButton = screen.getByRole('button', { name: ja.nearDup.sidebarEntry });
-    const randomButton = screen.getByRole('button', { name: ja.sidebar.random });
+    const tagsButton = screen.getByRole('button', { name: jaLibrary.sidebar.tags });
+    const triageButton = screen.getByRole('button', { name: jaLibrary.triage.sidebarEntry });
+    const nearDupButton = screen.getByRole('button', { name: nearDup.sidebarEntry });
+    const randomButton = screen.getByRole('button', { name: jaLibrary.sidebar.random });
 
     expect(triageButton).toHaveAttribute(ACTION_ATTR, 'true');
     expect(nearDupButton).toHaveAttribute(ACTION_ATTR, 'true');

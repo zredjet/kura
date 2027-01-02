@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../i18n/ja';
+import { exportOptions, presetSheet } from '../../i18n/ja/workflows/export';
 import type { ExportPresetDto } from '../../ipc/export';
 import { previewExportNames } from '../../ipc/export';
 import { setProjectSettings } from '../../ipc/projects';
@@ -55,11 +55,11 @@ describe('持ち出しの設定のシート', () => {
   it('使っている素材すべてで見本を作り（「ほか N 件」は全体から）、保存する', async () => {
     openPresetSheet(5);
     render(<PresetSheet />);
-    expect(await screen.findByText(ja.presetSheet.title('My Game'))).toBeInTheDocument();
-    expect(await screen.findByText(ja.exportOptions.previewMore('74'))).toBeInTheDocument();
+    expect(await screen.findByText(presetSheet.title('My Game'))).toBeInTheDocument();
+    expect(await screen.findByText(exportOptions.previewMore('74'))).toBeInTheDocument();
     expect(vi.mocked(previewExportNames).mock.calls[0]?.[0]).toHaveLength(80);
-    fireEvent.click(screen.getByRole('button', { name: ja.exportOptions.styles.pascal }));
-    fireEvent.click(screen.getByRole('button', { name: ja.presetSheet.save }));
+    fireEvent.click(screen.getByRole('button', { name: exportOptions.styles.pascal }));
+    fireEvent.click(screen.getByRole('button', { name: presetSheet.save }));
     await waitFor(() =>
       expect(setProjectSettings).toHaveBeenCalledWith(5, {
         ...godot,

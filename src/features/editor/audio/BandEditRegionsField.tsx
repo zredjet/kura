@@ -1,7 +1,7 @@
 import { useState } from 'react';
 
 import { Select } from '../../../components/Select/Select';
-import { ja } from '../../../i18n/ja';
+import { editorAudio } from '../../../i18n/ja/editor/audio';
 import editorStyles from '../Editor.module.css';
 import { useEditorStore } from '../editorStore';
 import styles from './Audio.module.css';
@@ -22,7 +22,7 @@ import {
   patchBandRegionField,
 } from './bandEditMath';
 
-const tb = ja.editor.audio.bandEdit;
+const tb = editorAudio.bandEdit;
 
 function RegionNumberField({
   label,

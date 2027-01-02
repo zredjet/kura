@@ -1,0 +1,17 @@
+[package]
+name = "kura-fs-os"
+description = "OS 固有 POSIX ファイル記述子・open フラグ・パス別名正規化の std 専用隔離クレート（ADR-305）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

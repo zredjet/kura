@@ -3,7 +3,8 @@ import { type KeyboardEvent, type MouseEvent, useEffect, useMemo, useRef, useSta
 
 import { type MenuEntry, openMenuAt, openMenuBelow } from '../../components/Menu/menuStore';
 import { SearchIcon } from '../../components/icons/SearchIcon';
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
+import { jaLibrary } from '../../i18n/ja/library';
 import { listTags, type TagListEntryDto } from '../../ipc/tags';
 import { formatCount } from '../../lib/format';
 import { notify } from '../../stores/noticeStore';
@@ -13,7 +14,7 @@ import { openTagDialog } from './tagDialogStore';
 import { tagRows } from './tagRows';
 import styles from './TagsView.module.css';
 
-const t = ja.tagsView;
+const t = jaApp.tagsView;
 
 /** 行の高さ（見出し・タグ）。 */
 const HEADING_HEIGHT = 36;
@@ -41,7 +42,7 @@ export function usageText(entry: TagListEntryDto): string {
   }
   const parts: string[] = [];
   if (entry.items > 0) {
-    parts.push(ja.library.itemCount(formatCount(entry.items)));
+    parts.push(jaLibrary.library.itemCount(formatCount(entry.items)));
     parts.push(t.sources(formatCount(entry.auto), formatCount(entry.items - entry.auto)));
   }
   if (entry.units > 0) {

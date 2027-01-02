@@ -8,7 +8,8 @@ import { InfoIcon } from '../../components/icons/InfoIcon';
 import { Select } from '../../components/Select/Select';
 import { Switch } from '../../components/Switch/Switch';
 import { TagInput } from '../../components/TagInput/TagInput';
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
+import { importJa } from '../../i18n/ja/workflows/downloads';
 import type { DuplicatePolicyDto } from '../../ipc/import';
 import { foldersTree } from '../../ipc/folders';
 import type { ImportPreviewDto } from '../../ipc/import';
@@ -25,7 +26,7 @@ import {
 } from './describe';
 import styles from './ImportSheet.module.css';
 
-const t = ja.import;
+const t = importJa;
 
 /** 取り込みシート（Import.dc.html）。ドロップ・選択のあと、確認中から表示する。 */
 export function ImportSheet() {
@@ -78,7 +79,7 @@ function Message({
         </div>
       </header>
       <footer className={styles.actions}>
-        <Button onClick={onClose}>{ja.common.close}</Button>
+        <Button onClick={onClose}>{jaApp.common.close}</Button>
       </footer>
     </>
   );
@@ -244,7 +245,7 @@ function SheetBody({ titleId, preview }: { titleId: string; preview: ImportPrevi
       )}
 
       <footer className={styles.actions}>
-        <Button onClick={close}>{ja.common.cancel}</Button>
+        <Button onClick={close}>{jaApp.common.cancel}</Button>
         <Button variant="primary" onClick={() => void onConfirm()} disabled={busy}>
           {confirmLabel(preview)}
         </Button>

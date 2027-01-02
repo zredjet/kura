@@ -7,7 +7,7 @@ import { FolderIcon } from '../../components/icons/FolderIcon';
 import { LibraryIcon } from '../../components/icons/LibraryIcon';
 import { PinIcon } from '../../components/icons/PinIcon';
 import { WarningIcon } from '../../components/icons/WarningIcon';
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
 import { pickExistingLibrary, pickNewLibraryLocation } from '../../ipc/dialogs';
 import {
   checkLocation,
@@ -25,7 +25,7 @@ import { runWithSwitchLock } from '../sidebar/LibrarySwitcher';
 import { type OpenFailure, openFailure, openFailureOf } from './openFailure';
 import styles from './Welcome.module.css';
 
-const t = ja.welcome;
+const t = jaApp.welcome;
 
 /** 開けなかった理由（見出しと説明。場所が分かれば場所も）。 */
 function Failure({ failure, path }: { failure: OpenFailure; path?: string | null }) {
@@ -36,7 +36,7 @@ function Failure({ failure, path }: { failure: OpenFailure; path?: string | null
         {failure.title}
       </p>
       {failure.detail && <p className={styles.failureDetail}>{failure.detail}</p>}
-      {path && <p className={styles.failurePath}>{ja.libraryOpen.place(path)}</p>}
+      {path && <p className={styles.failurePath}>{jaApp.libraryOpen.place(path)}</p>}
     </div>
   );
 }

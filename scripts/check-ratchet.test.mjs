@@ -415,5 +415,284 @@ describe('evaluateRatchet & computeRatchetDown (R1〜R7 統合)', () => {
     expect(
       violations.some((v) => v.rule === 'R6' && v.path === 'crates/kura-editor-runtime/Cargo.toml'),
     ).toBe(true);
+
+    // R6 回帰: kura-editor-runtime の [dependencies] に rusqlite を戻すと R6 違反、[dev-dependencies] は許可
+    const rusqliteProdRes = evaluateRatchet(
+      {
+        'docs/decisions.md': decisions,
+        'crates/kura-editor-runtime/Cargo.toml':
+          '[dependencies]\nrusqlite.workspace = true\n[dev-dependencies]\n',
+      },
+      baselines,
+      { waivers: [] },
+      '2027-01-02',
+    );
+    expect(
+      rusqliteProdRes.violations.some(
+        (v) => v.rule === 'R6' && v.path === 'crates/kura-editor-runtime/Cargo.toml',
+      ),
+    ).toBe(true);
+    const rusqliteDevRes = evaluateRatchet(
+      {
+        'docs/decisions.md': decisions,
+        'crates/kura-editor-runtime/Cargo.toml':
+          '[dependencies]\nkura-core.workspace = true\n[dev-dependencies]\nrusqlite.workspace = true\n',
+      },
+      baselines,
+      { waivers: [] },
+      '2027-01-02',
+    );
+    expect(rusqliteDevRes.violations.filter((v) => v.rule === 'R6')).toHaveLength(0);
+
+    // R5/R6 回帰: kura-ml-models の target_os = "macos"・kura-core 逆依存、kura-fs-os の外部依存を禁止
+    const leafBoundaryRes = evaluateRatchet(
+      {
+        'docs/decisions.md': decisions,
+        'crates/kura-ml-models/src/bad.rs': '#[cfg(target_os = "macos")] fn x() {}\n',
+        'crates/kura-ml-models/Cargo.toml': '[dependencies]\nkura-core.workspace = true\n',
+        'crates/kura-fs-os/Cargo.toml': '[dependencies]\nlibc = "0.2"\n',
+      },
+      baselines,
+      { waivers: [] },
+      '2027-01-02',
+    );
+    expect(
+      leafBoundaryRes.violations.some(
+        (v) => v.rule === 'R5' && v.path === 'crates/kura-ml-models/src/bad.rs',
+      ),
+    ).toBe(true);
+    expect(
+      leafBoundaryRes.violations.some(
+        (v) => v.rule === 'R6' && v.path === 'crates/kura-ml-models/Cargo.toml',
+      ),
+    ).toBe(true);
+    expect(
+      leafBoundaryRes.violations.some(
+        (v) => v.rule === 'R6' && v.path === 'crates/kura-fs-os/Cargo.toml',
+      ),
+    ).toBe(true);
+  });
+
+  it('R9: レガシー巨大文書 5 本の行数・バイト数純増を禁止し、computeRatchetDown で安全保持・縮小する', () => {
+    const decisions = '| ADR-296 | old |\n';
+    const docBody = '# Legacy\nline 2\n';
+    const docStuffedSameLines = '# Legacy\nline 2 plus extra bytes on same line\n';
+    const docShrunk = '# Legacy\n';
+
+    const baselines = {
+      ...baseEmpty,
+      decisionsFreeze: { sha256: sha256Lf(decisions), maxLegacyAdr: 296 },
+      legacyDocLimits: {
+        'docs/architecture.md': { lines: 2, bytes: Buffer.byteLength(docBody, 'utf8') },
+        'docs/data-model.md': { lines: 2, bytes: Buffer.byteLength(docBody, 'utf8') },
+        'docs/design.md': { lines: 2, bytes: Buffer.byteLength(docBody, 'utf8') },
+        'docs/editing.md': { lines: 2, bytes: Buffer.byteLength(docBody, 'utf8') },
+        'docs/roadmap.md': { lines: 2, bytes: Buffer.byteLength(docBody, 'utf8') },
+      },
+    };
+
+    // 同一行数でもバイト数が増えたら R9 違反
+    const stuffedRes = evaluateRatchet(
+      {
+        'docs/decisions.md': decisions,
+        'docs/architecture.md': docBody,
+        'docs/data-model.md': docBody,
+        'docs/design.md': docBody,
+        'docs/editing.md': docBody,
+        'docs/roadmap.md': docStuffedSameLines,
+      },
+      baselines,
+      { waivers: [] },
+      '2027-01-02',
+    );
+    expect(stuffedRes.violations.filter((v) => v.rule === 'R9').map((v) => v.path)).toEqual([
+      'docs/roadmap.md',
+    ]);
+
+    // 縮小時は違反なしで computeRatchetDown が legacyDocLimits を消さずに縮小更新する
+    const shrunkRes = evaluateRatchet(
+      {
+        'docs/decisions.md': decisions,
+        'docs/architecture.md': docBody,
+        'docs/data-model.md': docBody,
+        'docs/design.md': docBody,
+        'docs/editing.md': docBody,
+        'docs/roadmap.md': docShrunk,
+      },
+      baselines,
+      { waivers: [] },
+      '2027-01-02',
+    );
+    expect(shrunkRes.violations).toHaveLength(0);
+    const next = computeRatchetDown(baselines, shrunkRes.measured);
+    expect(next.legacyDocLimits['docs/roadmap.md']).toEqual({
+      lines: 1,
+      bytes: Buffer.byteLength(docShrunk, 'utf8'),
+    });
+    expect(Object.keys(next.legacyDocLimits)).toHaveLength(5);
+
+    // legacyDocLimits 欠落は R9 違反（フェイルクローズ）
+    const missingRes = evaluateRatchet(
+      { 'docs/decisions.md': decisions, 'docs/roadmap.md': docBody },
+      { ...baseEmpty, decisionsFreeze: baselines.decisionsFreeze },
+      { waivers: [] },
+      '2027-01-02',
+    );
+    expect(missingRes.violations.some((v) => v.rule === 'R9')).toBe(true);
+
+    // R9 の 5 本のうち 1 エントリだけ削った場合も R9 違反
+    const partialLimits = { ...baselines.legacyDocLimits };
+    delete partialLimits['docs/design.md'];
+    const partialRes = evaluateRatchet(
+      {
+        'docs/decisions.md': decisions,
+        'docs/architecture.md': docBody,
+        'docs/data-model.md': docBody,
+        'docs/editing.md': docBody,
+        'docs/roadmap.md': docBody,
+      },
+      { ...baselines, legacyDocLimits: partialLimits },
+      { waivers: [] },
+      '2027-01-02',
+    );
+    expect(partialRes.violations.some((v) => v.rule === 'R9' && v.path === 'docs/design.md')).toBe(
+      true,
+    );
+
+    // R9 waiver は maxLines と maxBytes 両方必須（スカラー maxValue によるバイト詰め抜け道を拒否）
+    const badWaiverRes = evaluateRatchet(
+      {
+        'docs/decisions.md': decisions,
+        'docs/architecture.md': docBody,
+        'docs/data-model.md': docBody,
+        'docs/design.md': docBody,
+        'docs/editing.md': docBody,
+        'docs/roadmap.md': docStuffedSameLines,
+      },
+      baselines,
+      {
+        waivers: [
+          {
+            rule: 'R9',
+            path: 'docs/roadmap.md',
+            reason: 'bad scalar waiver',
+            expiresAt: '2027-01-10',
+            maxValue: 5,
+          },
+        ],
+      },
+      '2027-01-02',
+    );
+    expect(badWaiverRes.violations.some((v) => v.rule === 'WAIVER')).toBe(true);
+    expect(badWaiverRes.violations.some((v) => v.rule === 'R9')).toBe(true);
+
+    const goodWaiverRes = evaluateRatchet(
+      {
+        'docs/decisions.md': decisions,
+        'docs/architecture.md': docBody,
+        'docs/data-model.md': docBody,
+        'docs/design.md': docBody,
+        'docs/editing.md': docBody,
+        'docs/roadmap.md': docStuffedSameLines,
+      },
+      baselines,
+      {
+        waivers: [
+          {
+            rule: 'R9',
+            path: 'docs/roadmap.md',
+            reason: 'explicit lines+bytes waiver',
+            expiresAt: '2027-01-10',
+            maxLines: 2,
+            maxBytes: Buffer.byteLength(docStuffedSameLines, 'utf8'),
+          },
+        ],
+      },
+      '2027-01-02',
+    );
+    expect(goodWaiverRes.violations).toHaveLength(0);
+  });
+
+  it('Phase 3 tri-review 回帰: R5(全target_os/vendor)・R6(ルートドット/workspace別名/forbid(unsafe_code))・R8(.library/#[path]/inline mod)', () => {
+    const decisions = '| ADR-296 | old |\n';
+    const baselines = {
+      ...baseEmpty,
+      coreMacosCfg: {},
+      editorRuntimeCoreCoupling: {},
+      decisionsFreeze: { sha256: sha256Lf(decisions), maxLegacyAdr: 296 },
+    };
+
+    // R5: target_os = "linux" / エスケープ / target_vendor を検出し、feature = "target_os" は誤検出しない
+    const r5Res = evaluateRatchet(
+      {
+        'docs/decisions.md': decisions,
+        'crates/kura-ml-models/src/linux_cfg.rs': '#[cfg(target_os = "linux")] fn a() {}\n',
+        'crates/kura-core/src/escaped.rs': '#[cfg(target_os = "\\x6dacos")] fn b() {}\n',
+        'crates/kura-core/src/vendor.rs': '#[cfg(target_vendor = "apple")] fn c() {}\n',
+        'crates/kura-core/src/ok_feat.rs': '#[cfg(feature = "target_os")] fn ok() {}\n',
+      },
+      baselines,
+      { waivers: [] },
+      '2027-01-02',
+    );
+    expect(r5Res.violations.filter((v) => v.rule === 'R5').map((v) => v.path)).toEqual([
+      'crates/kura-core/src/escaped.rs',
+      'crates/kura-core/src/vendor.rs',
+      'crates/kura-ml-models/src/linux_cfg.rs',
+    ]);
+
+    // R6: ルートドット依存・workspace.dependencies リネーム継承・forbid(unsafe_code) 欠落をすべて検出
+    const r6Res = evaluateRatchet(
+      {
+        'docs/decisions.md': decisions,
+        'Cargo.toml':
+          '[workspace.dependencies]\nsql = { package = "rusqlite", version = "0.40" }\n',
+        'crates/kura-fs-os/Cargo.toml':
+          'dependencies.serde.workspace = true\n[package]\nname = "kura-fs-os"\n',
+        'crates/kura-ml-models/Cargo.toml': '[dependencies]\nsql.workspace = true\n',
+        'crates/kura-core/src/lib.rs': 'pub mod db;\n',
+        'crates/kura-ml-models/src/lib.rs': '#![forbid(unsafe_code)]\n',
+        'crates/kura-editor-runtime/src/lib.rs': '#![forbid(unsafe_code)]\n',
+      },
+      baselines,
+      { waivers: [] },
+      '2027-01-02',
+    );
+    expect(r6Res.violations.filter((v) => v.rule === 'R6').map((v) => v.path)).toEqual([
+      'crates/kura-fs-os/Cargo.toml',
+      'crates/kura-ml-models/Cargo.toml',
+      'crates/kura-core/src/lib.rs',
+    ]);
+
+    // R8: session.library() 迂回・#[path] モジュール・インライン mod 内サブモジュールを検出し #[cfg(test)] 専用のみ除外
+    const r8Res = evaluateRatchet(
+      {
+        'docs/decisions.md': decisions,
+        'crates/kura-editor-runtime/src/lib.rs': [
+          '#![forbid(unsafe_code)]',
+          '#[path = "persistence.rs"]',
+          'mod store;',
+          'mod nested { mod inner; }',
+          'mod raw_escape;',
+          '#[cfg(test)]',
+          '#[path = "test_only_helper.rs"]',
+          'mod only_tests;',
+        ].join('\n'),
+        'crates/kura-editor-runtime/src/persistence.rs': 'pub fn a(s: &S) { let _ = s.db(); }\n',
+        'crates/kura-editor-runtime/src/nested/inner.rs': 'pub fn b(c: &Connection) {}\n',
+        'crates/kura-editor-runtime/src/raw_escape.rs':
+          'pub fn c(s: &S) { let _ = s.library().layout(); }\n',
+        'crates/kura-editor-runtime/src/test_only_helper.rs':
+          'pub fn t(s: &S) { let _ = s.library().db(); }\n',
+      },
+      baselines,
+      { waivers: [] },
+      '2027-01-02',
+    );
+    expect(r8Res.violations.filter((v) => v.rule === 'R8').map((v) => v.path)).toEqual([
+      'crates/kura-editor-runtime/src/nested/inner.rs',
+      'crates/kura-editor-runtime/src/persistence.rs',
+      'crates/kura-editor-runtime/src/raw_escape.rs',
+    ]);
   });
 });

@@ -2,7 +2,7 @@ import { homeDir } from '@tauri-apps/api/path';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
 import { pickExistingLibrary } from '../../ipc/dialogs';
 import {
   checkLocation,
@@ -101,7 +101,7 @@ describe('Welcome（ライブラリを開けなかったとき。M11）', () => 
     });
     render(<Welcome />);
     const alert = await screen.findByRole('alert');
-    expect(alert).toHaveTextContent(ja.libraryOpen.failure.NoSpace);
+    expect(alert).toHaveTextContent(jaApp.libraryOpen.failure.NoSpace);
     expect(alert).toHaveTextContent(message);
     expect(alert).toHaveTextContent('~/Pictures/L.kuralib');
     expect(screen.queryByText(/前回のライブラリが見つかりません/)).toBeNull();
@@ -122,7 +122,7 @@ describe('Welcome（ライブラリを開けなかったとき。M11）', () => 
     render(<Welcome />);
     fireEvent.click(await screen.findByRole('button', { name: 'このライブラリを開く' }));
     const alert = await screen.findByRole('alert');
-    expect(alert).toHaveTextContent(ja.libraryOpen.failure.LibraryTooNew);
+    expect(alert).toHaveTextContent(jaApp.libraryOpen.failure.LibraryTooNew);
     expect(alert).toHaveTextContent('スキーマ 12');
   });
 });
@@ -163,8 +163,8 @@ describe('Welcome（ほかのアプリが開いているライブラリ。M12）
     render(<Welcome />);
     fireEvent.click(await screen.findByRole('button', { name: 'このライブラリを開く' }));
     const alert = await screen.findByRole('alert');
-    expect(alert).toHaveTextContent(ja.libraryOpen.failure.LibraryInUse);
-    expect(alert).toHaveTextContent(ja.libraryOpen.inUseDetail);
+    expect(alert).toHaveTextContent(jaApp.libraryOpen.failure.LibraryInUse);
+    expect(alert).toHaveTextContent(jaApp.libraryOpen.inUseDetail);
   });
 });
 
@@ -205,20 +205,20 @@ describe('Welcome（最近使ったライブラリ。FR-SYS-04）', () => {
     render(<Welcome />);
     expect(await screen.findByText('Work')).toBeInTheDocument();
     expect(screen.getByText('~/Work.kuralib')).toBeInTheDocument();
-    expect(screen.getByText(ja.welcome.missingBadge)).toBeInTheDocument();
+    expect(screen.getByText(jaApp.welcome.missingBadge)).toBeInTheDocument();
 
     // 不在ライブラリをクリックすると最新状態を再確認し、依然不在なら openLibrary を呼ばず通知を出す
     vi.mocked(listRecentLibraries).mockResolvedValueOnce(recents);
     fireEvent.click(screen.getByText('Old').closest('button')!);
-    expect(await screen.findByRole('alert')).toHaveTextContent(ja.welcome.missingNotice('Old'));
+    expect(await screen.findByRole('alert')).toHaveTextContent(jaApp.welcome.missingNotice('Old'));
     expect(openLibrary).not.toHaveBeenCalled();
 
     // ピン解除・履歴削除
-    fireEvent.click(screen.getByRole('button', { name: ja.welcome.unpin('Work') }));
+    fireEvent.click(screen.getByRole('button', { name: jaApp.welcome.unpin('Work') }));
     await waitFor(() =>
       expect(pinRecentLibrary).toHaveBeenCalledWith('/Users/me/Work.kuralib', false),
     );
-    fireEvent.click(screen.getByRole('button', { name: ja.welcome.removeRecent('Old') }));
+    fireEvent.click(screen.getByRole('button', { name: jaApp.welcome.removeRecent('Old') }));
     await waitFor(() =>
       expect(removeRecentLibrary).toHaveBeenCalledWith('/Volumes/Missing/Old.kuralib'),
     );
@@ -256,11 +256,11 @@ describe('Welcome（最近使ったライブラリ。FR-SYS-04）', () => {
     try {
       render(<Welcome />);
       expect(await screen.findByText('Photo')).toBeInTheDocument();
-      expect(screen.getByText(ja.welcome.missingBadge)).toBeInTheDocument();
+      expect(screen.getByText(jaApp.welcome.missingBadge)).toBeInTheDocument();
 
       // ウインドウ復帰（focus）で最新状態を再取得し、不在バッジが消える
       fireEvent.focus(window);
-      await waitFor(() => expect(screen.queryByText(ja.welcome.missingBadge)).toBeNull());
+      await waitFor(() => expect(screen.queryByText(jaApp.welcome.missingBadge)).toBeNull());
 
       fireEvent.click(screen.getByText('Photo').closest('button')!);
       await waitFor(() => expect(openLibrary).toHaveBeenCalledWith('/Volumes/SSD/Photo.kuralib'));
@@ -279,7 +279,7 @@ describe('Welcome（最近使ったライブラリ。FR-SYS-04）', () => {
     );
 
     render(<Welcome />);
-    const btn = screen.getByRole('button', { name: ja.welcome.openExisting });
+    const btn = screen.getByRole('button', { name: jaApp.welcome.openExisting });
     fireEvent.click(btn);
     fireEvent.click(btn);
     await waitFor(() => expect(pickExistingLibrary).toHaveBeenCalledTimes(1));

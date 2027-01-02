@@ -2,7 +2,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import { createElement } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import { queryParse } from '../../ipc/search';
 import { useViewStore } from '../../stores/viewStore';
 import { EmptyView, emptyMessage } from './EmptyView';
@@ -17,13 +17,13 @@ vi.mock('../../ipc/search', () => ({
   })),
 }));
 
-const t = ja.library.emptyView;
+const t = jaLibrary.library.emptyView;
 
 describe('emptyMessage', () => {
   it('一覧の種類ごとに言い分け、すべてはドロップと ⌘O の案内', () => {
     expect(emptyMessage({ kind: 'all' }, false)).toEqual({
-      title: ja.library.emptyTitle,
-      hint: ja.library.emptyHint,
+      title: jaLibrary.library.emptyTitle,
+      hint: jaLibrary.library.emptyHint,
     });
     expect(emptyMessage({ kind: 'recent' }, false).title).toBe(t.recent);
     expect(emptyMessage({ kind: 'untagged' }, false).title).toBe(t.untagged);

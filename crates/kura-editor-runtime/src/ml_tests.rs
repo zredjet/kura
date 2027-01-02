@@ -535,7 +535,7 @@ impl M26Env {
 
     fn env(&self) -> EditorEnv<'_> {
         EditorEnv {
-            library: &self.lib,
+            storage: self.lib.editor_storage(),
             jobs: &self.jobs,
             engine: &self.engine,
         }
@@ -1942,7 +1942,7 @@ fn e92_6_lock_free_worker_superseded_canceled_empty_zero_writes() {
     let eng_bg = env.engine.clone();
     let handle = std::thread::spawn(move || {
         let e = EditorEnv {
-            library: &lib_bg,
+            storage: lib_bg.editor_storage(),
             jobs: &jobs_bg,
             engine: &eng_bg,
         };
@@ -1996,7 +1996,7 @@ fn e92_6_lock_free_worker_superseded_canceled_empty_zero_writes() {
     let eng_bg = env.engine.clone();
     let handle = std::thread::spawn(move || {
         let e = EditorEnv {
-            library: &lib_bg,
+            storage: lib_bg.editor_storage(),
             jobs: &jobs_bg,
             engine: &eng_bg,
         };
@@ -2037,7 +2037,7 @@ fn e92_6_lock_free_worker_superseded_canceled_empty_zero_writes() {
     let eng_bg = env.engine.clone();
     let handle = std::thread::spawn(move || {
         let e = EditorEnv {
-            library: &lib_bg,
+            storage: lib_bg.editor_storage(),
             jobs: &jobs_bg,
             engine: &eng_bg,
         };
@@ -3186,7 +3186,7 @@ fn e92_reg_minor_phase3_to_phase4_gap_superseded_rolls_back_registered_ml_asset(
         assert_eq!(ml_mid, 1, "フック時点で register_png は完了している");
         // Phase 4 の State ロック再取得より前に文書 rev を進めて Superseded を強制誘発する
         let eenv = EditorEnv {
-            library: &lib_for_hook,
+            storage: lib_for_hook.editor_storage(),
             jobs: &jobs_for_hook,
             engine: &engine_for_hook,
         };
@@ -3459,7 +3459,7 @@ fn e94_cross_env_os_independent_1bit_determinism_without_vision() {
     );
     jobs_b.start().unwrap();
     let eenv_b = EditorEnv {
-        library: &lib_b,
+        storage: lib_b.editor_storage(),
         jobs: &jobs_b,
         engine: &engine_b,
     };
@@ -4809,7 +4809,7 @@ fn ml_inpaint_budget_and_arbiter_lock_order() {
     let sid_bg = sid.clone();
     let h = std::thread::spawn(move || {
         let e = EditorEnv {
-            library: &lib,
+            storage: lib.editor_storage(),
             jobs: &jobs,
             engine: &engine,
         };
@@ -4851,7 +4851,7 @@ fn ml_inpaint_op_id_cancel_isolation() {
     let sid_bg = sid.clone();
     let h = std::thread::spawn(move || {
         let e = EditorEnv {
-            library: &lib,
+            storage: lib.editor_storage(),
             jobs: &jobs,
             engine: &engine,
         };
@@ -6392,7 +6392,7 @@ fn m32b4_tri_review_editor_regressions() {
     );
     jobs.start().unwrap();
     let eenv = EditorEnv {
-        library: &lib,
+        storage: lib.editor_storage(),
         jobs: &jobs,
         engine: &engine,
     };

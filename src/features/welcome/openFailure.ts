@@ -1,8 +1,8 @@
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
 import type { AppError } from '../../ipc/library';
 import { isIpcError } from '../../ipc/result';
 
-const t = ja.libraryOpen.failure;
+const t = jaApp.libraryOpen.failure;
 
 /** ライブラリを開けなかった理由の表示（見出しと説明）。 */
 export interface OpenFailure {
@@ -29,7 +29,7 @@ export function openFailure(error: Pick<AppError, 'code' | 'message'>): OpenFail
       return { title: t[error.code], detail: error.message };
     // Rust の message は見出しと同じ言葉で始まるので、説明は決まった文にする
     case 'LibraryInUse':
-      return { title: t.LibraryInUse, detail: ja.libraryOpen.inUseDetail };
+      return { title: t.LibraryInUse, detail: jaApp.libraryOpen.inUseDetail };
     default:
       return { title: t.other, detail: error.message };
   }

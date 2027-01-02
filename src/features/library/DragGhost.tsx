@@ -1,4 +1,4 @@
-import { ja } from '../../i18n/ja';
+import { dragOut } from '../../i18n/ja/workflows/export';
 import { useViewStore } from '../../stores/viewStore';
 import { effectiveTarget, useProjectStore } from '../projects/projectStore';
 import { useDragStore } from './dragState';
@@ -23,8 +23,8 @@ export function DragGhost() {
   const hint =
     payload.kind === 'entries' && target === null && !trash
       ? project
-        ? ja.dragOut.hint(project.name)
-        : ja.dragOut.hintPlain
+        ? dragOut.hint(project.name)
+        : dragOut.hintPlain
       : null;
   return (
     <div

@@ -10,7 +10,9 @@ import { PauseIcon } from '../../components/icons/PauseIcon';
 import { PenIcon } from '../../components/icons/PenIcon';
 import { PlayIcon } from '../../components/icons/PlayIcon';
 import { ProgressBar } from '../../components/ProgressBar/ProgressBar';
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
+import { exporting as ja_exporting, savingJob } from '../../i18n/ja/workflows/export';
+import { batch as ja_batch } from '../../i18n/ja/workflows/recipes';
 import { parseExportResult } from '../../ipc/export';
 import { cancelJob, pauseJob, resumeJob } from '../../ipc/jobs';
 import type { JobProgress } from '../../ipc/jobs';
@@ -42,7 +44,7 @@ import {
 const AUTO_HIDE_MS = 6000;
 const AUTO_HIDE_EXPORT_MS = 15000;
 
-const t = ja.progress;
+const t = jaApp.progress;
 
 /** 一時停止・再開・中止をジョブに送る（ほかの操作なら偽）。 */
 function controlJob(id: number, action: ProgressAction): boolean {
@@ -134,7 +136,7 @@ function BatchCapsule({ job }: { job: BatchJob }) {
   };
   return (
     <Capsule
-      label={ja.batch.capsuleLabel}
+      label={ja_batch.capsuleLabel}
       icon={<RecipeIcon size={18} />}
       view={batchProgressView(job)}
       onAction={run}
@@ -146,7 +148,7 @@ function BatchCapsule({ job }: { job: BatchJob }) {
 function SaveCapsule({ job }: { job: SaveJob }) {
   return (
     <Capsule
-      label={ja.savingJob.label}
+      label={savingJob.label}
       icon={<PenIcon size={18} />}
       view={saveProgressView(job)}
       onAction={(action) => controlJob(job.id, action)}
@@ -172,7 +174,7 @@ function ImportCapsule({ job }: { job: JobProgress }) {
   };
   return (
     <Capsule
-      label={exporting ? ja.exporting.label : t.label}
+      label={exporting ? ja_exporting.label : t.label}
       icon={exporting ? <ExportIcon size={18} /> : <ImportIcon size={18} />}
       view={progressView(job)}
       onAction={run}

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 
-import { ja } from '../../i18n/ja';
+import { downloads } from '../../i18n/ja/workflows/downloads';
 import { formatCount } from '../../lib/format';
 import { countJobs, useDownloadsStore } from '../../stores/downloadsStore';
 import { MiniPlayer } from '../player/MiniPlayer';
@@ -10,7 +10,7 @@ import styles from './Downloads.module.css';
 import { JobList } from './JobList';
 import { ToolsPanel } from './ToolsPanel';
 
-const t = ja.downloads;
+const t = downloads;
 
 /** ダウンロードとキャプチャの画面（Downloads.dc.html）。 */
 export function DownloadsView() {

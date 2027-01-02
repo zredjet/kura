@@ -2,7 +2,9 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useMenuStore } from '../../components/Menu/menuStore';
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
+import { dragOut } from '../../i18n/ja/workflows/export';
+import { projects } from '../../i18n/ja/workflows/projects';
 import { setDragOutTarget } from '../../ipc/dragout';
 import type { ProjectDto } from '../../ipc/projects';
 import { useViewStore } from '../../stores/viewStore';
@@ -16,7 +18,7 @@ import { usePresetSheetStore } from './presetSheetStore';
 import { projectMenu } from './projectActions';
 import { effectiveTarget, useProjectStore } from './projectStore';
 
-const t = ja.projects;
+const t = projects;
 
 function project(patch: Partial<ProjectDto>): ProjectDto {
   return {
@@ -116,9 +118,11 @@ describe('自動の持ち出し先（登録が 1 つ）', () => {
 describe('見出し・空の案内・持ち出し先', () => {
   it('プロジェクトの一覧の見出しと空の案内、名前と形式に使う持ち出し先', () => {
     expect(viewTitle({ kind: 'project', id: 1 }, [], [], [game])).toBe('My Game');
-    expect(viewTitle({ kind: 'project', id: 9 }, [], [], [game])).toBe(ja.library.projectTitle);
+    expect(viewTitle({ kind: 'project', id: 9 }, [], [], [game])).toBe(
+      jaLibrary.library.projectTitle,
+    );
     expect(emptyMessage({ kind: 'project', id: 1 }, false).title).toBe(
-      ja.library.emptyView.project,
+      jaLibrary.library.emptyView.project,
     );
     expect(effectiveTarget([game, lost], { chosen: null, effective: 1 })).toBe(game);
     expect(effectiveTarget([game], { chosen: null, effective: null })).toBeNull();
@@ -133,16 +137,16 @@ describe('DragGhost', () => {
       target: null,
     });
     const view = render(<DragGhost />);
-    expect(screen.getByText(ja.dragOut.hint('Old'))).toBeInTheDocument();
+    expect(screen.getByText(dragOut.hint('Old'))).toBeInTheDocument();
     useDragStore.setState({ target: { kind: 'playlist', id: 3 } });
     view.rerender(<DragGhost />);
-    expect(screen.queryByText(ja.dragOut.hint('Old'))).toBeNull();
+    expect(screen.queryByText(dragOut.hint('Old'))).toBeNull();
     useProjectStore.setState({ target: { chosen: null, effective: null } });
     useDragStore.setState({ target: null });
     view.rerender(<DragGhost />);
-    expect(screen.getByText(ja.dragOut.hintPlain)).toBeInTheDocument();
+    expect(screen.getByText(dragOut.hintPlain)).toBeInTheDocument();
     useDragStore.setState({ payload: { kind: 'folder', id: 1 } });
     view.rerender(<DragGhost />);
-    expect(screen.queryByText(ja.dragOut.hintPlain)).toBeNull();
+    expect(screen.queryByText(dragOut.hintPlain)).toBeNull();
   });
 });

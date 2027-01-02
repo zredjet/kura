@@ -3,7 +3,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import { ResetIcon } from '../../../components/icons/ResetIcon';
 import { WarningIcon } from '../../../components/icons/WarningIcon';
 import { Switch } from '../../../components/Switch/Switch';
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
 import type { EditLayerSummaryDto, JsonValue } from '../../../ipc/edit';
 import {
   type BackboneUnit,
@@ -32,7 +32,7 @@ import { hasDownstreamGeometryForLayer } from './layerTransform';
 import { isLayerEffectivelyLocked, layerDisplayName } from './layerTree';
 import { MaskThumbnail } from './MaskThumbnail';
 
-const t = ja.editor;
+const t = editor;
 
 function readNum(params: JsonValue | undefined, key: string, fallback: number): number {
   if (!params || typeof params !== 'object' || Array.isArray(params)) return fallback;

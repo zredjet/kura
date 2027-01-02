@@ -3,13 +3,13 @@
  * 失敗があれば閉じるまで残す）。
  */
 
-import { ja } from '../../i18n/ja';
+import { batch } from '../../i18n/ja/workflows/recipes';
 import type { BatchResultDto } from '../../ipc/batch';
 import { formatCount } from '../../lib/format';
 import type { ProgressView } from '../import/progressView';
 import type { BatchJob } from './batchJobsStore';
 
-const t = ja.batch;
+const t = batch;
 
 /** 状態ごとの件数。 */
 export interface BatchCounts {

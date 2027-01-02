@@ -331,7 +331,7 @@ fn editor_save_hash_ext(bytes: &[u8], ext: &str, graph: &Graph) -> [u8; 32] {
     let env = BatchEnv::new();
     let (item, _) = add_item(&env.lib, bytes, ext, "比較");
     let ed = EditorEnv {
-        library: &env.lib,
+        storage: env.lib.editor_storage(),
         jobs: &env.jobs,
         engine: &env.engine,
     };

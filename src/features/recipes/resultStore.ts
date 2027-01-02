@@ -6,7 +6,8 @@
 import { create } from 'zustand';
 
 import { askConfirm } from '../../components/Overlay/overlayStore';
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
+import { batch } from '../../i18n/ja/workflows/recipes';
 import { type BatchResultDto, batchResult, undoBatch } from '../../ipc/batch';
 import { formatCount } from '../../lib/format';
 import { notify } from '../../stores/noticeStore';
@@ -92,7 +93,7 @@ export function retryBatch(result: BatchResultDto): void {
 
 /** ［元に戻す…］：確認してから、元に戻す一括を投入する。 */
 export async function undoFromResult(result: BatchResultDto): Promise<void> {
-  const t = ja.batch;
+  const t = batch;
   const n = formatCount(result.undoAvailable);
   const message =
     result.action.type === 'merge'
@@ -107,6 +108,6 @@ export async function undoFromResult(result: BatchResultDto): Promise<void> {
     notify(t.undoStarted);
     closeResult();
   } catch (error) {
-    notify(ja.common.failed(error instanceof Error ? error.message : String(error)));
+    notify(jaApp.common.failed(error instanceof Error ? error.message : String(error)));
   }
 }

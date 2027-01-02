@@ -1,12 +1,12 @@
 import { useId, useState } from 'react';
 
-import { ja } from '../../../i18n/ja';
+import { editorAudioTimeField } from '../../../i18n/ja/editor/timeField';
 import { formatCount } from '../../../lib/format';
 import { isImeKey } from '../../../lib/ime';
 import styles from './Audio.module.css';
 import { parseFrames, timeText } from './timeText';
 
-const t = ja.editor.audio;
+const t = editorAudioTimeField;
 
 /**
  * 時刻の欄（M13 の段 6。利用者の決定：時間で入れ、下にサンプルの位置を小さく添える）。打っている間は手元の文字で、Enter・

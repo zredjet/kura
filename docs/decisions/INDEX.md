@@ -2,7 +2,7 @@
 
 # 設計判断（ADR）統合索引
 
-- **構造化 ADR（ADR-297 以降）**: 6 件（`docs/decisions/NNNN-*.md`）
+- **構造化 ADR（ADR-297 以降）**: 9 件（`docs/decisions/NNNN-*.md`）
 - **凍結済み旧 ADR（ADR-01〜296）**: 296 件（[`docs/decisions.md`](../decisions.md)）
 
 ## 構造化 ADR（ADR-297 以降）
@@ -15,6 +15,9 @@
 | [ADR-300](0300-test-speedup-and-focus-verify.md) | `active` | 2027-01-02 | テスト実時間待機圧縮と履歴検証付きクロススタック・フォーカス検証 | `SPEC-DEV-005` | — |
 | [ADR-301](0301-editor-runtime-extraction-and-target-gc.md) | `active` | 2027-01-02 | エディタ実行層クレート分離（kura-edit-contract / kura-editor-runtime）と target/incremental 安全 GC | `SPEC-DEV-001`, `SPEC-DEV-003`, `SPEC-EDIT-004` | — |
 | [ADR-302](0302-ipc-domain-split-lazy-loading-and-friction-ledger.md) | `active` | 2027-01-02 | IPC ドメイン分割・フロントエンド遅延ロード・変更コスト台帳・編集仕様 2 層移管 | `SPEC-IPC-001`, `SPEC-IPC-002`, `SPEC-IPC-004`, `SPEC-EDIT-001`, `SPEC-EDIT-002`, `SPEC-EDIT-003`, `SPEC-EDIT-004`, `SPEC-EDIT-005`, `SPEC-EDIT-006`, `SPEC-EDIT-007`, `SPEC-EDIT-008`, `SPEC-EDIT-009`, `SPEC-EDIT-010` | — |
+| [ADR-303](0303-parallel-verify-target-deps-gc-and-doc-freeze.md) | `active` | 2027-01-02 | 並列 Rust テストランナー・target 予算管理・摩擦台帳修復・R9 文書凍結 | `SPEC-DEV-003`, `SPEC-DEV-005`, `SPEC-DEV-008`, `SPEC-DATA-001` | — |
+| [ADR-304](0304-ipc-registry-ssot-i18n-split-and-ops-compat-lock.md) | `active` | 2027-01-02 | IPC 配線 SSOT・ja 辞書解体・独立永続互換ロック・UI 階層宣言 | `SPEC-IPC-001`, `SPEC-IPC-004` | — |
+| [ADR-305](0305-core-fs-os-r8-coarse-port-and-batch-cleanroom.md) | `active` | 2027-01-02 | kura-fs-os による R5=0・EditorStorage 粗粒度境界・kura-ml-models 実証抽出・batch_plan Cleanroom | `SPEC-DEV-003`, `SPEC-EDIT-001`, `SPEC-EDIT-007` | — |
 
 ## 凍結済み旧 ADR（ADR-01〜296）
 

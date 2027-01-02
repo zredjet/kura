@@ -1,9 +1,9 @@
-import { ja } from '../../i18n/ja';
+import { downloads } from '../../i18n/ja/workflows/downloads';
 import { onLoginShot, type SnapshotResultDto } from '../../ipc/capture';
 import { reloadList } from '../../stores/jobsStore';
 import { notify } from '../../stores/noticeStore';
 
-const t = ja.downloads.capture;
+const t = downloads.capture;
 
 /** 撮った結果の通知の文。 */
 export function snapshotMessage(result: SnapshotResultDto): string {

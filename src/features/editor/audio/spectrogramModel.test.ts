@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
 import type { EditAudioNodeDto, EditSpectroDto } from '../../../ipc/edit';
 import { OUTPUT_PORT, usablePort } from './spectrogramController';
 import {
@@ -17,7 +17,7 @@ import {
 } from './spectrogramModel';
 import { specBands } from './spectrumMath';
 
-const tg = ja.editor.audio.spectrogram;
+const tg = editor.audio.spectrogram;
 
 function node(id: number, op: string, over: Partial<EditAudioNodeDto> = {}): EditAudioNodeDto {
   return {
@@ -135,7 +135,7 @@ describe('スペクトログラムの表示対象', () => {
 
   it('ラベルのメニューは有効なノードだけで、同じ操作が 2 つ以上なら番号を付ける', () => {
     const list = spectroPortNodes(nodes);
-    const eq = ja.editor.ops['audio.eq']?.name ?? 'audio.eq';
+    const eq = editor.ops['audio.eq']?.name ?? 'audio.eq';
     expect(list.map((n) => n.id)).toEqual([1, 3, 4]);
     expect(list[1]?.name).toBe(`${eq} 1`);
     expect(list[2]?.name).toBe(`${eq} 2`);

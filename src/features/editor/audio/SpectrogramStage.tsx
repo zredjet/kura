@@ -2,7 +2,7 @@ import { type RefObject, useLayoutEffect, useRef, useState } from 'react';
 
 import { ChevronDownIcon } from '../../../components/icons/ChevronDownIcon';
 import { type MenuEntry, openMenuBelow } from '../../../components/Menu/menuStore';
-import { ja } from '../../../i18n/ja';
+import { editorAudio } from '../../../i18n/ja/editor/audio';
 import type { EditAudioNodeDto } from '../../../ipc/edit';
 import { useThemeStore } from '../../../stores/themeStore';
 import { useEditorStore } from '../editorStore';
@@ -33,7 +33,7 @@ import {
 } from './spectrogramModel';
 import { dpr, WaveStage } from './WaveStage';
 
-const t = ja.editor.audio;
+const t = editorAudio;
 const tg = t.spectrogram;
 
 /** ノードがないとき（同じ配列を返して描き直しを増やさない）。 */

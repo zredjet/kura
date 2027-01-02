@@ -1,7 +1,7 @@
 import { type KeyboardEvent as ReactKeyboardEvent, useId, useMemo, useRef } from 'react';
 
 import { CloseIcon } from '../../../components/icons/CloseIcon';
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
 import type { EditLayerSummaryDto } from '../../../ipc/edit';
 import { isImeKey } from '../../../lib/ime';
 import editorStyles from '../Editor.module.css';
@@ -21,7 +21,7 @@ import { ImageTextPane } from './ImageTextPane';
 import { isGroupLayer, isLayerEffectivelyLocked, layerDisplayName } from './layerTree';
 import { IMAGE_PARAM_FIELDS } from './widgets/ImageOpBody';
 
-const t = ja.editor;
+const t = editor;
 
 export interface LayerEditorBodyProps {
   layer: EditLayerSummaryDto;

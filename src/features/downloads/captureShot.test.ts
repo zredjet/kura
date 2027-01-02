@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
-import { ja } from '../../i18n/ja';
+import { downloads } from '../../i18n/ja/workflows/downloads';
 import type { SnapshotResultDto } from '../../ipc/capture';
 import { snapshotMessage } from './captureShot';
 
-const t = ja.downloads.capture;
+const t = downloads.capture;
 
 const result = (patch: Partial<SnapshotResultDto> = {}): SnapshotResultDto => ({
   title: 'ページ',

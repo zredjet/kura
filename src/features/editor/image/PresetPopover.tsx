@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 
 import { RecipeIcon } from '../../../components/icons/RecipeIcon';
 import { SearchIcon } from '../../../components/icons/SearchIcon';
-import { ja } from '../../../i18n/ja';
+import { editorCore } from '../../../i18n/ja/editor/core';
 import type { OpDescriptor } from '../../../ipc/edit';
 import { EDIT_CATALOG } from '../../../ipc/editConstants';
 import type { RecipeSummaryDto } from '../../../ipc/recipes';
@@ -13,7 +13,7 @@ import styles from '../OpsPanel.module.css';
 import { applyPreset, openSavePreset, useEditorStore } from '../editorStore';
 import { opName, opSpec, opSupportsFrames } from '../opsCatalog';
 
-const t = ja.editor.preset;
+const t = editorCore.preset;
 
 const POPOVER_W = 304;
 const POPOVER_MAX_H = 380;

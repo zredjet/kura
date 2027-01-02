@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { PlusIcon } from '../../../components/icons/PlusIcon';
 import { Select } from '../../../components/Select/Select';
 import { Switch } from '../../../components/Switch/Switch';
-import { ja } from '../../../i18n/ja';
+import { editorAudio } from '../../../i18n/ja/editor/audio';
 import { EQ_LIMITS } from '../../../ipc/editConstants';
 import editorStyles from '../Editor.module.css';
 import { useEditorStore } from '../editorStore';
@@ -41,7 +41,7 @@ import {
   withType,
 } from './eqModel';
 
-const ts = ja.editor.audio.spectrum;
+const ts = editorAudio.spectrum;
 
 /** ノードの今のバンドの列（ヘッドの文書 ＋ 手元の値。コンプレッサーはサイドチェーンのフィルタ。M18 段 5）。 */
 export function useEqBands(node: number): EqBand[] {
@@ -223,7 +223,7 @@ export function EqBandsField({ node }: { node: number }) {
           disabled={eqMatchBlocked}
           onClick={() => openEqMatch(node)}
         >
-          {ja.editor.audio.eqMatch.button}
+          {editorAudio.eqMatch.button}
         </button>
       </div>
       {full && <p className={editorStyles.note}>{ts.bandsFull(EQ_LIMITS.maxBands)}</p>}

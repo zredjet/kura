@@ -2,7 +2,8 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type MenuAction, type MenuEntry, useMenuStore } from '../../components/Menu/menuStore';
-import { ja } from '../../i18n/ja';
+import { editor } from '../../i18n/ja/editor';
+import { saveRecipe } from '../../i18n/ja/workflows/recipes';
 import type { IssueCode } from '../../ipc/edit';
 import { EDIT_OPS } from '../../ipc/editConstants';
 import type { ItemSummaryDto } from '../../ipc/items';
@@ -37,7 +38,7 @@ vi.mock('../../ipc/items', async (importOriginal) => ({
   getItemDetail: vi.fn(async () => ({ originalName: 'hero.png' })),
 }));
 
-const t = ja.editor;
+const t = editor;
 
 const ITEM = {
   id: 7,
@@ -277,7 +278,7 @@ describe('保存の一時停止・再開・中止（▾ とボタン）', () => 
       t.revert,
       t.versions,
       '-',
-      ja.saveRecipe.menu,
+      saveRecipe.menu,
     ]);
   });
 
@@ -299,7 +300,7 @@ describe('保存の一時停止・再開・中止（▾ とボタン）', () => 
       t.revert,
       t.versions,
       '-',
-      ja.saveRecipe.menu,
+      saveRecipe.menu,
     ]);
     expect(action(entries, t.saveAs).disabled).toBe(true);
     expect(action(entries, t.revert).disabled).toBe(true);
@@ -328,7 +329,7 @@ describe('保存の一時停止・再開・中止（▾ とボタン）', () => 
       t.revert,
       t.versions,
       '-',
-      ja.saveRecipe.menu,
+      saveRecipe.menu,
     ]);
     action(entries, t.saveResume).onSelect();
     expect(resumeJob).toHaveBeenCalledWith(21);

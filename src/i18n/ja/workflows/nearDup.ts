@@ -1,0 +1,63 @@
+/** 類似画像整理の文言。 */
+
+export const nearDup = {
+  sidebarEntry: '類似画像を整理',
+  title: '類似画像を整理',
+  close: '閉じる',
+  statusProgress: (hashed: string, total: string) => `${hashed} / ${total} 解析済み`,
+  statusStale: (stale: string) => `（再解析待ち ${stale} 件）`,
+  statusRunning: '解析中…',
+  startBackfill: '類似解析を実行',
+  backfillStarted: '類似画像の解析を開始しました',
+  backfillAlreadyRunning: '類似画像の解析はすでに実行中です',
+  reload: '再読込',
+  thresholdLabel: '類似度',
+  thresholdStrict: '厳密 (≤4)',
+  thresholdStandard: '標準 (≤6)',
+  thresholdWide: '広め (≤8)',
+  includeLowVar: '単色画像を含める',
+  loading: '類似グループを検索しています…',
+  empty: '類似画像は見つかりませんでした',
+  emptyHint: '未解析の画像がある場合は「類似解析を実行」を押してください。',
+  truncatedNotice: (shown: string, total: string) =>
+    `${total} グループ中、先頭 ${shown} グループを表示しています`,
+  truncatedBlobsBadge: (shown: string, total: string) =>
+    `先頭 ${shown} / ${total} 件を表示（一括却下不可）`,
+  exactDuplicate: '完全一致',
+  distanceBadge: (d: string) => `距離 ${d}`,
+  recommended: '推奨',
+  inUnit: 'ユニット済',
+  projectLinkedBadge: (n: string) => `プロジェクト連携中（${n} 件）`,
+  creditPresent: 'クレジットあり',
+  creditConflictBadge: 'クレジット競合',
+  actionGroupUnit: 'ユニットにまとめる',
+  actionCleanup: '最良を残してゴミ箱へ…',
+  actionDismiss: '類似ではない',
+  defaultUnitName: (first: string) => `${first}（類似）`,
+  unitCreatedToast: (count: string) => `${count} 件をユニットにまとめました`,
+  dismissedToast: 'このグループを「類似ではない」に記録しました',
+  cleanupDoneToast: (trashed: string, tags: string, folders: string) =>
+    `${trashed} 件をゴミ箱へ移動しました（タグ +${tags}・フォルダ +${folders}）`,
+  cleanupDialogTitle: '最良を残してゴミ箱へ',
+  cleanupKeepHint:
+    '残すアイテムを選択してください。タグとフォルダは残すアイテムへ非破壊で統合されます。',
+  cleanupKeepRadio: '残す',
+  cleanupTrashLabel: 'ゴミ箱へ',
+  cleanupProjectWarningTitle: 'プロジェクト連携中のアイテムがゴミ箱に移動されます',
+  cleanupProjectWarningBody: (count: string) =>
+    `以下の ${count} 件は外部プロジェクトと同期リンクで連携されています。移動前に本当に整理してよいか確認してください。`,
+  cleanupUnitWarningTitle: 'ユニット所属中のアイテムがゴミ箱に移動されます',
+  cleanupUnitWarningBody: (count: string) =>
+    `以下の ${count} 件は既存ユニットに含まれています。移動前にユニット構成を確認してください。`,
+  cleanupCreditTitle: 'クレジット情報の競合があります',
+  cleanupCreditBody:
+    '異なるクレジット情報が登録されているため自動統合しません。残すアイテムへ引き継ぐクレジット元を 1 つ選択してください。',
+  cleanupCreditNone: 'クレジット未設定',
+  cleanupCreditRequired: '引き継ぐクレジット元を選択してください',
+  cleanupCancel: 'キャンセル',
+  cleanupConfirm: 'ゴミ箱へ移動',
+  cleanupBusy: '整理中…',
+  noItemsError: '対象グループが見つかりませんでした',
+  operationFailed: (msg: string) => `操作に失敗しました: ${msg}`,
+  sizeUnknown: '—',
+} as const;

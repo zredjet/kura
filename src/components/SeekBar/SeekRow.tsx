@@ -1,6 +1,6 @@
 import { useState } from 'react';
 
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import { formatDuration } from '../../lib/format';
 import { SeekBar } from './SeekBar';
 import styles from './SeekBar.module.css';
@@ -46,7 +46,7 @@ export function SeekRow({
         disabled={off}
       />
       <SeekBar
-        label={ja.seek.label}
+        label={jaLibrary.seek.label}
         positionMs={positionMs}
         durationMs={length}
         onSeek={onSeek}

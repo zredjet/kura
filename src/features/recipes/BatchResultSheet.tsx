@@ -2,14 +2,14 @@ import { useEffect, useId, useState } from 'react';
 
 import { Button } from '../../components/Button/Button';
 import { Dialog } from '../../components/Dialog/Dialog';
-import { ja } from '../../i18n/ja';
+import { batch } from '../../i18n/ja/workflows/recipes';
 import { type BatchGroupDto, batchRows } from '../../ipc/batch';
 import { formatCount } from '../../lib/format';
 import { codeLabel, GroupRow, selectInList, stateLabel } from './batchParts';
 import { closeResult, retryBatch, retryItems, undoFromResult, useResultStore } from './resultStore';
 import styles from './Recipes.module.css';
 
-const t = ja.batch;
+const t = batch;
 
 /** 群の言葉を読む行の数（見えている群だけ。理由が何通りあるかもここから数える）。 */
 const MESSAGE_ROWS = 100;

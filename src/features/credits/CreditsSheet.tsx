@@ -4,7 +4,8 @@ import { Button } from '../../components/Button/Button';
 import { Dialog } from '../../components/Dialog/Dialog';
 import { Segmented } from '../../components/Segmented/Segmented';
 import { Switch } from '../../components/Switch/Switch';
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
+import { creditsSheet } from '../../i18n/ja/workflows/credits';
 import {
   type CreditsFormatDto,
   type CreditsLangDto,
@@ -22,7 +23,7 @@ import styles from '../export/Export.module.css';
 import { useProjectStore } from '../projects/projectStore';
 import { closeCreditsSheet, useCreditsSheetStore } from './creditsSheetStore';
 
-const t = ja.creditsSheet;
+const t = creditsSheet;
 
 /** 前回の一覧の作り方を保持するキー（表示の設定と同じ軽いもの）。 */
 const OPTIONS_KEY = 'kura.credits.options';
@@ -207,7 +208,7 @@ function Sheet({ scope, name }: { scope: CreditsScopeDto; name: string | null })
         )}
       </div>
       <div className={styles.actions}>
-        <Button onClick={closeCreditsSheet}>{ja.common.close}</Button>
+        <Button onClick={closeCreditsSheet}>{jaApp.common.close}</Button>
         <Button disabled={!result} onClick={() => void copy()}>
           {t.copy}
         </Button>

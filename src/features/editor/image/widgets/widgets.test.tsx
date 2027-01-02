@@ -1,7 +1,7 @@
 import { act, createEvent, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../../../i18n/ja';
+import { editor } from '../../../../i18n/ja/editor';
 import { detectHorizonEdit, type EditNodeDto } from '../../../../ipc/edit';
 import { useNoticeStore } from '../../../../stores/noticeStore';
 import { useEditorKeys } from '../../editorKeys';
@@ -136,27 +136,25 @@ describe('HistogramBox', () => {
     });
 
     render(<HistogramBox />);
-    expect(screen.getByTitle(ja.editor.histogram.shadowClip('5.0%'))).toHaveTextContent('5.0%');
-    expect(screen.getByTitle(ja.editor.histogram.highlightClip('10.0%'))).toHaveTextContent(
-      '10.0%',
-    );
-    expect(screen.getByRole('button', { name: ja.editor.histogram.rgb })).toHaveAttribute(
+    expect(screen.getByTitle(editor.histogram.shadowClip('5.0%'))).toHaveTextContent('5.0%');
+    expect(screen.getByTitle(editor.histogram.highlightClip('10.0%'))).toHaveTextContent('10.0%');
+    expect(screen.getByRole('button', { name: editor.histogram.rgb })).toHaveAttribute(
       'aria-pressed',
       'true',
     );
-    fireEvent.click(screen.getByRole('button', { name: ja.editor.histogram.luma }));
-    expect(screen.getByRole('button', { name: ja.editor.histogram.luma })).toHaveAttribute(
+    fireEvent.click(screen.getByRole('button', { name: editor.histogram.luma }));
+    expect(screen.getByRole('button', { name: editor.histogram.luma })).toHaveAttribute(
       'aria-pressed',
       'true',
     );
 
     // 折りたたむと localStorage へ保持され、グラフ本体が非表示になる
-    const toggle = screen.getByRole('button', { name: ja.editor.histogram.toggleLabel });
+    const toggle = screen.getByRole('button', { name: editor.histogram.toggleLabel });
     expect(toggle).toHaveAttribute('aria-expanded', 'true');
     fireEvent.click(toggle);
     expect(localStorage.getItem(HISTOGRAM_OPEN_KEY)).toBe('false');
     expect(useImageStore.getState().histogramOpen).toBe(false);
-    expect(screen.queryByRole('img', { name: ja.editor.histogram.canvasLabel })).toBeNull();
+    expect(screen.queryByRole('img', { name: editor.histogram.canvasLabel })).toBeNull();
 
     // 展開に戻せる
     act(() => setHistogramOpen(true));
@@ -209,13 +207,13 @@ describe('CurvesEditor（adjust.curves）', () => {
 
     // 3 点のボタンがすべて data-key-owner="true" を持つ（C8）
     const p2 = screen.getByRole('button', {
-      name: ja.editor.curves.pointLabel(2, Math.round(0.456789 * 255), Math.round(0.56789 * 255)),
+      name: editor.curves.pointLabel(2, Math.round(0.456789 * 255), Math.round(0.56789 * 255)),
     });
     expect(p2).toHaveAttribute('data-key-owner', 'true');
     fireEvent.focus(p2);
 
     // 出力欄だけ 200 に変更 → 点 2 の x と点 1・3 の f64 座標が再量子化されない（M6）
-    const outInput = screen.getByLabelText(ja.editor.curves.output);
+    const outInput = screen.getByLabelText(editor.curves.output);
     fireEvent.change(outInput, { target: { value: '200' } });
     expect(sendParam).toHaveBeenCalledWith(1, 'master', {
       kind: 'nudge',
@@ -251,7 +249,7 @@ describe('CurvesEditor（adjust.curves）', () => {
       return <CurvesEditor node={n} />;
     }
     const { container } = render(<Harness />);
-    const stage = screen.getByRole('group', { name: ja.editor.curves.stageLabel });
+    const stage = screen.getByRole('group', { name: editor.curves.stageLabel });
     const canvas = container.querySelector<HTMLCanvasElement>('canvas')!;
     vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
       left: 0,
@@ -318,15 +316,15 @@ describe('CurvesEditor（adjust.curves）', () => {
     render(<CurvesEditor node={n} />);
 
     const p2 = screen.getByRole('button', {
-      name: ja.editor.curves.pointLabel(2, Math.round(0.5 * 255), Math.round(0.5 * 255)),
+      name: editor.curves.pointLabel(2, Math.round(0.5 * 255), Math.round(0.5 * 255)),
     });
     fireEvent.focus(p2);
-    fireEvent.change(screen.getByLabelText(ja.editor.curves.output), { target: { value: '200' } });
-    expect(screen.getByLabelText(ja.editor.curves.output)).toHaveValue(200);
+    fireEvent.change(screen.getByLabelText(editor.curves.output), { target: { value: '200' } });
+    expect(screen.getByLabelText(editor.curves.output)).toHaveValue(200);
 
-    fireEvent.click(screen.getByRole('button', { name: ja.editor.curves.channels.red }));
-    expect(screen.getByLabelText(ja.editor.curves.input)).toHaveValue(0);
-    expect(screen.getByLabelText(ja.editor.curves.output)).toHaveValue(0);
+    fireEvent.click(screen.getByRole('button', { name: editor.curves.channels.red }));
+    expect(screen.getByLabelText(editor.curves.input)).toHaveValue(0);
+    expect(screen.getByLabelText(editor.curves.output)).toHaveValue(0);
   });
 });
 
@@ -339,14 +337,14 @@ describe('LevelsEditor（adjust.levels）', () => {
     render(<LevelsEditor node={n} />);
 
     // ガンマつまみの位置 u = 0.5^2.0 = 0.25 → inBlack + 0.25 * (inWhite - inBlack)
-    const gammaSlider = screen.getByRole('slider', { name: ja.editor.levelsWidget.gamma });
+    const gammaSlider = screen.getByRole('slider', { name: editor.levelsWidget.gamma });
     expect(gammaSlider).toHaveAttribute('data-key-owner', 'true');
     const expectedPct = (0.123456 + 0.25 * (0.876543 - 0.123456)) * 100;
     expect(gammaSlider.style.left).toBe(`${expectedPct}%`);
 
     // 出力の黒を 255・出力の白を 0 へ反転可能、かつ触っていない inBlack/inWhite/gamma の f64 値を保持（M6）
     const outBlackInput = screen.getByRole('spinbutton', {
-      name: ja.editor.levelsWidget.outBlack,
+      name: editor.levelsWidget.outBlack,
     });
     fireEvent.change(outBlackInput, { target: { value: '255' } });
     expect(sendParam).toHaveBeenLastCalledWith(2, 'master', {
@@ -361,7 +359,7 @@ describe('LevelsEditor（adjust.levels）', () => {
     });
 
     const outWhiteInput = screen.getByRole('spinbutton', {
-      name: ja.editor.levelsWidget.outWhite,
+      name: editor.levelsWidget.outWhite,
     });
     fireEvent.change(outWhiteInput, { target: { value: '0' } });
     expect(sendParam).toHaveBeenLastCalledWith(2, 'master', {
@@ -376,7 +374,7 @@ describe('LevelsEditor（adjust.levels）', () => {
     });
 
     // ［自動］ボタンで autoAdjustNode を呼ぶ
-    fireEvent.click(screen.getByRole('button', { name: ja.editor.autoAdjustLabel('レベル補正') }));
+    fireEvent.click(screen.getByRole('button', { name: editor.autoAdjustLabel('レベル補正') }));
     expect(autoAdjustNode).toHaveBeenCalledWith(2);
   });
 
@@ -388,12 +386,12 @@ describe('LevelsEditor（adjust.levels）', () => {
     openImageState([n], 2);
     render(<LevelsEditor node={n} />);
 
-    const inBlackInput = screen.getByRole('spinbutton', { name: ja.editor.levelsWidget.inBlack });
+    const inBlackInput = screen.getByRole('spinbutton', { name: editor.levelsWidget.inBlack });
     fireEvent.change(inBlackInput, { target: { value: '50' } });
     expect(inBlackInput).toHaveValue(50);
 
-    fireEvent.click(screen.getByRole('button', { name: ja.editor.levelsWidget.channels.red }));
-    expect(screen.getByRole('spinbutton', { name: ja.editor.levelsWidget.inBlack })).toHaveValue(0);
+    fireEvent.click(screen.getByRole('button', { name: editor.levelsWidget.channels.red }));
+    expect(screen.getByRole('spinbutton', { name: editor.levelsWidget.inBlack })).toHaveValue(0);
   });
 });
 
@@ -408,8 +406,8 @@ describe('ColorBalanceEditor（adjust.color_balance）', () => {
     render(<ColorBalanceEditor node={n} />);
 
     // 既定は中間調。シャドウへ切り替えてスライダーを操作
-    fireEvent.click(screen.getByRole('button', { name: ja.editor.colorBalance.bands.shadows }));
-    const cr = screen.getByRole('slider', { name: ja.editor.colorBalance.cyanRed });
+    fireEvent.click(screen.getByRole('button', { name: editor.colorBalance.bands.shadows }));
+    const cr = screen.getByRole('slider', { name: editor.colorBalance.cyanRed });
     expect(cr).toHaveValue('15');
     fireEvent.pointerDown(cr);
     fireEvent.change(cr, { target: { value: '-25' } });
@@ -417,9 +415,7 @@ describe('ColorBalanceEditor（adjust.color_balance）', () => {
     fireEvent.pointerUp(cr);
 
     // 輝度を保つスイッチ
-    fireEvent.click(
-      screen.getByRole('switch', { name: ja.editor.colorBalance.preserveLuminosity }),
-    );
+    fireEvent.click(screen.getByRole('switch', { name: editor.colorBalance.preserveLuminosity }));
     expect(sendParam).toHaveBeenCalledWith(3, 'preserveLuminosity', { kind: 'set', value: false });
   });
 });
@@ -433,13 +429,13 @@ describe('ChannelMixerEditor（adjust.channel_mixer）', () => {
     openImageState([n], 4);
     const { rerender } = render(<ChannelMixerEditor node={n} />);
 
-    expect(screen.getByText(`120.0%（${ja.editor.channelMixer.totalWarn}）`)).toBeInTheDocument();
+    expect(screen.getByText(`120.0%（${editor.channelMixer.totalWarn}）`)).toBeInTheDocument();
     expect(
-      screen.getByRole('group', { name: ja.editor.channelMixer.outputChannel }),
+      screen.getByRole('group', { name: editor.channelMixer.outputChannel }),
     ).toBeInTheDocument();
 
     // モノクロ切替
-    fireEvent.click(screen.getByRole('switch', { name: ja.editor.channelMixer.monochrome }));
+    fireEvent.click(screen.getByRole('switch', { name: editor.channelMixer.monochrome }));
     expect(sendParam).toHaveBeenCalledWith(4, 'mode', { kind: 'set', value: 'monochrome' });
 
     const mono = makeNode(4, 'adjust.channel_mixer', {
@@ -447,7 +443,7 @@ describe('ChannelMixerEditor（adjust.channel_mixer）', () => {
       gray: { r: 21.26, g: 71.52, b: 7.22, constant: 0 },
     });
     rerender(<ChannelMixerEditor node={mono} />);
-    expect(screen.queryByRole('group', { name: ja.editor.channelMixer.outputChannel })).toBeNull();
+    expect(screen.queryByRole('group', { name: editor.channelMixer.outputChannel })).toBeNull();
     expect(screen.getByText('100.0%')).toBeInTheDocument();
   });
 
@@ -459,13 +455,13 @@ describe('ChannelMixerEditor（adjust.channel_mixer）', () => {
     openImageState([n], 4);
     render(<ChannelMixerEditor node={n} />);
 
-    const rSlider = screen.getByRole('slider', { name: ja.editor.mixer.r });
+    const rSlider = screen.getByRole('slider', { name: editor.mixer.r });
     fireEvent.pointerDown(rSlider);
     fireEvent.change(rSlider, { target: { value: '60' } });
-    expect(screen.getByText(`60.0%（${ja.editor.channelMixer.totalWarn}）`)).toBeInTheDocument();
+    expect(screen.getByText(`60.0%（${editor.channelMixer.totalWarn}）`)).toBeInTheDocument();
     fireEvent.pointerUp(rSlider);
 
-    const gInput = screen.getByRole('spinbutton', { name: ja.editor.mixer.g });
+    const gInput = screen.getByRole('spinbutton', { name: editor.mixer.g });
     fireEvent.change(gInput, { target: { value: '40' } });
     expect(sendParam).toHaveBeenLastCalledWith(4, 'red', {
       kind: 'nudge',
@@ -481,11 +477,11 @@ describe('WhiteBalanceEditor（adjust.white_balance）', () => {
     openImageState([n], 5);
     render(<WhiteBalanceEditor node={n} />);
 
-    fireEvent.click(screen.getByRole('button', { name: ja.editor.whiteBalance.eyedropper }));
+    fireEvent.click(screen.getByRole('button', { name: editor.whiteBalance.eyedropper }));
     expect(toggleWhiteBalancePick).toHaveBeenCalledWith(5);
 
     fireEvent.click(
-      screen.getByRole('button', { name: ja.editor.autoAdjustLabel('ホワイトバランス') }),
+      screen.getByRole('button', { name: editor.autoAdjustLabel('ホワイトバランス') }),
     );
     expect(autoAdjustNode).toHaveBeenCalledWith(5);
 
@@ -504,29 +500,29 @@ describe('RotateEditor（image.rotate）', () => {
     vi.mocked(detectHorizonEdit).mockResolvedValueOnce({ angle: 2.35, confidence: 0.9 });
     const { rerender } = render(<RotateEditor node={n} />);
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: ja.editor.rotate.detectHorizon }));
+      fireEvent.click(screen.getByRole('button', { name: editor.rotate.detectHorizon }));
     });
     expect(detectHorizonEdit).toHaveBeenCalledWith('sess-1', 6, 0);
     expect(sendParam).toHaveBeenCalledWith(6, 'angle', { kind: 'set', value: 2.35 });
-    expect(screen.getByRole('status')).toHaveTextContent(ja.editor.rotate.horizonApplied('+2.4'));
-    fireEvent.click(screen.getByRole('button', { name: ja.editor.undo }));
+    expect(screen.getByRole('status')).toHaveTextContent(editor.rotate.horizonApplied('+2.4'));
+    fireEvent.click(screen.getByRole('button', { name: editor.undo }));
     expect(editorUndo).toHaveBeenCalledOnce();
 
     // 2. すでに水平（|差| < 0.05°）は sendParam を送らず案内のみ
     vi.mocked(sendParam).mockClear();
     vi.mocked(detectHorizonEdit).mockResolvedValueOnce({ angle: 0.02, confidence: 0.8 });
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: ja.editor.rotate.detectHorizon }));
+      fireEvent.click(screen.getByRole('button', { name: editor.rotate.detectHorizon }));
     });
     expect(sendParam).not.toHaveBeenCalled();
-    expect(screen.getByRole('status')).toHaveTextContent(ja.editor.rotate.horizonAlreadyLevel);
+    expect(screen.getByRole('status')).toHaveTextContent(editor.rotate.horizonAlreadyLevel);
 
     // 3. 未検出（null）は静かに案内
     vi.mocked(detectHorizonEdit).mockResolvedValueOnce(null);
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: ja.editor.rotate.detectHorizon }));
+      fireEvent.click(screen.getByRole('button', { name: editor.rotate.detectHorizon }));
     });
-    expect(screen.getByRole('status')).toHaveTextContent(ja.editor.rotate.horizonNotFound);
+    expect(screen.getByRole('status')).toHaveTextContent(editor.rotate.horizonNotFound);
 
     // 4. 角度ドラッグ開始で rotateGuide が true になり、離すと false になる
     const angleSlider = screen.getByRole('slider', { name: '角度' });
@@ -562,11 +558,11 @@ describe('RotateEditor（image.rotate）', () => {
 
     const { rerender } = render(<RotateEditor node={n} />);
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: ja.editor.rotate.detectHorizon }));
+      fireEvent.click(screen.getByRole('button', { name: editor.rotate.detectHorizon }));
     });
     const toastAction = useNoticeStore.getState().action;
     expect(toastAction).not.toBeNull();
-    expect(screen.getByRole('button', { name: ja.editor.undo })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: editor.undo })).toBeInTheDocument();
 
     const appliedNode = makeNode(6, 'image.rotate', {
       angle: 3.0,
@@ -590,7 +586,7 @@ describe('RotateEditor（image.rotate）', () => {
       });
     });
     rerender(<RotateEditor node={appliedNode} />);
-    expect(screen.getByRole('button', { name: ja.editor.undo })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: editor.undo })).toBeInTheDocument();
 
     act(() => {
       useEditorStore.setState({
@@ -607,7 +603,7 @@ describe('RotateEditor（image.rotate）', () => {
       });
     });
     rerender(<RotateEditor node={appliedNode} />);
-    expect(screen.queryByRole('button', { name: ja.editor.undo })).toBeNull();
+    expect(screen.queryByRole('button', { name: editor.undo })).toBeNull();
     vi.mocked(editorUndo).mockClear();
     toastAction?.run();
     expect(editorUndo).not.toHaveBeenCalled();

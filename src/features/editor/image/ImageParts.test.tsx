@@ -1,7 +1,8 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../../i18n/ja';
+import { editorCore } from '../../../i18n/ja/editor/core';
+import { saveRecipe } from '../../../i18n/ja/workflows/recipes';
 import type { EditNodeDto } from '../../../ipc/edit';
 import type { ItemSummaryDto } from '../../../ipc/items';
 import type { RecipeSummaryDto } from '../../../ipc/recipes';
@@ -29,7 +30,7 @@ vi.mock('../../../ipc/items', async (importOriginal) => ({
   getItemDetail: vi.fn(async () => ({ originalName: 'hero.png' })),
 }));
 
-const t = ja.editor;
+const t = editorCore;
 
 afterEach(() => {
   vi.clearAllMocks();
@@ -569,7 +570,7 @@ describe('画像の右パネル（ImageOps）', () => {
     });
 
     render(<SaveRecipeSheet closeAfter={null} presetDefaults />);
-    expect(screen.getByRole('heading', { name: ja.saveRecipe.presetTitle })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: saveRecipe.presetTitle })).toBeInTheDocument();
     const checkboxes = screen.getAllByRole('checkbox');
     // 1: 切り抜き（幾何）はオフ、2: 露出・3: ビネットはオン
     expect(checkboxes[0]).not.toBeChecked();

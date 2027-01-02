@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../i18n/ja';
+import { saveRecipe } from '../../i18n/ja/workflows/recipes';
 import {
   discardEditDraft,
   type EditImageView,
@@ -248,13 +248,13 @@ describe('レシピとして保存のシート', () => {
     expect(boxes.map((b) => (b as HTMLInputElement).checked)).toEqual([true, false, true]);
     const flipName = opName('image.flip');
     const gridName = opName('meta.set_grid');
-    expect(screen.getByRole('textbox', { name: ja.saveRecipe.name })).toHaveValue(
+    expect(screen.getByRole('textbox', { name: saveRecipe.name })).toHaveValue(
       `${flipName} → ${gridName}`,
     );
     // 格子を素材の格子に結ぶ
     const select = screen.getByRole('combobox');
     fireEvent.change(select, { target: { value: 'setting:grid' } });
-    fireEvent.click(screen.getByRole('button', { name: ja.saveRecipe.save }));
+    fireEvent.click(screen.getByRole('button', { name: saveRecipe.save }));
     await waitFor(() => expect(createRecipe).toHaveBeenCalled());
     expect(createRecipe).toHaveBeenCalledWith(`${flipName} → ${gridName}`, '', {
       session: 'aa01',
@@ -275,9 +275,9 @@ describe('レシピとして保存のシート', () => {
       pendingSteps: false,
     });
     render(<SaveRecipeSheet closeAfter={null} />);
-    expect(screen.queryByRole('textbox', { name: ja.saveRecipe.name })).toBeNull();
+    expect(screen.queryByRole('textbox', { name: saveRecipe.name })).toBeNull();
     expect(screen.getByRole('combobox')).toHaveValue('setting:grid');
-    fireEvent.click(screen.getByRole('button', { name: ja.saveRecipe.save }));
+    fireEvent.click(screen.getByRole('button', { name: saveRecipe.save }));
     await waitFor(() => expect(replaceRecipe).toHaveBeenCalled());
     expect(replaceRecipe).toHaveBeenCalledWith(9, {
       session: 'aa01',
@@ -301,7 +301,7 @@ describe('レシピとして保存のシート', () => {
       pendingSteps: true,
     });
     const { rerender } = render(<SaveRecipeSheet closeAfter={null} />);
-    expect(screen.getByRole('button', { name: ja.saveRecipe.save })).toBeDisabled();
+    expect(screen.getByRole('button', { name: saveRecipe.save })).toBeDisabled();
     // 応答が届いて編集操作が 1 つ増えた
     const doc = useEditorStore.getState().doc;
     useEditorStore.setState({
@@ -326,7 +326,7 @@ describe('レシピとして保存のシート', () => {
     rerender(<SaveRecipeSheet closeAfter={null} />);
     const boxes = screen.getAllByRole('checkbox');
     expect(boxes.map((b) => (b as HTMLInputElement).checked)).toEqual([true, true, true, true]);
-    fireEvent.click(screen.getByRole('button', { name: ja.saveRecipe.save }));
+    fireEvent.click(screen.getByRole('button', { name: saveRecipe.save }));
     await waitFor(() => expect(replaceRecipe).toHaveBeenCalled());
     expect(vi.mocked(replaceRecipe).mock.calls[0]?.[1].keep).toEqual([2, 3, 4, 5]);
   });

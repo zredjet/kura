@@ -5,7 +5,8 @@ import { type MenuEntry, openMenuAt, openMenuBelow } from '../../components/Menu
 import { ImportIcon } from '../../components/icons/ImportIcon';
 import { RecipeIcon } from '../../components/icons/RecipeIcon';
 import { SparkleIcon } from '../../components/icons/SparkleIcon';
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
+import { recipeMenu as ja_recipeMenu } from '../../i18n/ja/workflows/recipes';
 import type { RecipeSummaryDto } from '../../ipc/recipes';
 import { useViewStore } from '../../stores/viewStore';
 import { useDragStore, watchDrag } from '../library/dragState';
@@ -21,7 +22,7 @@ import { moveRecipe, useRecipeStore } from '../recipes/recipeStore';
 import { ROW_ATTR } from './Sidebar';
 import styles from './Sidebar.module.css';
 
-const t = ja.recipeMenu;
+const t = ja_recipeMenu;
 
 /** レシピの行の右クリック（⌃↩）の項目。 */
 export function recipeMenu(recipe: RecipeSummaryDto, rename: () => void): MenuEntry[] {
@@ -101,14 +102,14 @@ export function RecipeList() {
   };
 
   return (
-    <section className={styles.section} aria-label={ja.sidebar.recipes}>
+    <section className={styles.section} aria-label={jaLibrary.sidebar.recipes}>
       <div className={styles.sectionHeader}>
-        <h2 className={styles.sectionTitle}>{ja.sidebar.recipes}</h2>
+        <h2 className={styles.sectionTitle}>{jaLibrary.sidebar.recipes}</h2>
         <button
           type="button"
           className={styles.addButton}
-          aria-label={ja.sidebar.importRecipe}
-          title={ja.sidebar.importRecipe}
+          aria-label={jaLibrary.sidebar.importRecipe}
+          title={jaLibrary.sidebar.importRecipe}
           onClick={() => void importRecipeAction()}
         >
           <ImportIcon size={14} strokeWidth={2} />
@@ -127,7 +128,7 @@ export function RecipeList() {
         <span className={styles.rowIcon}>
           <SparkleIcon size={16} strokeWidth={1.8} />
         </span>
-        <span className={styles.rowLabel}>{ja.sidebar.starterRecipes}</span>
+        <span className={styles.rowLabel}>{jaLibrary.sidebar.starterRecipes}</span>
       </button>
       {recipes.map((recipe) => {
         const selected = current === recipe.id;
@@ -139,7 +140,7 @@ export function RecipeList() {
               </span>
               <InlineName
                 initial={recipe.name}
-                label={ja.sidebar.recipeName}
+                label={jaLibrary.sidebar.recipeName}
                 onCommit={(name) => {
                   setRenaming(null);
                   void renameRecipeTo(recipe.id, name);

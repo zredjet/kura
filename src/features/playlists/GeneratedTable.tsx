@@ -1,7 +1,7 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { type RefObject, useEffect, useRef } from 'react';
 
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import { kindLabel } from '../../ipc/kinds';
 import type { PlaylistContentsDto, PlaylistDto } from '../../ipc/playlists';
 import { agoLabel } from '../../lib/dates';
@@ -17,7 +17,7 @@ import { Thumb, useListMargin } from './EntryList';
 import { playPlaylist } from './playlistActions';
 import styles from './PlaylistView.module.css';
 
-const t = ja.playlist;
+const t = jaLibrary.playlist;
 /** 行の高さ（Playlist.dc.html：50px）。 */
 const ROW = 50;
 

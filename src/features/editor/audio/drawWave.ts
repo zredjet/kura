@@ -15,13 +15,13 @@
  *   見えるように）。
  */
 
-import { ja } from '../../../i18n/ja';
+import { editorAudio } from '../../../i18n/ja/editor/audio';
 import { bandRegionBadge, lanesForBandChannel, spectroFreqToY } from './bandEditMath';
 import { spectroFreqTicks } from './spectrogramModel';
 import type { WaveScene } from './waveController';
 import { FADE_HANDLE_PX, fadeCurvePoints, frameToX } from './waveMath';
 
-const t = ja.editor.audio;
+const t = editorAudio;
 const td = t.dynamics;
 
 /** 圧縮量の重ねの尺の深さが届く、レーンの高さの割合（画面のイメージの 0.42）。 */
@@ -499,7 +499,7 @@ function drawSpectroBandOverlays(
   const baseLabel = bandRegionBadge(sel, s.rate);
   const showAllCh = sel.allChannelsFallback || (lanes.length > 2 && sel.channel === 'all');
   const label = showAllCh
-    ? `${baseLabel} · ${ja.editor.audio.bandEdit.allChannelsIndicator}`
+    ? `${baseLabel} · ${editorAudio.bandEdit.allChannelsIndicator}`
     : baseLabel;
   ctx.font = scaledFont(s.metrics.font, d);
   const padX = 6 * d;

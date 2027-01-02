@@ -2,7 +2,7 @@ import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-li
 import type { ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import { type AnimDto, setAssetSettings } from '../../ipc/asset';
 import { fileUrl } from '../../ipc/media';
 import { useLibraryStore } from '../../stores/libraryStore';
@@ -77,10 +77,10 @@ describe('インスペクタのプレビューを置き換えるもの', () => {
     const { result } = renderHook(() => useAssetStage(data, f.loader));
     await waitFor(() => expect(result.current).not.toBeNull());
     render(<>{result.current as ReactNode}</>);
-    const specimen = screen.getByRole('img', { name: ja.asset.specimenLabel('Kura Sans') });
+    const specimen = screen.getByRole('img', { name: jaLibrary.asset.specimenLabel('Kura Sans') });
     expect(specimen).toHaveStyle({ fontFamily: `"${specimenFamily(FONT.hash)}"` });
-    expect(screen.getByText(ja.asset.specimenLarge)).toBeInTheDocument();
-    expect(screen.getByText(ja.asset.specimenSmall)).toBeInTheDocument();
+    expect(screen.getByText(jaLibrary.asset.specimenLarge)).toBeInTheDocument();
+    expect(screen.getByText(jaLibrary.asset.specimenSmall)).toBeInTheDocument();
   });
 
   it('クイックルックの見本（centered）は枠の中で縦横とも中央に寄せる。インスペクタの見本は左寄せのまま', () => {
@@ -91,13 +91,13 @@ describe('インスペクタのプレビューを置き換えるもの', () => {
         <FontSpecimen family="b" name="左" />
       </>,
     );
-    const centered = screen.getByRole('img', { name: ja.asset.specimenLabel('中央') });
+    const centered = screen.getByRole('img', { name: jaLibrary.asset.specimenLabel('中央') });
     expect(centered).toHaveStyle({
       justifyContent: 'center',
       alignItems: 'center',
       textAlign: 'center',
     });
-    const inspector = screen.getByRole('img', { name: ja.asset.specimenLabel('左') });
+    const inspector = screen.getByRole('img', { name: jaLibrary.asset.specimenLabel('左') });
     expect(inspector).toHaveStyle({ justifyContent: 'center' });
     expect(inspector).not.toHaveStyle({ alignItems: 'center' });
     expect(inspector).not.toHaveStyle({ textAlign: 'center' });
@@ -155,13 +155,13 @@ describe('インスペクタのプレビューを置き換えるもの', () => {
           reducedMotion
         />,
       );
-      const select = screen.getByRole('combobox', { name: ja.asset.tag });
+      const select = screen.getByRole('combobox', { name: jaLibrary.asset.tag });
       fireEvent.change(select, { target: { value: 'walk' } });
       expect(setAssetSettings).toHaveBeenCalledWith([7], { animTag: 'walk' }, 42);
       await waitFor(() => expect(bumpRevision).toHaveBeenCalledTimes(1));
 
       // 連番 PNG ボタンから現在のタグ付きでダイアログを開く
-      fireEvent.click(screen.getByRole('button', { name: ja.asset.exportSequence }));
+      fireEvent.click(screen.getByRole('button', { name: jaLibrary.asset.exportSequence }));
       expect(usePngSequenceStore.getState()).toEqual({
         itemId: 7,
         initialTag: 'walk',
@@ -176,7 +176,7 @@ describe('インスペクタのプレビューを置き換えるもの', () => {
           anim={TAG_ANIM}
         />,
       );
-      fireEvent.change(screen.getByRole('combobox', { name: ja.asset.tag }), {
+      fireEvent.change(screen.getByRole('combobox', { name: jaLibrary.asset.tag }), {
         target: { value: '' },
       });
       expect(setAssetSettings).toHaveBeenLastCalledWith([7], { animTag: '' }, 42);
@@ -295,7 +295,7 @@ describe('インスペクタのプレビューを置き換えるもの', () => {
         />,
       );
 
-      const select = screen.getByRole('combobox', { name: ja.asset.tag });
+      const select = screen.getByRole('combobox', { name: jaLibrary.asset.tag });
       // walk 送信中に jump → idle へ連続変更すると直列化され、中間の jump は合流されて idle だけ送られる
       fireEvent.change(select, { target: { value: 'walk' } });
       fireEvent.change(select, { target: { value: 'jump' } });
@@ -304,7 +304,7 @@ describe('インスペクタのプレビューを置き換えるもの', () => {
       expect(setAssetSettings).toHaveBeenCalledWith([11], { animTag: 'walk' }, 42);
 
       // 既に idle の 2 コマ目（step 1 = 6 / 6）へ進めておく
-      fireEvent.click(screen.getByRole('button', { name: ja.asset.nextFrame }));
+      fireEvent.click(screen.getByRole('button', { name: jaLibrary.asset.nextFrame }));
       expect(screen.getByText('6 / 6')).toBeInTheDocument();
 
       // 1 件目完了 → 合流済みの idle が送信され、まだ bumpRevision は呼ばれない
@@ -366,7 +366,7 @@ describe('インスペクタのプレビューを置き換えるもの', () => {
           reducedMotion
         />,
       );
-      fireEvent.change(screen.getByRole('combobox', { name: ja.asset.tag }), {
+      fireEvent.change(screen.getByRole('combobox', { name: jaLibrary.asset.tag }), {
         target: { value: 'walk' },
       });
       useLibraryStore.setState({ sessionSeq: 6 });
@@ -426,7 +426,7 @@ describe('インスペクタのプレビューを置き換えるもの', () => {
         </>,
       );
 
-      const [selectA, selectB] = screen.getAllByRole('combobox', { name: ja.asset.tag });
+      const [selectA, selectB] = screen.getAllByRole('combobox', { name: jaLibrary.asset.tag });
       // ペイン A が walk 送信中にペイン B が idle を合流させる
       fireEvent.change(selectA!, { target: { value: 'walk' } });
       fireEvent.change(selectB!, { target: { value: 'idle' } });
@@ -482,7 +482,7 @@ describe('インスペクタのプレビューを置き換えるもの', () => {
           reducedMotion
         />,
       );
-      fireEvent.click(screen.getByRole('button', { name: ja.asset.nextFrame }));
+      fireEvent.click(screen.getByRole('button', { name: jaLibrary.asset.nextFrame }));
       expect(screen.getByText('2 / 6')).toBeInTheDocument();
 
       vSwitch.rerender(
@@ -497,7 +497,7 @@ describe('インスペクタのプレビューを置き換えるもの', () => {
           reducedMotion
         />,
       );
-      expect(screen.getByRole('combobox', { name: ja.asset.tag })).toHaveValue('idle');
+      expect(screen.getByRole('combobox', { name: jaLibrary.asset.tag })).toHaveValue('idle');
       expect(screen.getByText('5 / 6')).toBeInTheDocument();
       vSwitch.unmount();
     });

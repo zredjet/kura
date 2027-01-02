@@ -8,7 +8,7 @@ import {
 } from 'react';
 
 import { KindArt } from '../../../components/KindArt/KindArt';
-import { ja } from '../../../i18n/ja';
+import { jaLibrary } from '../../../i18n/ja/library';
 import { modelMeshUrl, modelOrbitUrl } from '../../../ipc/media';
 import { onLibraryReset } from '../../../stores/libraryReset';
 import { useThemeStore } from '../../../stores/themeStore';
@@ -16,7 +16,7 @@ import { parseMeshPack } from './meshParser';
 import styles from './ModelViewer.module.css';
 import { type CameraState, WebGLModelRenderer, wireColorForBackground } from './webglRenderer';
 
-const t = ja.asset;
+const t = jaLibrary.asset;
 
 const DEFAULT_YAW = 30;
 const DEFAULT_PITCH = 20;

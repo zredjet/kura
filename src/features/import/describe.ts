@@ -1,4 +1,4 @@
-import { ja } from '../../i18n/ja';
+import { importJa } from '../../i18n/ja/workflows/downloads';
 import type { FolderNodeDto } from '../../ipc/folders';
 import type { ImportPreviewDto } from '../../ipc/import';
 import {
@@ -10,7 +10,7 @@ import {
 } from '../../ipc/kinds';
 import { formatCount } from '../../lib/format';
 
-const t = ja.import;
+const t = importJa;
 
 /** 見出しの下の一行（「旅行2026 ほか 2 フォルダ · サブフォルダ 6」）。 */
 export function describeSources(preview: ImportPreviewDto): string {

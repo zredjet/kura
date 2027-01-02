@@ -1,6 +1,6 @@
 import type { CSSProperties, KeyboardEvent } from 'react';
 
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import { formatDuration } from '../../lib/format';
 import { clampSeek, msAtX, tooltipLeft } from '../../lib/seek';
 import styles from './SeekBar.module.css';
@@ -153,7 +153,7 @@ export function SeekBar({
         aria-label={label}
         aria-valuetext={
           length !== null
-            ? ja.seek.valueText(formatDuration(shownMs), formatDuration(length))
+            ? jaLibrary.seek.valueText(formatDuration(shownMs), formatDuration(length))
             : undefined
         }
         min={0}

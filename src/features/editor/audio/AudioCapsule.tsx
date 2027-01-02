@@ -7,7 +7,7 @@ import { SelectRangeIcon } from '../../../components/icons/SelectRangeIcon';
 import { Select } from '../../../components/Select/Select';
 import { Segmented } from '../../../components/Segmented/Segmented';
 import { Switch } from '../../../components/Switch/Switch';
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
 import editorStyles from '../Editor.module.css';
 import { sendParam, useEditorStore } from '../editorStore';
 import { paramsOf } from '../opsCatalog';
@@ -62,7 +62,7 @@ import { reusableLoopCrossfadeNode, targetNode } from './handles';
 import { TimeField } from './TimeField';
 import { Transport } from './Transport';
 
-const t = ja.editor.audio;
+const t = editor.audio;
 
 const TOOL_ICONS: Record<AudioTool, ReactNode> = {
   select: <SelectRangeIcon size={16} />,
@@ -77,9 +77,9 @@ export function AudioToolSwitch() {
   const open = useEditorStore((s) => s.phase === 'open');
   const editBusy = useAudioEditBusy();
   return (
-    <div className={styles.toolSwitch} role="group" aria-label={ja.editor.tools}>
+    <div className={styles.toolSwitch} role="group" aria-label={editor.tools}>
       {AUDIO_TOOLS.map((id) => {
-        const label = ja.editor.withKey(t.toolNames[id], t.toolKeys[id]);
+        const label = editor.withKey(t.toolNames[id], t.toolKeys[id]);
         return (
           <button
             key={id}
@@ -254,7 +254,7 @@ function FadeFields({ rate, frames }: { rate: number; frames: number }) {
     const c = n ? paramsOf(n).curve : null;
     return typeof c === 'string' ? c : 'linear';
   });
-  const fadeOps = ja.editor.ops['audio.fade'];
+  const fadeOps = editor.ops['audio.fade'];
   return (
     <>
       <TimeField
@@ -515,7 +515,7 @@ function SpectrumFields() {
     bypass !== null && audition?.node === bypass && audition.phase.type === 'solving'
       ? audition.phase.progress
       : null;
-  const ts = ja.editor.audio.spectrum;
+  const ts = editor.audio.spectrum;
   const eqMatchBlocked = useEqMatchBlocked();
   return (
     <div className={styles.specFields}>
@@ -562,7 +562,7 @@ function BandReading({ node }: { node: number }) {
   const bands = useEqBands(node);
   const band = useAudioStore((s) => s.eqBand);
   const b = band === null ? undefined : bands[band];
-  return <>{b && band !== null ? bandSummary(b, band) : ja.editor.audio.spectrum.noBand}</>;
+  return <>{b && band !== null ? bandSummary(b, band) : editor.audio.spectrum.noBand}</>;
 }
 
 /** 選んだバンドの読みの要素の ID（面の `aria-describedby`）。 */
@@ -732,7 +732,7 @@ function SpectrogramToolToggle() {
         {
           value: 'band',
           label: tb.toolBand,
-          title: ja.editor.withKey(tb.toolBand, tb.toolBandKey),
+          title: editor.withKey(tb.toolBand, tb.toolBandKey),
         },
       ]}
       onChange={(v) => setSpectroTool(v as 'select' | 'band')}
@@ -752,7 +752,7 @@ export function AudioCapsule() {
         className={`${editorStyles.capsule} ${styles.capsule}`}
         data-editor-capsule=""
         role="toolbar"
-        aria-label={ja.editor.toolSettings}
+        aria-label={editor.toolSettings}
       >
         <div className={styles.capsuleRow}>
           <Transport />

@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../i18n/ja';
+import { exportOptions, exportSheet } from '../../i18n/ja/workflows/export';
 import { pickExportFolder } from '../../ipc/dialogs';
 import {
   exportFormats,
@@ -102,12 +102,12 @@ describe('書き出しのシート', () => {
     vi.mocked(pickExportFolder).mockResolvedValueOnce('/Users/me/out');
     openExportSheet([1, 2]);
     render(<ExportSheet />);
-    const start = screen.getByRole('button', { name: ja.exportSheet.start });
+    const start = screen.getByRole('button', { name: exportSheet.start });
     expect(start).toBeDisabled();
     expect(await screen.findByText('item_1.png')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: ja.exportSheet.choose }));
+    fireEvent.click(screen.getByRole('button', { name: exportSheet.choose }));
     expect(await screen.findByText('/Users/me/out')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: ja.exportOptions.styles.kebab }));
+    fireEvent.click(screen.getByRole('button', { name: exportOptions.styles.kebab }));
     fireEvent.click(start);
     await waitFor(() =>
       expect(startExport).toHaveBeenCalledWith('/Users/me/out', [1, 2], {
@@ -125,8 +125,8 @@ describe('書き出しのシート', () => {
     vi.mocked(projectForDest).mockResolvedValueOnce(project);
     openExportSheet([3]);
     render(<ExportSheet />);
-    fireEvent.click(screen.getByRole('button', { name: ja.exportSheet.choose }));
-    expect(await screen.findByText(ja.exportSheet.projectHint('My Game'))).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: exportSheet.choose }));
+    expect(await screen.findByText(exportSheet.projectHint('My Game'))).toBeInTheDocument();
     expect(projectSettings).toHaveBeenCalledWith(5);
     await waitFor(() =>
       expect(screen.getByRole('button', { name: 'snake_case' })).toHaveAttribute(
@@ -134,7 +134,7 @@ describe('書き出しのシート', () => {
         'true',
       ),
     );
-    fireEvent.click(screen.getByRole('button', { name: ja.exportSheet.start }));
+    fireEvent.click(screen.getByRole('button', { name: exportSheet.start }));
     await waitFor(() =>
       expect(startExport).toHaveBeenCalledWith('/Users/me/game/art', [3], {
         ...godot,
@@ -148,12 +148,12 @@ describe('書き出しのシート', () => {
     vi.mocked(pickExportFolder).mockResolvedValueOnce('/Users/me/out');
     openExportSheet([1]);
     render(<ExportSheet />);
-    fireEvent.click(screen.getByRole('button', { name: ja.exportSheet.choose }));
+    fireEvent.click(screen.getByRole('button', { name: exportSheet.choose }));
     await screen.findByText('/Users/me/out');
-    fireEvent.change(screen.getByRole('textbox', { name: ja.exportOptions.template }), {
+    fireEvent.change(screen.getByRole('textbox', { name: exportOptions.template }), {
       target: { value: '{番号}' },
     });
-    fireEvent.click(screen.getByRole('button', { name: ja.exportSheet.start }));
+    fireEvent.click(screen.getByRole('button', { name: exportSheet.start }));
     await waitFor(() =>
       expect(startExport).toHaveBeenCalledWith('/Users/me/out', [1], {
         ...M9_PRESET,
@@ -171,19 +171,19 @@ describe('書き出しのシート', () => {
     vi.mocked(projectSettings).mockClear();
     openExportSheet([3]);
     render(<ExportSheet />);
-    fireEvent.click(screen.getByRole('button', { name: ja.exportSheet.choose }));
-    await screen.findByText(ja.exportSheet.projectHint('My Game'));
+    fireEvent.click(screen.getByRole('button', { name: exportSheet.choose }));
+    await screen.findByText(exportSheet.projectHint('My Game'));
     await waitFor(() =>
       expect(screen.getByRole('button', { name: 'snake_case' })).toHaveAttribute(
         'aria-pressed',
         'true',
       ),
     );
-    fireEvent.click(screen.getByRole('button', { name: ja.exportOptions.styles.kebab }));
-    fireEvent.click(screen.getByRole('button', { name: ja.exportSheet.choose }));
+    fireEvent.click(screen.getByRole('button', { name: exportOptions.styles.kebab }));
+    fireEvent.click(screen.getByRole('button', { name: exportSheet.choose }));
     await screen.findByText('/Users/me/game/sfx');
     expect(projectSettings).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole('button', { name: ja.exportOptions.styles.kebab })).toHaveAttribute(
+    expect(screen.getByRole('button', { name: exportOptions.styles.kebab })).toHaveAttribute(
       'aria-pressed',
       'true',
     );
@@ -193,7 +193,7 @@ describe('書き出しのシート', () => {
     vi.mocked(previewExportNames).mockResolvedValueOnce({ names: [], total: 12 });
     openExportSheet([1, 2]);
     render(<ExportSheet />);
-    expect(await screen.findByText(ja.exportSheet.count('12'))).toBeInTheDocument();
+    expect(await screen.findByText(exportSheet.count('12'))).toBeInTheDocument();
   });
 
   it('テンプレートが読めなければ見本の代わりに理由を出す', async () => {
@@ -212,14 +212,14 @@ describe('書き出しのシート', () => {
     openExportSheet([42]);
     render(<ExportSheet />);
     await waitFor(() => expect(exportFormats).toHaveBeenCalledWith([42]));
-    const select = screen.getByRole('combobox', { name: ja.exportOptions.image });
+    const select = screen.getByRole('combobox', { name: exportOptions.image });
     expect(
-      await screen.findByRole('option', { name: ja.exportOptions.to('psd') }),
+      await screen.findByRole('option', { name: exportOptions.to('psd') }),
     ).toBeInTheDocument();
     fireEvent.change(select, { target: { value: 'to:psd' } });
-    fireEvent.click(screen.getByRole('button', { name: ja.exportSheet.choose }));
+    fireEvent.click(screen.getByRole('button', { name: exportSheet.choose }));
     await screen.findByText('/Users/me/out');
-    fireEvent.click(screen.getByRole('button', { name: ja.exportSheet.start }));
+    fireEvent.click(screen.getByRole('button', { name: exportSheet.start }));
     await waitFor(() =>
       expect(startExport).toHaveBeenCalledWith('/Users/me/out', [42], {
         ...M9_PRESET,
@@ -239,15 +239,13 @@ describe('書き出しのシート', () => {
     openExportSheet([99]);
     render(<ExportSheet />);
     const select = screen.getByRole('combobox', {
-      name: ja.exportOptions.image,
+      name: exportOptions.image,
     }) as HTMLSelectElement;
     await waitFor(() => expect(select.value).toBe('original'));
-    expect(
-      screen.queryByRole('option', { name: ja.exportOptions.to('psd') }),
-    ).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: ja.exportSheet.choose }));
+    expect(screen.queryByRole('option', { name: exportOptions.to('psd') })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: exportSheet.choose }));
     await screen.findByText('/Users/me/out');
-    fireEvent.click(screen.getByRole('button', { name: ja.exportSheet.start }));
+    fireEvent.click(screen.getByRole('button', { name: exportSheet.start }));
     await waitFor(() =>
       expect(startExport).toHaveBeenCalledWith('/Users/me/out', [99], {
         ...M9_PRESET,

@@ -181,7 +181,7 @@ pub fn result(db: &Db, job: JobId) -> Result<BatchResult> {
         } {
             let undos = undo::undo_jobs(c, job, None)?;
             info.by = undos.iter().map(|(id, _)| *id).collect();
-            let finished = |s: JobState| matches!(s, JobState::Done | JobState::Failed | JobState::Canceled);
+            let finished = super::super::batch_plan::is_terminal_job_state;
             if finished(state) && undos.iter().all(|(_, s)| finished(*s)) {
                 info.available = undo::targets(c, job, save_as, merge, &info.by)?.len() as i64;
             }

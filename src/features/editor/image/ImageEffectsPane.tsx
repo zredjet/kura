@@ -2,7 +2,7 @@ import { useId, useMemo, useState } from 'react';
 
 import { Segmented } from '../../../components/Segmented/Segmented';
 import { Switch } from '../../../components/Switch/Switch';
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
 import type { EditLayerSummaryDto } from '../../../ipc/edit';
 import editorStyles from '../Editor.module.css';
 import styles from './VectorTextPanes.module.css';
@@ -43,7 +43,7 @@ import { isLayerEffectivelyLocked, maskedSilhouetteEffectsState } from './layerT
 import { TextRangeSlider } from './TextRangeSlider';
 import { useToolStore } from './toolStore';
 
-const t = ja.editor;
+const t = editor;
 
 type EffectColorTarget = 'stroke' | 'dropShadow' | 'outerGlow' | 'innerGlow' | null;
 

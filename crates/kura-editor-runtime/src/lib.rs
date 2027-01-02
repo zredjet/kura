@@ -92,7 +92,6 @@ use kura_engine::render::view::View;
 use kura_engine::session::{CommitMode, Edit, HistoryLimits};
 use kura_engine::session::{EditSession, Rev, Snapshot};
 use kura_engine::{Digest, Plan, Shape};
-use rusqlite::Connection;
 use serde_json::Value as Json;
 
 pub use audio::auto_trim::{
@@ -125,7 +124,7 @@ pub use ml::{
     ml_select, ml_select_with_op,
 };
 pub use open::{open, open_recipe};
-pub use save_ops::{cancel_export_psd, discard_draft, export_psd, save};
+pub use save_ops::{cancel_export_psd, discard_draft, export_psd, save, version_list};
 pub use selection::{
     MaskViewInfo, MaskViewOutcome, SELECTION_HISTORY_MAX, SelectionCombineMode, SelectionExpr,
     SelectionOp, SelectionOpOutcome, SelectionRefineSummary, SelectionSummary, mask_view,
@@ -157,17 +156,17 @@ use kura_core::CoreError;
 #[cfg(test)]
 use kura_core::edit::drafts;
 pub use kura_core::edit::export_psd::PsdExportResult;
-use kura_core::edit::save::Base;
+use kura_core::edit::storage::EditorStorage;
+use kura_core::edit::{EngineRuntime, EngineServices, anchors, save::Base};
 #[cfg(test)]
-use kura_core::edit::save::{SaveAction, SaveRequest, start_save};
-#[cfg(test)]
-use kura_core::edit::store;
-use kura_core::edit::versions::{self, FileState, VersionKind};
-use kura_core::edit::{EngineRuntime, EngineServices, anchors};
+use kura_core::edit::{
+    save::{SaveAction, SaveRequest, start_save},
+    store,
+};
 #[cfg(test)]
 use kura_core::jobs::JobManager;
 use kura_core::jobs::{JobId, JobState};
-use kura_core::library::{Library, hex, parse_hex32};
+use kura_core::library::{hex, parse_hex32};
 use kura_engine::codec::CodecSet;
 
 /// バージョンごとの計画を保持する数（取り消し・やり直しで描画のノードを読み直さない。docs/editing.md §12.4）。
@@ -689,8 +688,8 @@ pub struct Editor {
     original_path: std::path::PathBuf,
     original_format: &'static str,
     original_hash: Digest,
-    /// 終了時の一時固定ブロブ解放に使うライブラリ参照（M22 段 2）。
-    library: Arc<Library>,
+    /// 終了時の一時固定ブロブ解放・ML 回収に使うストレージ境界ハンドル（M22 段 2・ADR-305）。
+    storage: EditorStorage,
     runtime: Arc<EngineRuntime>,
     codecs: Arc<CodecSet>,
     /// 予約枠の持ち主（ライブラリの `EngineServices` と共有）。
@@ -911,10 +910,8 @@ impl Editor {
         self.autosave.close();
         drop(ml_pins);
         // 下書きスレッド終了後（最終 Put/Discard 完了後）に未参照の一時固定ブロブだけを厳密解放する（unreferenced == 0）
-        layers::merge::release_ephemeral_blobs(&self.library, &ephemeral_hashes);
-        if had_ml_activity
-            && let Err(err) = kura_core::edit::ml_assets::sweep_unreferenced(&self.library)
-        {
+        self.storage.release_ephemeral_blobs(&ephemeral_hashes);
+        if had_ml_activity && let Err(err) = self.storage.sweep_unreferenced_ml() {
             tracing::warn!(%err, "セッション終了時の未参照 ML 固定素材を回収できませんでした");
         }
         self.unregister_sam2_session();
@@ -929,7 +926,7 @@ impl Editor {
         if !self.sam2_registered.swap(false, Ordering::AcqRel) {
             return;
         }
-        let staging_dir = self.library.layout().staging_dir();
+        let staging_dir = self.storage.staging_dir();
         if let Some(services) = self.services.upgrade() {
             services.unregister_editor_session(&self.id, &staging_dir);
         } else {
@@ -1051,9 +1048,8 @@ impl Editor {
                 })
                 .flatten();
                 let base = from_result.or_else(|| {
-                    env.library
-                        .db()
-                        .read(|c| versions::head(c, self.item_id))
+                    env.storage
+                        .version_head(self.item_id)
                         .ok()
                         .flatten()
                         .map(|h| Base {
@@ -1246,37 +1242,6 @@ pub fn cancel_open(engine: &EngineServices, item_id: i64) -> bool {
     }
 }
 
-/// アイテムのバージョンの一覧（バージョンの順。まだ保存していなければ空）。
-pub fn version_list(conn: &Connection, item_id: i64) -> kura_core::Result<Vec<VersionSummary>> {
-    let kind = |k: VersionKind| match k {
-        VersionKind::Original => "original",
-        VersionKind::Edit => "edit",
-        VersionKind::Revert => "revert",
-    };
-    let state = |s: FileState| match s {
-        FileState::Hold => "hold",
-        FileState::Waiting => "waiting",
-        FileState::Kept => "kept",
-        FileState::Released => "released",
-    };
-    Ok(versions::list(conn, item_id)?
-        .into_iter()
-        .map(|v| VersionSummary {
-            version: v.version,
-            kind: kind(v.kind),
-            revert_to: v.revert_to,
-            ext: v.ext,
-            format: v.format,
-            size_bytes: v.size_bytes,
-            width: v.width,
-            height: v.height,
-            duration_ms: v.duration_ms,
-            file_state: state(v.file_state),
-            created_at: v.created_at,
-        })
-        .collect())
-}
-
 /// 下書きを置く間隔（テストは間引かない）。
 fn draft_interval() -> Duration {
     if cfg!(test) {
@@ -1345,7 +1310,7 @@ mod fixed_budget_tests {
         );
         let (a, _, _) = env.png(1);
         let eenv = EditorEnv {
-            library: &env.lib,
+            storage: env.lib.editor_storage(),
             jobs: &env.jobs,
             engine: &env.engine,
         };

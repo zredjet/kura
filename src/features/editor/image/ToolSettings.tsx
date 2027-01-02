@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef } from 'react';
 import { Segmented } from '../../../components/Segmented/Segmented';
 import { Switch } from '../../../components/Switch/Switch';
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
 import editorStyles from '../Editor.module.css';
 import styles from './ToolCapsule.module.css';
 import { useEditorStore } from '../editorStore';
@@ -49,7 +49,7 @@ import {
 import { VectorPenGroup } from './capsule/VectorPenGroup';
 import { VectorShapeGroup } from './capsule/VectorShapeGroup';
 
-const t = ja.editor;
+const t = editor;
 
 /**
  * 下のガラスのカプセル（再生バーの位置。M21 案 2A コンテキスト 2 段構成）：

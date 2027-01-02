@@ -12,7 +12,7 @@ import { LinkIcon } from '../../components/icons/LinkIcon';
 import { Segmented } from '../../components/Segmented/Segmented';
 import { Select } from '../../components/Select/Select';
 import { Switch } from '../../components/Switch/Switch';
-import { ja } from '../../i18n/ja';
+import { editor } from '../../i18n/ja/editor';
 import type { EditColorSpaceDto, Issue, JsonValue, ParamSpec } from '../../ipc/edit';
 import { formatCount } from '../../lib/format';
 import { isImeKey } from '../../lib/ime';
@@ -69,7 +69,7 @@ import {
 
 export { cancelParamDrag };
 
-const t = ja.editor;
+const t = editor;
 
 /** 欄が送るもの（ノード・引数は呼ぶ側が決める）。送った編集操作の番号を返す（送れなければ null）。 */
 type Send = (gesture: ParamGesture) => number | null;

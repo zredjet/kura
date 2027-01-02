@@ -9,7 +9,7 @@
 
 import { create } from 'zustand';
 
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import type { AssetDto } from '../../ipc/asset';
 import { getAsset } from '../../ipc/asset';
 import { isIpcError } from '../../ipc/result';
@@ -21,7 +21,7 @@ import { usePlayerStore } from '../player/playerStore';
 import { audioRuntime, MediaHttpError, onAuditionStopped, touchAudio } from './audioRuntime';
 import { type LoopRange, settingLoopOf } from './useLoopRange';
 
-const t = ja.asset;
+const t = jaLibrary.asset;
 
 export type AuditionStatus = 'idle' | 'loading' | 'playing';
 

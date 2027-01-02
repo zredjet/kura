@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 
 import { EyedropperIcon } from '../../../../components/icons/EyedropperIcon';
-import { ja } from '../../../../i18n/ja';
+import { editorCore } from '../../../../i18n/ja/editor/core';
 import type { EditNodeDto } from '../../../../ipc/edit';
 import { autoAdjustNode, sendParam, useEditorStore } from '../../editorStore';
 import { opName, paramLabel, paramsOf } from '../../opsCatalog';
@@ -9,7 +9,7 @@ import { cancelWhiteBalancePick, toggleWhiteBalancePick, useImageStore } from '.
 import styles from './Widgets.module.css';
 import { GradientSliderRow } from './widgetUtils';
 
-const t = ja.editor.whiteBalance;
+const t = editorCore.whiteBalance;
 
 function readNum(v: unknown): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : 0;
@@ -60,10 +60,10 @@ export function WhiteBalanceEditor({ node }: { node: EditNodeDto }) {
             type="button"
             className={styles.smallBtn}
             disabled={!open}
-            aria-label={ja.editor.autoAdjustLabel(opName('adjust.white_balance'))}
+            aria-label={editorCore.autoAdjustLabel(opName('adjust.white_balance'))}
             onClick={() => autoAdjustNode(node.id)}
           >
-            {ja.editor.autoAdjust}
+            {editorCore.autoAdjust}
           </button>
         )}
       </div>

@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../i18n/ja';
+import { downloads } from '../../i18n/ja/workflows/downloads';
 import type { ToolInfoDto } from '../../ipc/downloads';
 import { ToolsPanel } from './ToolsPanel';
 
@@ -32,7 +32,7 @@ vi.mock('../../ipc/downloads', () => ({
 describe('ToolsPanel', () => {
   it('shows how to install missing tools (mpv is optional)', async () => {
     render(<ToolsPanel />);
-    const t = ja.downloads;
+    const t = downloads;
     expect(await screen.findByText('gallery-dl')).toBeTruthy();
     expect(screen.getAllByText(t.tools.missing)).toHaveLength(4);
     expect(screen.getByText(t.cookies.firefox)).toBeTruthy();

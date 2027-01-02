@@ -1,7 +1,7 @@
 import { useState } from 'react';
 
 import { Switch } from '../../../../components/Switch/Switch';
-import { ja } from '../../../../i18n/ja';
+import { editorCore } from '../../../../i18n/ja/editor/core';
 import type { EditNodeDto } from '../../../../ipc/edit';
 import editorStyles from '../../Editor.module.css';
 import { sendParam } from '../../editorStore';
@@ -9,7 +9,7 @@ import { paramsOf } from '../../opsCatalog';
 import styles from './Widgets.module.css';
 import { GradientSliderRow } from './widgetUtils';
 
-const t = ja.editor.colorBalance;
+const t = editorCore.colorBalance;
 
 type ToneBand = 'shadows' | 'midtones' | 'highlights';
 const BANDS: readonly ToneBand[] = ['shadows', 'midtones', 'highlights'];

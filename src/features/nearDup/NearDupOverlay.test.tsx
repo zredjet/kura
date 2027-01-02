@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../i18n/ja';
+import { nearDup } from '../../i18n/ja/workflows/nearDup';
 import type { JobProgress } from '../../ipc/jobs';
 import type { NearDupGroupDto, NearDupStatusDto } from '../../ipc/nearDup';
 import { invalidateItems, invalidateUnits } from '../../stores/itemCache';
@@ -307,19 +307,19 @@ describe('NearDupOverlay（M30）', () => {
     useTriageStore.setState({ open: false });
 
     // バックフィル起動
-    fireEvent.click(screen.getByRole('button', { name: ja.nearDup.startBackfill }));
+    fireEvent.click(screen.getByRole('button', { name: nearDup.startBackfill }));
     await waitFor(() => expect(mockStartNearDupBackfill).toHaveBeenCalledWith(42));
 
     // しきい値切替（厳密 ≤4）
-    fireEvent.click(screen.getByRole('button', { name: ja.nearDup.thresholdStrict }));
+    fireEvent.click(screen.getByRole('button', { name: nearDup.thresholdStrict }));
     await waitFor(() => expect(mockGetNearDupGroups).toHaveBeenCalledWith(4, false, 100, 42));
 
     // 主導線「ユニットにまとめる」
-    const unitBtn = screen.getByRole('button', { name: ja.nearDup.actionGroupUnit });
+    const unitBtn = screen.getByRole('button', { name: nearDup.actionGroupUnit });
     fireEvent.click(unitBtn);
     await waitFor(() =>
       expect(mockCreateSetUnit).toHaveBeenCalledWith(
-        ja.nearDup.defaultUnitName('アイコン高解像度'),
+        nearDup.defaultUnitName('アイコン高解像度'),
         [101, 102],
         42,
       ),
@@ -370,18 +370,16 @@ describe('NearDupOverlay（M30）', () => {
       await useNearDupStore.getState().openNearDup();
     });
 
-    fireEvent.click(screen.getByRole('button', { name: ja.nearDup.actionCleanup }));
+    fireEvent.click(screen.getByRole('button', { name: nearDup.actionCleanup }));
     // プロジェクト連携警告とユニット所属警告の両方が表示される
     const alerts = screen.getAllByRole('alert');
-    expect(alerts.some((a) => a.textContent?.includes(ja.nearDup.cleanupProjectWarningTitle))).toBe(
+    expect(alerts.some((a) => a.textContent?.includes(nearDup.cleanupProjectWarningTitle))).toBe(
       true,
     );
-    expect(alerts.some((a) => a.textContent?.includes(ja.nearDup.cleanupUnitWarningTitle))).toBe(
-      true,
-    );
+    expect(alerts.some((a) => a.textContent?.includes(nearDup.cleanupUnitWarningTitle))).toBe(true);
 
     // クレジット選択肢から空クレジットのアイテム（103）が除外されている
-    const creditGroup = screen.getByRole('radiogroup', { name: ja.nearDup.cleanupCreditTitle });
+    const creditGroup = screen.getByRole('radiogroup', { name: nearDup.cleanupCreditTitle });
     const creditRadios = creditGroup.querySelectorAll<HTMLInputElement>('input[type="radio"]');
     expect(creditRadios).toHaveLength(2);
     expect(creditGroup.textContent).not.toContain('クレジット無し版');
@@ -390,10 +388,10 @@ describe('NearDupOverlay（M30）', () => {
     act(() => {
       useNearDupStore.setState({ groups: [] });
     });
-    expect(screen.getByText(ja.nearDup.cleanupDialogTitle)).toBeInTheDocument();
+    expect(screen.getByText(nearDup.cleanupDialogTitle)).toBeInTheDocument();
 
     // クレジット未選択のうちは確定ボタン無効
-    const confirmBtn = screen.getByRole('button', { name: ja.nearDup.cleanupConfirm });
+    const confirmBtn = screen.getByRole('button', { name: nearDup.cleanupConfirm });
     expect(confirmBtn).toBeDisabled();
 
     fireEvent.click(creditRadios[1]!);
@@ -403,18 +401,18 @@ describe('NearDupOverlay（M30）', () => {
     fireEvent.click(confirmBtn);
     await waitFor(() => expect(useNearDupStore.getState().busyGroupKey).toBe('phash:1,2'));
     fireEvent.keyDown(document, { key: 'Escape' });
-    expect(screen.getByText(ja.nearDup.cleanupDialogTitle)).toBeInTheDocument();
+    expect(screen.getByText(nearDup.cleanupDialogTitle)).toBeInTheDocument();
 
     // 失敗時はエラーがダイアログ内部に表示される
     await act(async () => {
       cleanupDef.reject(new Error('競合しました'));
       await cleanupDef.promise.catch(() => {});
     });
-    const dialog = screen.getByRole('dialog', { name: ja.nearDup.cleanupDialogTitle });
+    const dialog = screen.getByRole('dialog', { name: nearDup.cleanupDialogTitle });
     expect(dialog.textContent).toContain('競合しました');
 
     // 再実行して expectedBlobs 付きで成功する
-    fireEvent.click(screen.getByRole('button', { name: ja.nearDup.cleanupConfirm }));
+    fireEvent.click(screen.getByRole('button', { name: nearDup.cleanupConfirm }));
     await waitFor(() =>
       expect(mockKeepBestTrashRest).toHaveBeenLastCalledWith(
         101,
@@ -430,7 +428,7 @@ describe('NearDupOverlay（M30）', () => {
     );
     expect(invalidateItems).toHaveBeenCalledWith([101, 102]);
     expect(invalidateUnits).toHaveBeenCalledWith();
-    await waitFor(() => expect(screen.getByText(ja.nearDup.empty)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(nearDup.empty)).toBeInTheDocument());
   });
 
   it('truncatedBlobs は一括却下を無効化し、遅延 loadGroups が却下済みグループを復活させない', async () => {
@@ -461,8 +459,8 @@ describe('NearDupOverlay（M30）', () => {
       await useNearDupStore.getState().openNearDup();
     });
 
-    expect(screen.getByText(ja.nearDup.truncatedBlobsBadge('2', '60'))).toBeInTheDocument();
-    const dismissButtons = screen.getAllByRole('button', { name: ja.nearDup.actionDismiss });
+    expect(screen.getByText(nearDup.truncatedBlobsBadge('2', '60'))).toBeInTheDocument();
+    const dismissButtons = screen.getAllByRole('button', { name: nearDup.actionDismiss });
     expect(dismissButtons[0]).toBeDisabled();
     expect(dismissButtons[1]).not.toBeDisabled();
 
@@ -563,7 +561,7 @@ describe('NearDupOverlay（M30）', () => {
     expect(screen.getByText(/8 \/ 10 件/)).toBeInTheDocument();
 
     // CleanupDialog 表示中に done が来ても再読込を保留する
-    fireEvent.click(screen.getByRole('button', { name: ja.nearDup.actionCleanup }));
+    fireEvent.click(screen.getByRole('button', { name: nearDup.actionCleanup }));
     act(() => {
       emitJob({
         id: 1,
@@ -579,7 +577,7 @@ describe('NearDupOverlay（M30）', () => {
     expect(useNearDupStore.getState().pendingDoneReload).toBe(true);
 
     // ダイアログを閉じたら保留していた再読込を実行する
-    fireEvent.click(screen.getByRole('button', { name: ja.nearDup.cleanupCancel }));
+    fireEvent.click(screen.getByRole('button', { name: nearDup.cleanupCancel }));
     await waitFor(() => expect(mockGetNearDupGroups).toHaveBeenCalledTimes(1));
     expect(useNearDupStore.getState().pendingDoneReload).toBe(false);
   });
@@ -659,7 +657,7 @@ describe('NearDupOverlay（M30）', () => {
       expect(starts[i]!).toBeGreaterThanOrEqual(expectedMin);
     }
 
-    fireEvent.click(screen.getByLabelText(ja.nearDup.includeLowVar));
+    fireEvent.click(screen.getByLabelText(nearDup.includeLowVar));
     await waitFor(() => expect(mockGetNearDupGroups).toHaveBeenCalledWith(6, true, 100, 42));
 
     act(() => {

@@ -7,7 +7,7 @@ import { RatingInput } from '../../../components/RatingInput/RatingInput';
 import { CloseIcon } from '../../../components/icons/CloseIcon';
 import { FolderIcon } from '../../../components/icons/FolderIcon';
 import { MoreIcon } from '../../../components/icons/MoreIcon';
-import { ja } from '../../../i18n/ja';
+import { jaLibrary } from '../../../i18n/ja/library';
 import { isUnitEntry, selectionInfo, unitIdOf } from '../../../ipc/items';
 import { tagLabel } from '../../../ipc/tags';
 import { formatCount } from '../../../lib/format';
@@ -33,7 +33,7 @@ import { TAG_FOCUS_KEY } from './ItemInspector';
 import { NoteField } from './NoteField';
 import { useLoaded } from './useLoaded';
 
-const t = ja.inspector;
+const t = jaLibrary.inspector;
 
 /** 重ねて見せるカードの大きさ（Inspector.module.css の `.stackCard`）。 */
 const STACK_CARD = { w: 120, h: 120 };
@@ -112,7 +112,7 @@ export function MultiInspector({ entries }: { entries: number[] }) {
       <div className={styles.head}>
         <h2 className={styles.title}>{t.selected(formatCount(entries.length))}</h2>
         {data && data.info.count !== entries.length && (
-          <p className={styles.meta}>{ja.library.itemCount(formatCount(data.info.count))}</p>
+          <p className={styles.meta}>{jaLibrary.library.itemCount(formatCount(data.info.count))}</p>
         )}
         {data && !trash && (
           <RatingInput
@@ -128,7 +128,7 @@ export function MultiInspector({ entries }: { entries: number[] }) {
             size="sm"
             onClick={() => void useFontCompareStore.getState().openCompare(entries)}
           >
-            {ja.fontCompare.entryLabel}
+            {jaLibrary.fontCompare.entryLabel}
           </Button>
         )}
       </div>
@@ -218,7 +218,9 @@ export function MultiInspector({ entries }: { entries: number[] }) {
           className={styles.moreButton}
           aria-label={t.more}
           aria-haspopup="menu"
-          onClick={(e) => openMenuBelow(e.currentTarget, ja.itemMenu.label, itemMenu(entries))}
+          onClick={(e) =>
+            openMenuBelow(e.currentTarget, jaLibrary.itemMenu.label, itemMenu(entries))
+          }
         >
           <MoreIcon size={16} />
         </button>

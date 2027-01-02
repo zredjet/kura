@@ -1,7 +1,8 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
+import { recipes } from '../../i18n/ja/workflows/recipes';
 import type { LibraryInfoDto } from '../../ipc/library';
 import {
   importStarterRecipe,
@@ -181,7 +182,7 @@ function makeLibraryInfo(sessionId: number): LibraryInfoDto {
   } as unknown as LibraryInfoDto;
 }
 
-const t = ja.recipes.starters;
+const t = recipes.starters;
 
 describe('StarterRecipesView とサイドバー導線', () => {
   beforeEach(() => {
@@ -205,7 +206,7 @@ describe('StarterRecipesView とサイドバー導線', () => {
 
   it('マイレシピ 0 件でもサイドバーからスターター集を開け、全 9 件（schema 2 の 2 件含む）とバッジ・注意書き・メディア絞り込みを表示する', async () => {
     render(<RecipeList />);
-    const row = screen.getByRole('button', { name: ja.sidebar.starterRecipes });
+    const row = screen.getByRole('button', { name: jaLibrary.sidebar.starterRecipes });
     expect(row).toBeInTheDocument();
     fireEvent.click(row);
     expect(useViewStore.getState().starterRecipes).toBe(true);
@@ -225,9 +226,9 @@ describe('StarterRecipesView とサイドバー導線', () => {
         expect(screen.getByText(starter.note)).toBeInTheDocument();
       }
     }
-    expect(screen.getByText(ja.recipes.mlBadge('vision.foreground/1'))).toBeInTheDocument();
-    expect(screen.getByText(ja.recipes.mlBadge('coreml.birefnet/1'))).toBeInTheDocument();
-    expect(screen.getByText(ja.recipes.preStepSilenceBadge)).toBeInTheDocument();
+    expect(screen.getByText(recipes.mlBadge('vision.foreground/1'))).toBeInTheDocument();
+    expect(screen.getByText(recipes.mlBadge('coreml.birefnet/1'))).toBeInTheDocument();
+    expect(screen.getByText(recipes.preStepSilenceBadge)).toBeInTheDocument();
 
     // 絞り込み（画像 7 件・音声 3 件・すべて 10 件）
     const filterGroup = screen.getByRole('group', { name: t.filterLabel });

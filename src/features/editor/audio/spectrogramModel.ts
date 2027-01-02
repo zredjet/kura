@@ -8,7 +8,7 @@
  * - 表示対象の形（レート・チャンネルの数）は、Rust の応答（`spectro`）が届くまでノードの入力の形から見積もる。
  */
 
-import { ja } from '../../../i18n/ja';
+import { editorAudio } from '../../../i18n/ja/editor/audio';
 import type {
   EditAudioNodeDto,
   EditSpecChannelDto,
@@ -24,7 +24,7 @@ import {
   type SpectroSettings,
 } from './spectrogramController';
 
-const t = ja.editor.audio;
+const t = editorAudio;
 const tg = t.spectrogram;
 
 /** 表示の設定を保持する箇所。 */

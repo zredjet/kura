@@ -1,6 +1,9 @@
 //! Kura の OS 非依存なドメインロジック（DB、取り込み、検索、ユニット、プレイリスト、ジョブ）。
 //!
-//! macOS 固有の処理は `kura-mac` に置き、このクレートには `cfg(target_os)` を書かない。
+//! macOS 固有の処理は `kura-mac`、OS 固有 POSIX `dirfd` / `open` フラグ / パス別名正規化は
+//! `kura-fs-os` へ隔離し、このクレートには `cfg(target_os)` と `unsafe` を一切書かない（ADR-305）。
+
+#![forbid(unsafe_code)]
 
 pub mod analysis;
 pub mod asset;
@@ -19,7 +22,7 @@ pub mod items;
 pub mod jobs;
 pub mod library;
 pub mod media;
-pub mod ml_models;
+pub use kura_ml_models as ml_models;
 pub mod ml_worker;
 pub mod near_dup;
 pub mod playback;

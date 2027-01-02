@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { askConfirm } from '../../components/Overlay/overlayStore';
-import { ja } from '../../i18n/ja';
+import { projectSync } from '../../i18n/ja/workflows/projects';
 import { revealPath } from '../../ipc/library';
 import {
   projectSyncAdopt,
@@ -74,7 +74,7 @@ vi.mock('../../ipc/projects', async (importOriginal) => ({
   projectUnusedCancel: vi.fn(),
 }));
 
-const t = ja.projectSync;
+const t = projectSync;
 
 const HASH_HERO = '1'.repeat(64);
 const HASH_ENEMY = '2'.repeat(64);

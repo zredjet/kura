@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 
 import { GearIcon } from '../../components/icons/GearIcon';
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
 import { libraryUsage, type LibraryUsageDto } from '../../ipc/library';
 import { formatBytes } from '../../lib/format';
 import { useSettingsStore } from '../../stores/settingsStore';
@@ -23,12 +23,12 @@ export function SidebarFooter() {
   const free = usage?.volumeAvailableBytes ?? null;
   const used = total !== null && free !== null && total > 0 ? (total - free) / total : null;
   const disk =
-    total !== null && free !== null ? ja.usage.disk(formatBytes(free), formatBytes(total)) : '';
+    total !== null && free !== null ? jaApp.usage.disk(formatBytes(free), formatBytes(total)) : '';
   return (
     <div className={styles.footer}>
       <div className={styles.usage} title={disk}>
         <div className={styles.usageText}>
-          <span>{ja.usage.label}</span>
+          <span>{jaApp.usage.label}</span>
           <span className={styles.usageValue}>{usage ? formatBytes(usage.libraryBytes) : ''}</span>
         </div>
         {used !== null && (
@@ -47,8 +47,8 @@ export function SidebarFooter() {
       <button
         type="button"
         className={styles.footerButton}
-        aria-label={ja.settings.open}
-        title={`${ja.settings.open}（⌘,）`}
+        aria-label={jaApp.settings.open}
+        title={`${jaApp.settings.open}（⌘,）`}
         onClick={() => useSettingsStore.getState().show()}
       >
         <GearIcon size={16} strokeWidth={1.8} />

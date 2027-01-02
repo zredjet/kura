@@ -4,12 +4,12 @@ import { Button } from '../../components/Button/Button';
 import { Dialog } from '../../components/Dialog/Dialog';
 import { CloseIcon } from '../../components/icons/CloseIcon';
 import { PlusIcon } from '../../components/icons/PlusIcon';
-import { ja } from '../../i18n/ja';
+import { downloads } from '../../i18n/ja/workflows/downloads';
 import { type DownloadRuleDto, type ToolDto, toolCommand } from '../../ipc/downloads';
 import { notify } from '../../stores/noticeStore';
 import styles from './Downloads.module.css';
 
-const t = ja.downloads.rules;
+const t = downloads.rules;
 
 /** 編集中の 1 件（引数は空白区切りの文字で持つ）。 */
 interface Draft {

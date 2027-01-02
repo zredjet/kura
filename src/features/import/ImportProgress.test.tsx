@@ -1,7 +1,8 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
+import { savingJob } from '../../i18n/ja/workflows/export';
 import type { JobProgress } from '../../ipc/jobs';
 import { cancelJob, pauseJob, resumeJob } from '../../ipc/jobs';
 import { libraryInfo } from '../../ipc/library';
@@ -121,13 +122,13 @@ describe('ImportProgress：保存のジョブ', () => {
     render(<ImportProgress />);
     act(() => track());
     wait(SAVE_CAPSULE_DELAY_MS);
-    expect(screen.getByRole('group', { name: ja.savingJob.label })).toBeInTheDocument();
+    expect(screen.getByRole('group', { name: savingJob.label })).toBeInTheDocument();
     expect(screen.getByRole('status')).toHaveTextContent('「long-60min」を保存しています');
     expect(screen.getByText('描いています')).toBeInTheDocument();
     expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '42');
-    fireEvent.click(screen.getByRole('button', { name: ja.progress.pause }));
+    fireEvent.click(screen.getByRole('button', { name: jaApp.progress.pause }));
     expect(pauseJob).toHaveBeenCalledWith(21);
-    fireEvent.click(screen.getByRole('button', { name: ja.progress.cancel }));
+    fireEvent.click(screen.getByRole('button', { name: jaApp.progress.cancel }));
     expect(cancelJob).toHaveBeenCalledWith(21);
   });
 
@@ -137,11 +138,11 @@ describe('ImportProgress：保存のジョブ', () => {
     expect(screen.getByRole('status')).toHaveTextContent(
       '「long-60min」の保存を一時停止しています',
     );
-    expect(screen.getByText(ja.savingJob.resumeNote)).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: ja.progress.pause })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: ja.progress.resume }));
+    expect(screen.getByText(savingJob.resumeNote)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: jaApp.progress.pause })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: jaApp.progress.resume }));
     expect(resumeJob).toHaveBeenCalledWith(21);
-    fireEvent.click(screen.getByRole('button', { name: ja.progress.cancel }));
+    fireEvent.click(screen.getByRole('button', { name: jaApp.progress.cancel }));
     expect(cancelJob).toHaveBeenCalledWith(21);
   });
 
@@ -160,11 +161,11 @@ describe('ImportProgress：保存のジョブ', () => {
     show({});
     render(<ImportProgress />);
     act(() => track({ state: 'paused' }));
-    const saving = screen.getByRole('group', { name: ja.savingJob.label });
-    const importing = screen.getByRole('group', { name: ja.progress.label });
-    fireEvent.click(within(saving).getByRole('button', { name: ja.progress.resume }));
+    const saving = screen.getByRole('group', { name: savingJob.label });
+    const importing = screen.getByRole('group', { name: jaApp.progress.label });
+    fireEvent.click(within(saving).getByRole('button', { name: jaApp.progress.resume }));
     expect(resumeJob).toHaveBeenCalledWith(21);
-    fireEvent.click(within(importing).getByRole('button', { name: ja.progress.pause }));
+    fireEvent.click(within(importing).getByRole('button', { name: jaApp.progress.pause }));
     expect(pauseJob).toHaveBeenCalledWith(9);
   });
 

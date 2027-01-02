@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
 import { listRecipes, type RecipeSummaryDto, reorderRecipes } from '../../ipc/recipes';
 import { notify } from '../../stores/noticeStore';
 import { movedOrder } from '../playlists/playlistActions';
@@ -63,7 +63,7 @@ export async function moveRecipe(
   try {
     await reorderRecipes(next);
   } catch (error) {
-    notify(ja.common.failed(error instanceof Error ? error.message : String(error)));
+    notify(jaApp.common.failed(error instanceof Error ? error.message : String(error)));
   }
   await useRecipeStore.getState().load();
 }

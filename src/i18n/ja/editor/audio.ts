@@ -1,3 +1,5 @@
+import { editorAudioTimeField } from './timeField';
+
 /** 音声エディタ（M13）の文言。 */
 export const editorAudio = {
   label: '音声エディタ',
@@ -89,7 +91,7 @@ export const editorAudio = {
   fadeHint: '上の角の三角をドラッグして長さを決めます',
   loopHint: '目盛りのマーカーをドラッグしてループの区間を決めます',
   // 時刻と状況
-  samples: (n: string) => `${n} サンプル`,
+  ...editorAudioTimeField,
   width: (time: string) => `表示 ${time}`,
   cursorAt: (time: string, samples: string) => `${time}（${samples} サンプル）`,
   selectionAt: (from: string, to: string, length: string) => `${from} – ${to}（${length}）`,
@@ -97,8 +99,6 @@ export const editorAudio = {
   /** 長い音声のストリーミング求解の間（M17 段 3。表示は前の内容のまま、新しい音に替わるまでの進み）。 */
   solving: (percent: string) => `変更を反映しています… ${percent}`,
   peaksBuilding: '波形を作っています…',
-  timeField: (label: string) => `${label}（分:秒.ミリ秒）`,
-  badTime: '「1:02.345」の形で入れてください',
   // ラウドネス
   loudnessTitle: 'ラウドネス',
   measuring: '計測しています…',

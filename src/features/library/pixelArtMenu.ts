@@ -1,5 +1,5 @@
 import type { MenuSubmenu } from '../../components/Menu/menuStore';
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import { type AssetChoiceDto, setAssetSettings } from '../../ipc/asset';
 import { isUnitEntry } from '../../ipc/items';
 import { getCached, invalidateItems, invalidateUnits } from '../../stores/itemCache';
@@ -15,9 +15,9 @@ import { attempt } from './actions';
 export const PIXEL_ART_CHOICES: readonly AssetChoiceDto[] = ['auto', 'yes', 'no'];
 
 export const PIXEL_ART_LABELS: Record<AssetChoiceDto, string> = {
-  auto: ja.mediaView.pixelArtAuto,
-  yes: ja.mediaView.pixelArtYes,
-  no: ja.mediaView.pixelArtNo,
+  auto: jaLibrary.mediaView.pixelArtAuto,
+  yes: jaLibrary.mediaView.pixelArtYes,
+  no: jaLibrary.mediaView.pixelArtNo,
 };
 
 /** 設定（null は自動）を選択肢にする。 */
@@ -83,7 +83,7 @@ export function pixelArtMenu(entries: readonly number[]): MenuSubmenu | null {
     return null;
   }
   return {
-    label: ja.mediaView.pixelArt,
+    label: jaLibrary.mediaView.pixelArt,
     submenu: PIXEL_ART_CHOICES.map((choice) => ({
       label: PIXEL_ART_LABELS[choice],
       checked: choice === target.current,

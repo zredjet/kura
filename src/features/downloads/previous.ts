@@ -1,9 +1,9 @@
-import { ja } from '../../i18n/ja';
+import { downloads } from '../../i18n/ja/workflows/downloads';
 import type { PreviousDownloadDto } from '../../ipc/downloads';
 import { relativeDateTime } from '../../lib/dates';
 import { formatCount } from '../../lib/format';
 
-const t = ja.downloads.previous;
+const t = downloads.previous;
 
 /** ダウンロード済みの URL を追加するときのメッセージ（いつ取得したか・今ライブラリにあるか・選択肢の説明）。 */
 export function previousMessage(previous: PreviousDownloadDto, now: number = Date.now()): string {

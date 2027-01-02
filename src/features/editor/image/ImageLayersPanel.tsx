@@ -38,7 +38,7 @@ import {
   openMenuBelow,
   useMenuStore,
 } from '../../../components/Menu/menuStore';
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
 import type { EditLayerModeDto, EditLayerSummaryDto, EditLayerTreeDto } from '../../../ipc/edit';
 import { isImeKey } from '../../../lib/ime';
 import editorStyles from '../Editor.module.css';
@@ -113,7 +113,7 @@ import {
 } from './layerTree';
 import { MaskThumbnail } from './MaskThumbnail';
 
-const t = ja.editor;
+const t = editor;
 
 /** ドラッグ並べ替えを開始する縦移動しきい値（px）。 */
 const DRAG_THRESHOLD = 4;

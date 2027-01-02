@@ -1,13 +1,13 @@
 import { useEffect, useId, useRef, useState } from 'react';
 
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import { formatDuration } from '../../lib/format';
 import { isImeKey } from '../../lib/ime';
 import { clampSeek } from '../../lib/seek';
 import { parseTime } from '../../lib/time';
 import styles from './SeekBar.module.css';
 
-const t = ja.seek;
+const t = jaLibrary.seek;
 
 /**
  * 今の時刻のボタン（ADR-230）：押すと欄になり、今の位置が「1:23.4」で全選択されて入る。「1:23.4」「83.4」「1:02:03.5」

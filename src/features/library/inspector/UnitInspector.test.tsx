@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../../i18n/ja';
+import { jaLibrary } from '../../../i18n/ja/library';
 import type { UnitDetailDto, UnitPatchDto } from '../../../ipc/units';
 import { UnitInspector } from './UnitInspector';
 
@@ -73,7 +73,9 @@ describe('UnitInspector', () => {
 
   it('逆順・ユニット内シャッフルのスイッチは、切り替えたあとの値を出す', async () => {
     render(<UnitInspector unitId={1} opened />);
-    const reverse = await screen.findByRole('switch', { name: ja.unitInspector.orderReverse });
+    const reverse = await screen.findByRole('switch', {
+      name: jaLibrary.unitInspector.orderReverse,
+    });
     expect(reverse).not.toBeChecked();
 
     fireEvent.click(reverse);
@@ -82,7 +84,7 @@ describe('UnitInspector', () => {
     // 見た目（つまみの位置と色）は data-checked で決まる
     expect(reverse.parentElement).toHaveAttribute('data-checked', 'true');
 
-    const shuffle = screen.getByRole('switch', { name: ja.unitInspector.innerShuffle });
+    const shuffle = screen.getByRole('switch', { name: jaLibrary.unitInspector.innerShuffle });
     fireEvent.click(shuffle);
     await waitFor(() => expect(stored.innerShuffle).toBe(true));
     await waitFor(() => expect(shuffle).toBeChecked());

@@ -312,7 +312,7 @@ fn ml_batch_matches_editor_input_key_and_invalidates_corrupt_cache() {
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 
     let eenv = EditorEnv {
-        library: &env.lib,
+        storage: env.lib.editor_storage(),
         jobs: &env.jobs,
         engine: &env.engine,
     };
@@ -520,7 +520,7 @@ fn ml_batch_open_editor_reserved_budget_no_deadlock() {
     let (big_item, _) = add_item(&env.lib, &big_png, "png", "大きい画像");
 
     let eenv = EditorEnv {
-        library: &env.lib,
+        storage: env.lib.editor_storage(),
         jobs: &env.jobs,
         engine: &env.engine,
     };
@@ -574,7 +574,7 @@ fn ml_batch_with_bindings_on_edited_head_with_fixed_input_saves() {
     };
     let (edited, _) = add_item(&env.lib, &png, "png", "編集済み画像");
     let eenv = EditorEnv {
-        library: &env.lib,
+        storage: env.lib.editor_storage(),
         jobs: &env.jobs,
         engine: &env.engine,
     };

@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 
 import { isLibraryKeysBlocked } from '../../app/overlayGuard';
 import { openMenuBelow } from '../../components/Menu/menuStore';
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import { isUnitEntry, unitIdOf } from '../../ipc/items';
 import { controlOwnsKey, isTextEntry } from '../../lib/keys';
 import { applySeekAction, seekKeyAction } from '../../lib/seekKeys';
@@ -185,7 +185,7 @@ export function handleLibraryKey(e: KeyboardEvent): boolean {
   if (e.ctrlKey && key === 'Enter') {
     const target = document.querySelector<HTMLElement>(`[data-entry="${focus ?? -1}"]`);
     if (target && entries.length > 0) {
-      openMenuBelow(target, ja.itemMenu.label, itemMenu(entries));
+      openMenuBelow(target, jaLibrary.itemMenu.label, itemMenu(entries));
       return true;
     }
     return false;

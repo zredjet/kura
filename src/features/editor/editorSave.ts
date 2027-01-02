@@ -36,8 +36,8 @@
 
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { isTauri } from '@tauri-apps/api/core';
-
-import { ja } from '../../i18n/ja';
+import { jaApp as jaA } from '../../i18n/ja/app';
+import { editorCore } from '../../i18n/ja/editor/core';
 import {
   MEDIA_EXTENSIONS,
   pickCubeExportLocation,
@@ -106,7 +106,9 @@ export { cancelPsdExport, reopenFlattenedLayers };
 import { type FormatTable, outputChoice } from './formats';
 import { formatsFor } from './kindTraits';
 
-const t = ja.editor;
+const t = editorCore;
+const loadEditorImageT = () => import('../../i18n/ja/editor/image').then((m) => m.editorImage);
+type EditorImageT = Awaited<ReturnType<typeof loadEditorImageT>>;
 
 /** 最初の段のまま、この時間（ms）進まなければ「エディタを閉じると進みます」。 */
 export const SLOW_SAVE_MS = 3000;
@@ -677,7 +679,7 @@ function controlSave(call: (id: number) => Promise<unknown>): void {
   const job = s.save?.job ?? waitedSave(s);
   if (job === undefined) return;
   call(job).catch((error: unknown) =>
-    notify(ja.common.failed(error instanceof Error ? error.message : String(error))),
+    notify(jaA.common.failed(error instanceof Error ? error.message : String(error))),
   );
 }
 
@@ -716,7 +718,7 @@ export function answerDraft(answer: 'discard' | 'open'): void {
       }
     },
     (error: unknown) =>
-      notify(ja.common.failed(error instanceof Error ? error.message : String(error))),
+      notify(jaA.common.failed(error instanceof Error ? error.message : String(error))),
   );
 }
 
@@ -802,7 +804,7 @@ async function checkAssetFit(
   try {
     const st = (await getAsset(itemId)).settings;
     if (before?.kind === 'audio') {
-      if (sizeChanged && st.loopRange) notify(t.audio.assetSettingsCheckAudio);
+      if (sizeChanged && st.loopRange) notify(t.assetSettingsCheckAudio);
     } else if (st.grid || st.pivot || st.loopRange) {
       notify(sizeChanged ? t.assetSettingsCheck : t.assetSettingsCheckTransform);
     }
@@ -849,7 +851,7 @@ async function reopenAfterRevert(): Promise<void> {
       sizes?.spaceReset === true,
     );
   } catch (error) {
-    notify(ja.common.failed(error instanceof Error ? error.message : String(error)));
+    notify(jaA.common.failed(error instanceof Error ? error.message : String(error)));
   } finally {
     reopening = false;
   }
@@ -1137,6 +1139,18 @@ export function confirmReopenFlattened(): void {
   });
 }
 
+function canStartImageAuxAction(s: EditorState, session: string | null): session is string {
+  return (
+    Boolean(session) &&
+    s.phase === 'open' &&
+    s.kind === 'image' &&
+    s.recipe === null &&
+    s.sheet === null &&
+    !s.mlBusy &&
+    !s.lutBusy
+  );
+}
+
 /**
  * エディタからレイヤー付き PSD を書き出す（`［保存 ▾］` → `［レイヤー付きで書き出す（PSD）…］`。M22 段 6）。
  * セッションの rev・dirty・履歴・下書きは一切変えず、完了時に Finder 表示アクション付き通知を出す。
@@ -1144,32 +1158,21 @@ export function confirmReopenFlattened(): void {
 export async function requestExportPsd(): Promise<void> {
   const s0 = useEditorStore.getState();
   const session = editorSession();
-  if (
-    !session ||
-    s0.phase !== 'open' ||
-    s0.kind !== 'image' ||
-    s0.recipe !== null ||
-    s0.sheet !== null ||
-    s0.mlBusy ||
-    s0.lutBusy ||
-    s0.psdExport?.running ||
-    psdExportBusy
-  ) {
+  if (!canStartImageAuxAction(s0, session) || s0.psdExport?.running || psdExportBusy) {
     return;
   }
   const rawTitle = (s0.item?.title ?? 'image').replace(/[\\/\0]/g, '-').trim() || 'image';
   const defaultStem = rawTitle.replace(/\.psd$/i, '') || 'image';
   psdExportBusy = true;
+  let layers: EditorImageT['layers'] | null = null;
   let picked: string | null;
   try {
-    picked = await pickPsdSaveLocation(
-      t.layers.exportPsdTitle,
-      defaultStem,
-      t.layers.exportPsdFilter,
-    );
+    layers = (await loadEditorImageT()).layers;
+    picked = await pickPsdSaveLocation(layers.exportPsdTitle, defaultStem, layers.exportPsdFilter);
   } catch (error) {
     psdExportBusy = false;
-    notify(t.layers.exportPsdFailed(error instanceof Error ? error.message : String(error)));
+    const msg = error instanceof Error ? error.message : String(error);
+    notify(layers ? layers.exportPsdFailed(msg) : jaA.common.failed(msg));
     return;
   }
   if (!picked || editorSession() !== session || useEditorStore.getState().phase !== 'open') {
@@ -1186,8 +1189,8 @@ export async function requestExportPsd(): Promise<void> {
     if (editorSession() === session) {
       useEditorStore.setState({ psdExport: null });
     }
-    notify(t.layers.exportPsdDone, {
-      label: t.layers.revealInFinder,
+    notify(layers.exportPsdDone, {
+      label: layers.revealInFinder,
       run: () => {
         void revealPath(exported.path).catch(() => undefined);
       },
@@ -1198,9 +1201,9 @@ export async function requestExportPsd(): Promise<void> {
       useEditorStore.setState({ psdExport: null });
     }
     if (cancelRequested || isIpcError(error, 'Conflict')) {
-      notify(t.layers.exportPsdCanceled);
+      notify(layers.exportPsdCanceled);
     } else {
-      notify(t.layers.exportPsdFailed(error instanceof Error ? error.message : String(error)));
+      notify(layers.exportPsdFailed(error instanceof Error ? error.message : String(error)));
     }
   } finally {
     psdExportBusy = false;
@@ -1232,26 +1235,19 @@ function canContinueLut(session: string): boolean {
 export async function requestAttachLut3d(): Promise<void> {
   const s0 = useEditorStore.getState();
   const session = editorSession();
-  if (
-    s0.phase !== 'open' ||
-    !session ||
-    s0.kind !== 'image' ||
-    s0.recipe !== null ||
-    s0.sheet !== null ||
-    s0.mlBusy ||
-    s0.lutBusy
-  ) {
-    return;
-  }
+  if (!canStartImageAuxAction(s0, session)) return;
   useEditorStore.setState({ lutBusy: true });
+  let lut: EditorImageT['lut'] | null = null;
   let picked: string | null;
   try {
-    picked = await pickCubeLutFile(t.lut.importTitle, t.lut.importFilter);
+    lut = (await loadEditorImageT()).lut;
+    picked = await pickCubeLutFile(lut.importTitle, lut.importFilter);
   } catch (error) {
     if (editorSession() === session) {
       useEditorStore.setState({ lutBusy: false });
       if (isSameOpenEditor(session)) {
-        notify(t.lut.importFailed(error instanceof Error ? error.message : String(error)));
+        const msg = error instanceof Error ? error.message : String(error);
+        notify(lut ? lut.importFailed(msg) : jaA.common.failed(msg));
       }
     }
     return;
@@ -1266,7 +1262,7 @@ export async function requestAttachLut3d(): Promise<void> {
     const viewport = currentEditorViewport();
     if (!viewport) {
       if (isSameOpenEditor(session)) {
-        notify(t.lut.importFailed(t.lut.noViewport));
+        notify(lut.importFailed(lut.noViewport));
       }
       return;
     }
@@ -1279,10 +1275,10 @@ export async function requestAttachLut3d(): Promise<void> {
       selectCreatedOp: 'adjust.lut_3d',
       upto,
     });
-    notify(t.lut.importDone);
+    notify(lut.importDone);
   } catch (error) {
     if (isSameOpenEditor(session)) {
-      notify(t.lut.importFailed(error instanceof Error ? error.message : String(error)));
+      notify(lut.importFailed(error instanceof Error ? error.message : String(error)));
     }
   } finally {
     if (editorSession() === session) {
@@ -1295,52 +1291,47 @@ export async function requestAttachLut3d(): Promise<void> {
 export async function requestExportLutCube(): Promise<void> {
   const s0 = useEditorStore.getState();
   const session = editorSession();
-  if (
-    s0.phase !== 'open' ||
-    !session ||
-    s0.kind !== 'image' ||
-    s0.recipe !== null ||
-    s0.sheet !== null ||
-    s0.mlBusy ||
-    s0.lutBusy
-  ) {
-    return;
-  }
+  if (!canStartImageAuxAction(s0, session)) return;
   useEditorStore.setState({ lutBusy: true });
+  let lut: EditorImageT['lut'] | null = null;
   try {
+    const { lut: lutT, layers } = await loadEditorImageT();
+    lut = lutT;
     await whenEditorSettled();
     if (!canContinueLut(session)) return;
     const check = await checkEditLutExportable(session);
     if (!canContinueLut(session)) return;
     if (!check.exportable) {
+      const { ops } = (await import('../../i18n/ja/editor/ops')).editorOps;
       const names = check.blockingOps
         .map(
           (id) =>
-            (t.ops as Record<string, { name: string } | undefined>)[id]?.name ??
-            t.lut.exportBlockedReasons[id] ??
+            (ops as Record<string, { name: string } | undefined>)[id]?.name ??
+            lutT.exportBlockedReasons[id] ??
             id,
         )
         .join('・');
-      notify(t.lut.exportBlocked(names));
+      notify(lutT.exportBlocked(names));
       return;
     }
     const rawTitle = (s0.item?.title ?? 'lut').replace(/[\\/\0]/g, '-').trim() || 'lut';
     const defaultStem = stripMediaExtension(rawTitle) || 'lut';
-    const picked = await pickCubeExportLocation(t.lut.exportTitle, defaultStem, t.lut.exportFilter);
+    const picked = await pickCubeExportLocation(lutT.exportTitle, defaultStem, lutT.exportFilter);
     if (!picked || !canContinueLut(session)) return;
     await whenEditorSettled();
     if (!canContinueLut(session)) return;
     const exported = await exportEditLutCube(session, picked, 33, defaultStem);
     if (!isSameOpenEditor(session)) return;
-    notify(t.lut.exportDone, {
-      label: t.layers.revealInFinder,
+    notify(lutT.exportDone, {
+      label: layers.revealInFinder,
       run: () => {
         void revealPath(exported.path).catch(() => undefined);
       },
     });
   } catch (error) {
     if (isSameOpenEditor(session)) {
-      notify(t.lut.exportFailed(error instanceof Error ? error.message : String(error)));
+      const msg = error instanceof Error ? error.message : String(error);
+      notify(lut ? lut.exportFailed(msg) : jaA.common.failed(msg));
     }
   } finally {
     if (editorSession() === session) {

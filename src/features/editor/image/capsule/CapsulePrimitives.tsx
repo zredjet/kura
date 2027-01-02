@@ -1,7 +1,7 @@
 import { useCallback, useId, useState } from 'react';
 import { ChevronLeftIcon } from '../../../../components/icons/ChevronLeftIcon';
 import { ChevronRightIcon } from '../../../../components/icons/ChevronRightIcon';
-import { ja } from '../../../../i18n/ja';
+import { editor } from '../../../../i18n/ja/editor';
 import { formatCount } from '../../../../lib/format';
 import editorStyles from '../../Editor.module.css';
 import styles from '../ToolCapsule.module.css';
@@ -11,7 +11,7 @@ import { ColorPicker, Swatch } from '../ColorPicker';
 import { setEditorFrame, stepEditorFrame, useImageStore } from '../imageStore';
 import { useToolStore } from '../toolStore';
 
-const t = ja.editor;
+const t = editor;
 
 const EDGE_GAP = 8;
 

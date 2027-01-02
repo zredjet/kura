@@ -1,4 +1,4 @@
-import { ja } from '../../../i18n/ja';
+import { editorAudio } from '../../../i18n/ja/editor/audio';
 import editorStyles from '../Editor.module.css';
 import { paramLabel } from '../opsCatalog';
 import styles from './Audio.module.css';
@@ -6,8 +6,8 @@ import { editSidechain, endSidechainEdit, useAudioStore } from './audioStore';
 import { useEqBands } from './EqBandsField';
 import { dbText, type EqBand, freqText, hasGain } from './eqModel';
 
-const t = ja.editor.audio.dynamics;
-const ts = ja.editor.audio.spectrum;
+const t = editorAudio.dynamics;
+const ts = editorAudio.spectrum;
 
 /** サイドチェーンのフィルタの要約（有効なバンドの「型 周波数（利得）」を順に。なければ「なし」）。 */
 export function sidechainSummary(bands: readonly EqBand[]): string {

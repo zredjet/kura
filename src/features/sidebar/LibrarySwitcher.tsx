@@ -1,7 +1,6 @@
 import { homeDir } from '@tauri-apps/api/path';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-
 import { CheckIcon } from '../../components/icons/CheckIcon';
 import { CloseIcon } from '../../components/icons/CloseIcon';
 import { FolderIcon } from '../../components/icons/FolderIcon';
@@ -11,7 +10,8 @@ import { PlusIcon } from '../../components/icons/PlusIcon';
 import { UpDownIcon } from '../../components/icons/UpDownIcon';
 import { WarningIcon } from '../../components/icons/WarningIcon';
 import { cancelOverlay, useOverlayStore } from '../../components/Overlay/overlayStore';
-import { ja } from '../../i18n/ja';
+import { jaApp as jaA } from '../../i18n/ja/app';
+import { jaLibrary as jaL } from '../../i18n/ja/library';
 import { pickExistingLibrary, pickNewLibraryLocation } from '../../ipc/dialogs';
 import {
   type AppError,
@@ -35,7 +35,6 @@ import { useNearDupStore } from '../nearDup/nearDupStore';
 import { useTriageStore } from '../triage/triageStore';
 import popStyles from './LibrarySwitcher.module.css';
 import styles from './Sidebar.module.css';
-
 const EDGE_GAP = 8;
 const POPOVER_GAP = 6;
 const POPOVER_W = 300;
@@ -92,7 +91,7 @@ function reportSwitchFailure(
     return;
   }
   if (useLibraryStore.getState().status === 'open') {
-    notify(overrideMessage ?? ja.welcome.failed(messageOf(error)));
+    notify(overrideMessage ?? jaA.welcome.failed(messageOf(error)));
   }
 }
 
@@ -115,7 +114,7 @@ export async function switchToLibrary(path: string): Promise<void> {
         startedOnWelcome,
         path,
         error,
-        notFound ? ja.welcome.notALibrary : undefined,
+        notFound ? jaA.welcome.notALibrary : undefined,
       );
     }
   });
@@ -125,7 +124,7 @@ export async function switchToLibrary(path: string): Promise<void> {
 export async function openOther(): Promise<void> {
   await runWithSwitchLock(async () => {
     const startedOnWelcome = useLibraryStore.getState().status !== 'open';
-    const picked = await pickExistingLibrary(ja.welcome.openTitle);
+    const picked = await pickExistingLibrary(jaA.welcome.openTitle);
     if (!picked) {
       return;
     }
@@ -142,7 +141,7 @@ export async function openOther(): Promise<void> {
         startedOnWelcome,
         picked,
         error,
-        notFound ? ja.welcome.notALibrary : undefined,
+        notFound ? jaA.welcome.notALibrary : undefined,
       );
     }
   });
@@ -153,8 +152,8 @@ export async function createNew(): Promise<void> {
   await runWithSwitchLock(async () => {
     const startedOnWelcome = useLibraryStore.getState().status !== 'open';
     const picked = await pickNewLibraryLocation(
-      ja.welcome.newLocationTitle,
-      ja.welcome.defaultName,
+      jaA.welcome.newLocationTitle,
+      jaA.welcome.defaultName,
     );
     if (!picked) {
       return;
@@ -162,7 +161,7 @@ export async function createNew(): Promise<void> {
     try {
       const location = await checkLocation(picked);
       if (location.status === 'occupied') {
-        reportSwitchFailure(startedOnWelcome, location.path, null, ja.welcome.occupied);
+        reportSwitchFailure(startedOnWelcome, location.path, null, jaA.welcome.occupied);
         return;
       }
       if (!(await requestCloseEditor('library'))) {
@@ -215,7 +214,6 @@ export function LibrarySwitcher() {
       aliveRef.current = false;
     };
   }, []);
-
   const close = useCallback((restoreFocus: boolean) => {
     setOpen(false);
     setMissingSelected(null);
@@ -288,7 +286,6 @@ export function LibrarySwitcher() {
     const pop = popRef.current;
     const firstItem = pop?.querySelector<HTMLButtonElement>('[data-switcher-item="true"]');
     (firstItem ?? pop)?.focus({ preventScroll: true });
-
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node | null;
       if (!target) return;
@@ -350,7 +347,6 @@ export function LibrarySwitcher() {
       window.removeEventListener('resize', onResize);
     };
   }, [open, close]);
-
   const enqueueMutation = (
     task: () => Promise<RecentLibraryDto[]>,
     onApplied?: (updated: RecentLibraryDto[]) => void,
@@ -365,7 +361,7 @@ export function LibrarySwitcher() {
       })
       .catch((err: unknown) => {
         if (aliveRef.current) {
-          notify(ja.common.failed(messageOf(err)));
+          notify(jaA.common.failed(messageOf(err)));
         }
       });
   };
@@ -442,7 +438,7 @@ export function LibrarySwitcher() {
             <span className={popStyles.rowTop}>
               <span className={popStyles.rowName}>{entry.name}</span>
               {!entry.exists && (
-                <span className={popStyles.missingBadge}>{ja.sidebar.missingLibrary}</span>
+                <span className={popStyles.missingBadge}>{jaL.sidebar.missingLibrary}</span>
               )}
             </span>
             <span className={popStyles.rowPath} title={entry.path}>
@@ -457,10 +453,14 @@ export function LibrarySwitcher() {
             data-pinned={entry.pinned ? 'true' : undefined}
             aria-pressed={entry.pinned}
             aria-label={
-              entry.pinned ? ja.sidebar.unpinLibrary(entry.name) : ja.sidebar.pinLibrary(entry.name)
+              entry.pinned
+                ? jaL.sidebar.unpinLibrary(entry.name)
+                : jaL.sidebar.pinLibrary(entry.name)
             }
             title={
-              entry.pinned ? ja.sidebar.unpinLibrary(entry.name) : ja.sidebar.pinLibrary(entry.name)
+              entry.pinned
+                ? jaL.sidebar.unpinLibrary(entry.name)
+                : jaL.sidebar.pinLibrary(entry.name)
             }
             onClick={() => onTogglePin(entry)}
           >
@@ -470,8 +470,8 @@ export function LibrarySwitcher() {
             <button
               type="button"
               className={popStyles.iconAction}
-              aria-label={ja.sidebar.removeRecentLibrary(entry.name)}
-              title={ja.sidebar.removeRecentLibrary(entry.name)}
+              aria-label={jaL.sidebar.removeRecentLibrary(entry.name)}
+              title={jaL.sidebar.removeRecentLibrary(entry.name)}
               onClick={() => onRemove(entry)}
             >
               <CloseIcon size={13} strokeWidth={2} />
@@ -487,7 +487,7 @@ export function LibrarySwitcher() {
         ref={triggerRef}
         type="button"
         className={styles.switcher}
-        aria-label={ja.sidebar.switchLibrary(name)}
+        aria-label={jaL.sidebar.switchLibrary(name)}
         aria-haspopup="dialog"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
@@ -508,38 +508,38 @@ export function LibrarySwitcher() {
             tabIndex={-1}
             className={popStyles.popover}
             role="dialog"
-            aria-label={ja.sidebar.switchMenu}
+            aria-label={jaL.sidebar.switchMenu}
             data-popover="true"
             style={{ left: pos.left, top: pos.top, maxHeight: pos.maxHeight }}
           >
             <div className={popStyles.listWrap}>
               {pinned.length > 0 && (
                 <div className={popStyles.section}>
-                  <span className={popStyles.sectionTitle}>{ja.sidebar.pinnedLibraries}</span>
+                  <span className={popStyles.sectionTitle}>{jaL.sidebar.pinnedLibraries}</span>
                   {renderRows(pinned)}
                 </div>
               )}
               {recent.length > 0 && (
                 <div className={popStyles.section}>
-                  <span className={popStyles.sectionTitle}>{ja.sidebar.recentLibraries}</span>
+                  <span className={popStyles.sectionTitle}>{jaL.sidebar.recentLibraries}</span>
                   {renderRows(recent)}
                 </div>
               )}
-              {entries.length === 0 && <p className={popStyles.empty}>{ja.sidebar.recentEmpty}</p>}
+              {entries.length === 0 && <p className={popStyles.empty}>{jaL.sidebar.recentEmpty}</p>}
             </div>
 
             {missingSelected && (
               <div className={popStyles.missingNotice} role="status">
                 <div className={popStyles.missingNoticeHead}>
                   <WarningIcon size={14} strokeWidth={2} />
-                  <span>{ja.sidebar.missingLibraryNotice(missingSelected.name)}</span>
+                  <span>{jaL.sidebar.missingLibraryNotice(missingSelected.name)}</span>
                 </div>
                 <button
                   type="button"
                   className={popStyles.noticeRemove}
                   onClick={() => onRemove(missingSelected)}
                 >
-                  {ja.sidebar.removeFromHistory}
+                  {jaL.sidebar.removeFromHistory}
                 </button>
               </div>
             )}
@@ -558,7 +558,7 @@ export function LibrarySwitcher() {
                 }}
               >
                 <FolderIcon size={14} strokeWidth={1.9} />
-                <span>{ja.sidebar.openOther}</span>
+                <span>{jaL.sidebar.openOther}</span>
               </button>
               <button
                 type="button"
@@ -571,7 +571,7 @@ export function LibrarySwitcher() {
                 }}
               >
                 <PlusIcon size={14} strokeWidth={2} />
-                <span>{ja.sidebar.createNew}</span>
+                <span>{jaL.sidebar.createNew}</span>
               </button>
             </div>
           </div>,

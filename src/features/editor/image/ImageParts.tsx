@@ -12,7 +12,7 @@ import {
 import { CanvasBgPicker } from '../../../components/CanvasBgPicker/CanvasBgPicker';
 import { MinusIcon } from '../../../components/icons/MinusIcon';
 import { PlusIcon } from '../../../components/icons/PlusIcon';
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
 import { formatCount } from '../../../lib/format';
 import {
   type BackboneUnit,
@@ -52,7 +52,7 @@ import { IMAGE_PARAM_FIELDS } from './widgets/ImageOpBody';
  * 形式拡張バッジ）。キャンバスは `EditorCanvas`、下のカプセルは `ToolSettings`。
  */
 
-const t = ja.editor;
+const t = editor;
 
 /** 画素形式の表示名（`image.convert` の列挙表記を再利用）。 */
 function pixelFormatLabel(fmt: string): string {

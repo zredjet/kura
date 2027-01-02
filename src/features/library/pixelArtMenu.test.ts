@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { isSubmenu, type MenuEntry, type MenuSubmenu } from '../../components/Menu/menuStore';
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import { setAssetSettings } from '../../ipc/asset';
 import { type ItemSummaryDto, unitEntry } from '../../ipc/items';
 import { getCached, invalidateItems, invalidateUnits } from '../../stores/itemCache';
@@ -22,7 +22,7 @@ vi.mock('../../stores/itemCache', () => ({
   invalidateUnits: vi.fn(),
 }));
 
-const t = ja.mediaView;
+const t = jaLibrary.mediaView;
 
 function item(id: number, over: Partial<ItemSummaryDto>): ItemSummaryDto {
   return {

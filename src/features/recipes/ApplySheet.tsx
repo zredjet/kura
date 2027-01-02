@@ -5,7 +5,8 @@ import { Dialog } from '../../components/Dialog/Dialog';
 import { ProgressBar } from '../../components/ProgressBar/ProgressBar';
 import { Segmented } from '../../components/Segmented/Segmented';
 import { Switch } from '../../components/Switch/Switch';
-import { ja } from '../../i18n/ja';
+import { editorCore } from '../../i18n/ja/editor/core';
+import { batch, recipes } from '../../i18n/ja/workflows/recipes';
 import type { BatchPrecheckDto, PrecheckGroupDto } from '../../ipc/batch';
 import { formatBytes, formatCount } from '../../lib/format';
 import { useSettingsStore } from '../../stores/settingsStore';
@@ -24,7 +25,7 @@ import { boundText, codeLabel, GroupRow, lossText, shapeText, useItemTitles } fr
 import { formatLabel } from './recipeModel';
 import styles from './Recipes.module.css';
 
-const t = ja.batch;
+const t = batch;
 
 function SkipGroups({ groups }: { groups: PrecheckGroupDto[] }) {
   if (groups.length === 0) return null;
@@ -217,7 +218,7 @@ export function ApplySheet() {
                 </p>
               ) : (
                 <p className={styles.error} role="alert">
-                  {ja.editor.saveAsBadName}
+                  {editorCore.saveAsBadName}
                 </p>
               )}
             </div>
@@ -228,13 +229,13 @@ export function ApplySheet() {
               <div className={styles.metaBadges}>
                 {mlInputs.map((m) => (
                   <span key={m.slot} className={styles.featureBadge}>
-                    {ja.recipes.mlBadge(m.generator)}
+                    {recipes.mlBadge(m.generator)}
                   </span>
                 ))}
                 {preSteps.map((p, idx) =>
                   p.type === 'audioTrimSilence' ? (
                     <span key={`pre-${idx}`} className={styles.featureBadge}>
-                      {ja.recipes.preStepSilenceBadge}
+                      {recipes.preStepSilenceBadge}
                     </span>
                   ) : null,
                 )}

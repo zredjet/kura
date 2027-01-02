@@ -6,7 +6,8 @@ import { Segmented } from '../../components/Segmented/Segmented';
 import { ExportIcon } from '../../components/icons/ExportIcon';
 import { RepeatIcon } from '../../components/icons/RepeatIcon';
 import { WarningIcon } from '../../components/icons/WarningIcon';
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
+import { jaLibrary } from '../../i18n/ja/library';
 import {
   type AssetChoiceDto,
   type AssetDto,
@@ -55,10 +56,10 @@ import type { AssetData } from './useAssetData';
 import { loopOf, settingLoopOf, settingLoopTooLong } from './useLoopRange';
 import { WaveformView } from './WaveformView';
 
-const t = ja.asset;
+const t = jaLibrary.asset;
 
 function fail(error: unknown): void {
-  notify(ja.common.failed(error instanceof Error ? error.message : String(error)));
+  notify(jaApp.common.failed(error instanceof Error ? error.message : String(error)));
 }
 
 function choiceOf(setting: boolean | null): AssetChoiceDto {

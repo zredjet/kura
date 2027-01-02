@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
 import {
   type EditImageView,
   type EditLayerSummaryDto,
@@ -89,7 +89,7 @@ vi.mock('./tiles', async (importOriginal) => ({
   loadTile: vi.fn(async () => ({ close: vi.fn() })),
 }));
 
-const t = ja.editor;
+const t = editor;
 
 const FONT_HASH_A = 'a'.repeat(64);
 const FONT_HASH_B = 'b'.repeat(64);

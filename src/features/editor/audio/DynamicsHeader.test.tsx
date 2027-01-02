@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
 import { sendParam, sendParams, useEditorStore } from '../editorStore';
 import { AUDIO_KEYS } from './audioKeys';
 import { audioController, useAudioStore } from './audioStore';
@@ -39,7 +39,7 @@ function dynChanged() {
   for (const f of [...dynListeners]) f();
 }
 
-const d = ja.editor.audio.dynamics;
+const d = editor.audio.dynamics;
 /** 曲線の左の余白と大きさ（CSS px）。jsdom の矩形は 0 なので、clientX − 22 が曲線の x。 */
 const PAD_L = 22;
 const SIZE = 176;
@@ -95,7 +95,7 @@ describe('ダイナミクスの見出し（M18 段 5）', () => {
     setDoc('audio.compress', { thresholdDb: -18, ratio: 4, kneeDb: 6 });
     const { container } = render(<DynamicsHeader node={5} op="audio.compress" />);
     const curve = screen.getByRole('img', {
-      name: d.curveCompress('−18.0', ja.editor.compressionRatio('4'), '6.0'),
+      name: d.curveCompress('−18.0', editor.compressionRatio('4'), '6.0'),
     });
     const handle = container.querySelector('[data-curve-handle="threshold"]') as Element;
     const x0 = PAD_L + px(-18);
@@ -105,7 +105,7 @@ describe('ダイナミクスの見出し（M18 段 5）', () => {
     // 手元の値で描き直す
     expect(
       screen.getByRole('img', {
-        name: d.curveCompress('−3.0', ja.editor.compressionRatio('4'), '6.0'),
+        name: d.curveCompress('−3.0', editor.compressionRatio('4'), '6.0'),
       }),
     ).toBeInTheDocument();
     fireEvent.pointerMove(curve, {
@@ -136,7 +136,7 @@ describe('ダイナミクスの見出し（M18 段 5）', () => {
     expect(cancelCurveDrag()).toBe(false);
     // 手元の値を捨てる
     expect(curve).toHaveAccessibleName(
-      d.curveCompress('−18.0', ja.editor.compressionRatio('4'), '6.0'),
+      d.curveCompress('−18.0', editor.compressionRatio('4'), '6.0'),
     );
 
     vi.mocked(sendParam).mockClear();

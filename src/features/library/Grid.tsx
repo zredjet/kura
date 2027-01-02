@@ -1,7 +1,7 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import { isUnitEntry, unitIdOf } from '../../ipc/items';
 import { dayLabel, localDay } from '../../lib/dates';
 import { formatCount } from '../../lib/format';
@@ -193,7 +193,7 @@ function TileGrid({ square }: { square: boolean }) {
   const empty = list !== null && list.ids.length === 0;
 
   return (
-    <section ref={scrollRef} className={styles.grid} aria-label={ja.library.gridLabel}>
+    <section ref={scrollRef} className={styles.grid} aria-label={jaLibrary.library.gridLabel}>
       {empty ? (
         <EmptyView view={view} />
       ) : (
@@ -213,7 +213,7 @@ function TileGrid({ square }: { square: boolean }) {
                 >
                   <h2 className={styles.headingTitle}>{group ? dayLabel(group.day, today) : ''}</h2>
                   <span className={styles.headingCount}>
-                    {ja.library.itemCount(formatCount(row.count))}
+                    {jaLibrary.library.itemCount(formatCount(row.count))}
                   </span>
                 </div>
               );

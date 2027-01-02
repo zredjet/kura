@@ -16,7 +16,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { replayKey } from '../../app/appMenu';
 import { createCachedLazy, LazySlot, LoadingModalFallback } from '../../app/lazyComponent';
-import { ja } from '../../i18n/ja';
+import { editor } from '../../i18n/ja/editor';
 import type { EditOpenedDto } from '../../ipc/edit';
 import { cancelOpenEdit, listPendingSaves, openEdit } from '../../ipc/edit';
 import type { ItemSummaryDto } from '../../ipc/items';
@@ -659,7 +659,7 @@ describe('Phase 3.3 遅延ロード回帰テスト', () => {
     expect(screen.getByTestId('app-main')).toBeInTheDocument();
 
     // 再試行で 2 回目が成功して表示される
-    fireEvent.click(screen.getByRole('button', { name: ja.editor.retry }));
+    fireEvent.click(screen.getByRole('button', { name: editor.retry }));
     await waitFor(() => {
       expect(screen.getByTestId('demo-loaded')).toBeInTheDocument();
     });

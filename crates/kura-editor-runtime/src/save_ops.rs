@@ -10,12 +10,15 @@ use kura_engine::{Graph, Shape};
 
 use super::{
     AudioLength, AudioLengths, Editor, EditorEnv, EditorError, PsdExportResult, RecipeSample,
-    SaveKind, SaveMode, SaveStarted, Saving, State, commit_doc_checked, editor_of, layers, settle,
+    SaveKind, SaveMode, SaveStarted, Saving, State, VersionSummary, commit_doc_checked, editor_of,
+    layers, settle,
 };
 use kura_core::CoreError;
-use kura_core::edit::export_psd::{check_export_path, export_graph_to_psd_file};
-use kura_core::edit::save::{SaveAction, SaveRequest, pending_save, start_save};
-use kura_core::edit::{EngineRuntime, anchors, drafts, recipes, store, versions};
+use kura_core::edit::export_psd::export_graph_to_psd_file;
+use kura_core::edit::save::{SaveAction, SaveRequest};
+use kura_core::edit::storage::EditorStorage;
+use kura_core::edit::versions::{FileState, VersionKind};
+use kura_core::edit::{EngineRuntime, anchors};
 use kura_core::import::format_id;
 
 /// 開いているエディタの確定頭（未保存編集を含む）をレイヤー付き PSD として `path` へ原子的に書き出す
@@ -25,7 +28,7 @@ pub fn export_psd(
     session: &str,
     path: &std::path::Path,
 ) -> Result<PsdExportResult, EditorError> {
-    let dest = check_export_path(env.library, path)?;
+    let dest = env.storage.check_export_path(path)?;
     let editor = editor_of(env, session)?;
     if editor.recipe.is_some() {
         return Err(EditorError::Invalid {
@@ -156,7 +159,7 @@ pub fn save(
     }
     // このエディタを開く前に投入した同じアイテムの保存（閉じて開き直したとき）も、形式を変える編集操作を確定する前に拒否する（投入するときにも
     // 同じトランザクションで再確認する）
-    if let Some(job) = env.library.db().read(|c| pending_save(c, editor.item_id))? {
+    if let Some(job) = env.storage.pending_save(editor.item_id)? {
         return Err(EditorError::Busy(format!(
             "前の保存（ジョブ {job}）が終わるまで待ってください"
         )));
@@ -189,9 +192,8 @@ pub fn save(
         let codecs = env.engine.codecs();
         let graph = st.session.head().to_graph();
         let source = env
-            .library
-            .db()
-            .read(|c| kura_core::edit::versions::original(c, editor.item_id))?
+            .storage
+            .version_original(editor.item_id)?
             .and_then(|o| format_id(&o.ext));
         let head_shapes = st.shapes_for(st.session.head());
         let plan = editor.runtime.preview(|e| e.compile(&graph, &head_shapes));
@@ -211,7 +213,7 @@ pub fn save(
     let restored = if !revert {
         // 一時固定ブロブが Undo→下書き破棄・下書き再開後の削除→Undo・別名保存後の片付け等で DB から解放されていても、
         // 保存ジョブ登録前に固定素材プールから決定的に再登録する（M22 段 2）
-        layers::merge::ensure_head_ephemeral_blobs_in_db(env.library, &editor.codecs, st, false)?
+        layers::merge::ensure_head_ephemeral_blobs_in_db(&env.storage, &editor.codecs, st, false)?
             .restored
     } else {
         Vec::new()
@@ -236,8 +238,7 @@ pub fn save(
     };
     // 同じアイテムの保存が DB で待っていれば（このエディタを開く前に投入したものを含む）Busy。
     // 失敗時は今回新規に再登録した一時ブロブを即ロールバックして `unreferenced == 0` を死守する。
-    let job = match start_save(
-        env.library.db(),
+    let job = match env.storage.start_save(
         env.jobs,
         &SaveRequest {
             item_id: editor.item_id,
@@ -247,7 +248,7 @@ pub fn save(
     ) {
         Ok(job) => job,
         Err(e) => {
-            layers::merge::release_ephemeral_blobs(env.library, &restored);
+            env.storage.release_ephemeral_blobs(&restored);
             return Err(match e {
                 CoreError::Busy(message) => EditorError::Busy(message),
                 other => other.into(),
@@ -279,7 +280,7 @@ pub(super) fn recipe_sample(
     runtime: &EngineRuntime,
     id: i64,
 ) -> Result<(RecipeSample, Graph, kura_engine::recipe::Recipe), EditorError> {
-    let stored = recipes::get(env.library.db(), runtime, id).map_err(|e| match e {
+    let stored = env.storage.get_recipe(runtime, id).map_err(|e| match e {
         CoreError::NotFound(m) => EditorError::NotFound(m),
         e => e.into(),
     })?;
@@ -345,11 +346,10 @@ pub(super) fn version_graph_fresh(
     item_id: i64,
     version: i64,
 ) -> Result<(Graph, bool), EditorError> {
-    let db = env.library.db();
-    let v = db.read(|c| versions::get(c, item_id, version))?;
+    let v = env.storage.version_get(item_id, version)?;
     match v.and_then(|v| v.doc_id) {
         Some(doc_id) => {
-            let bytes = db.read(|c| store::load_doc_bytes(c, doc_id))?;
+            let bytes = env.storage.load_doc_bytes(doc_id)?;
             let g = runtime
                 .preview(|e| e.load(&bytes))
                 .map_err(|e| EditorError::from_engine("バージョンの文書を読めません", e))?;
@@ -529,5 +529,40 @@ pub fn discard_draft(env: &EditorEnv<'_>, item_id: i64) -> Result<bool, EditorEr
     {
         editor.autosave.cancel_pending();
     }
-    Ok(drafts::discard_in(env.library, item_id)?)
+    Ok(env.storage.discard_draft(item_id)?)
+}
+
+/// アイテムのバージョンの一覧（バージョンの順。まだ保存していなければ空）。
+pub fn version_list(
+    storage: &EditorStorage,
+    item_id: i64,
+) -> kura_core::Result<Vec<VersionSummary>> {
+    let kind = |k: VersionKind| match k {
+        VersionKind::Original => "original",
+        VersionKind::Edit => "edit",
+        VersionKind::Revert => "revert",
+    };
+    let state = |s: FileState| match s {
+        FileState::Hold => "hold",
+        FileState::Waiting => "waiting",
+        FileState::Kept => "kept",
+        FileState::Released => "released",
+    };
+    Ok(storage
+        .version_list(item_id)?
+        .into_iter()
+        .map(|v| VersionSummary {
+            version: v.version,
+            kind: kind(v.kind),
+            revert_to: v.revert_to,
+            ext: v.ext,
+            format: v.format,
+            size_bytes: v.size_bytes,
+            width: v.width,
+            height: v.height,
+            duration_ms: v.duration_ms,
+            file_state: state(v.file_state),
+            created_at: v.created_at,
+        })
+        .collect())
 }

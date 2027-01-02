@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 
 import { HorizonIcon } from '../../../../components/icons/HorizonIcon';
 import { Segmented } from '../../../../components/Segmented/Segmented';
-import { ja } from '../../../../i18n/ja';
+import { editor } from '../../../../i18n/ja/editor';
 import { detectHorizonEdit, type EditNodeDto } from '../../../../ipc/edit';
 import { isIpcError } from '../../../../ipc/result';
 import { notify } from '../../../../stores/noticeStore';
@@ -13,7 +13,7 @@ import { setRotateGuide, useImageStore } from '../imageStore';
 import styles from './Widgets.module.css';
 import { GradientSliderRow } from './widgetUtils';
 
-const t = ja.editor.rotate;
+const t = editor.rotate;
 
 const CANVAS_VALUES = ['crop', 'keep', 'expand'] as const;
 const FILTER_VALUES = ['nearest', 'bilinear', 'lanczos3'] as const;
@@ -186,7 +186,7 @@ export function RotateEditor({ node }: { node: EditNodeDto }) {
       appliedRef.current = { token, unsub };
       const msg = t.horizonApplied(formatSignedDeg(suggested));
       setFeedback({ kind: 'applied', id: seq, message: msg });
-      notify(msg, { label: ja.editor.undo, run: () => runAppliedUndo(token, unsub) });
+      notify(msg, { label: editor.undo, run: () => runAppliedUndo(token, unsub) });
     } catch (error) {
       if (seq !== horizonSeq.current) return;
       const msg = isIpcError(error) ? error.message : String(error);
@@ -218,7 +218,7 @@ export function RotateEditor({ node }: { node: EditNodeDto }) {
                 if (cur) runAppliedUndo(cur.token, cur.unsub);
               }}
             >
-              {ja.editor.undo}
+              {editor.undo}
             </button>
           )}
         </div>
@@ -236,7 +236,7 @@ export function RotateEditor({ node }: { node: EditNodeDto }) {
         min={-180}
         max={180}
         step={0.1}
-        unit={ja.editor.units.degrees}
+        unit={editor.units.degrees}
         centerTick
         send={(g) => sendParam(node.id, 'angle', g)}
         onDragChange={setRotateGuide}

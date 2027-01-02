@@ -3,7 +3,7 @@
  * サイドバー等の初期チャンク側から安全に参照できる。
  */
 
-import { ja } from '../../i18n/ja';
+import { editorCore } from '../../i18n/ja/editor/core';
 import type { ItemKind } from '../../ipc/kinds';
 
 /** レシピが扱う種類（音声の操作があれば音声、ほかは画像）。 */
@@ -35,7 +35,7 @@ export const DEFAULT_AUDIO_TRIM_PRE_STEP = {
 
 /** 形式の ID の表示名（PNG など）。 */
 export function formatLabel(format: string): string {
-  return (ja.editor.formats as Record<string, string>)[format] ?? format.toUpperCase();
+  return (editorCore.formats as Record<string, string>)[format] ?? format.toUpperCase();
 }
 
 /** 出力の形式を決めていれば、その形式の ID（「元と同じ」なら null）。 */

@@ -18,6 +18,8 @@ blake3.workspace = true
 kura-edit-contract = { workspace = true, default-features = false }
 # 編集のエンジン（ffmpeg の段のコーデック：Decoder・Encoder を実装して CodecSet に足す。M10 段 9。M11 の前倒し）
 kura-engine = { workspace = true, default-features = false }
+kura-fs-os.workspace = true
+kura-ml-models.workspace = true
 rand_chacha.workspace = true
 rayon.workspace = true
 reflink-copy.workspace = true

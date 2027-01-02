@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 
 import { useScrub } from '../../components/SeekBar/useScrub';
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import { peaksUrl } from '../../ipc/media';
 import {
   columns,
@@ -187,7 +187,7 @@ export function WaveformView({
       ref={ref}
       className={[styles.waveform, className].filter(Boolean).join(' ')}
       role="img"
-      aria-label={ja.asset.waveform}
+      aria-label={jaLibrary.asset.waveform}
       data-loaded={data ? 'true' : 'false'}
       data-seekable={seekable || undefined}
       data-scrubbing={scrubMs !== null || undefined}

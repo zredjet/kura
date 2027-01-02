@@ -12,19 +12,24 @@ adrs:
   - ADR-298
   - ADR-299
   - ADR-302
+  - ADR-304
 related_paths:
   - src/ipc/
+  - src-tauri/src/ipc_registry.rs
   - src-tauri/src/dto/
   - src-tauri/src/ipc_split/
   - .claude/rules/frontend.md
+  - .claude/skills/add-command/SKILL.md
   - .claude/skills/verify/SKILL.md
 ---
 
 # フロントエンド IPC 境界と生成バインディング（`src/ipc/generated/`）アクセス規約
 
-## `SPEC-IPC-001`: `src/ipc/` ファサード経由の原則（R4 で強制）
+## `SPEC-IPC-001`: `src/ipc/` ファサード経由の原則（R4 で強制）とコマンド登録 SSOT
 
+- Tauri コマンドの登録は `src-tauri/src/ipc_registry.rs` の `with_ipc_commands!`（`("domain", module, func)` 単一表）を唯一の正とし、`specta_builder()` の `collect_commands![]` と `ipc_split::domains::command_domain()` の双方を自動展開する（ADR-304）。
 - `src/ipc/generated/*.ts`（全 26 ドメイン＋`runtime.ts`・`common.ts`・`events.ts`・`constants.ts`・`editConstants.ts`）は `tauri-specta`＋`src-tauri/src/ipc_split/` が自動生成する低レベルバインディングであり、手動編集禁止（旧単一 `src/ipc/bindings.ts` は廃止）。
+- `KURA_CHECK_BINDINGS_FRESH=1 cargo test -p kura-app --lib export_bindings` はチェックアウトを変更せず生成済み 31 ファイルの完全一致（欠落・余剰・1 バイト差分）を検証する。
 - `src/ipc/` と開発用自己点検 `src/dev/` 以外のすべての `src/**/*.{ts,tsx}` から `src/ipc/generated/`（および旧 `bindings`）を直接 import してはならない（型のみの `import type` を含む）。
 - 構造ラチェット R4（`scripts/check-ratchet.mjs`）が静的・動的 import・`vi.mock` ともに 0 件であることを `/verify` と CI で強制する。
 - 新たな DTO 型・定数・コマンドを画面やストアから参照するときは、対応するドメインファサード（`src/ipc/<domain>.ts`）から再エクスポートまたは薄いラッパー関数として公開する。

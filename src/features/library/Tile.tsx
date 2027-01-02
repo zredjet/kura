@@ -10,7 +10,7 @@ import { FramesIcon } from '../../components/icons/FramesIcon';
 import { RepeatIcon } from '../../components/icons/RepeatIcon';
 import { KindArt } from '../../components/KindArt/KindArt';
 import { MediaImage } from '../../components/MediaImage/MediaImage';
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import type { ItemSummaryDto } from '../../ipc/items';
 import { hasDuration, isItemKind, isPlayable, type ItemKind, kindLabel } from '../../ipc/kinds';
 import type { UnitSummaryDto } from '../../ipc/units';
@@ -126,7 +126,7 @@ export const Tile = memo(function Tile({
         <span className={`${styles.badge} ${styles.bottomRight}`}>
           {kind === 'video' && <PlayIcon size={8} />}
           {kind === 'audio' && item?.hasLoop && (
-            <span className={styles.badgeIcon} title={ja.mediaView.loop}>
+            <span className={styles.badgeIcon} title={jaLibrary.mediaView.loop}>
               <RepeatIcon size={10} strokeWidth={2.4} />
             </span>
           )}
@@ -136,19 +136,19 @@ export const Tile = memo(function Tile({
       {kind === 'image' && item?.animated && (
         <span
           className={`${styles.badge} ${styles.bottomRight}`}
-          title={item.frameCount === null ? ja.mediaView.animated : undefined}
+          title={item.frameCount === null ? jaLibrary.mediaView.animated : undefined}
         >
           <FramesIcon size={10} strokeWidth={2.4} />
-          {item.frameCount !== null && ja.mediaView.frames(formatCount(item.frameCount))}
+          {item.frameCount !== null && jaLibrary.mediaView.frames(formatCount(item.frameCount))}
         </span>
       )}
       {DOWNLOAD_SITES.has(site) && (
-        <span className={`${styles.mark} ${styles.topLeft}`} title={ja.tile.downloaded}>
+        <span className={`${styles.mark} ${styles.topLeft}`} title={jaLibrary.tile.downloaded}>
           <DownloadIcon size={12} strokeWidth={2.4} />
         </span>
       )}
       {site === 'capture' && (
-        <span className={`${styles.mark} ${styles.topLeft}`} title={ja.tile.captured}>
+        <span className={`${styles.mark} ${styles.topLeft}`} title={jaLibrary.tile.captured}>
           <CameraIcon size={12} strokeWidth={2.2} />
         </span>
       )}
@@ -186,7 +186,7 @@ export const UnitTile = memo(function UnitTile({
       className={`${styles.tile} ${styles.unit}`}
       style={{ width, height }}
       aria-pressed={selected}
-      aria-label={ja.tile.unit(unit?.name ?? '', formatCount(count))}
+      aria-label={jaLibrary.tile.unit(unit?.name ?? '', formatCount(count))}
       data-entry={id}
       onClick={(e) => handlers.onClick(id, e)}
       onDoubleClick={() => handlers.onOpen(id)}

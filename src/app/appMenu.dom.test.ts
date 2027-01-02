@@ -6,11 +6,11 @@ import type {
   SubmenuOptions,
 } from '@tauri-apps/api/menu';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-
 import { applyPixelArtToSelection } from '../features/library/pixelArtMenu';
 import { EMPTY_SELECTION } from '../features/library/selection';
 import { createNew, openOther } from '../features/sidebar/LibrarySwitcher';
-import { ja } from '../i18n/ja';
+import { jaApp as jaA } from '../i18n/ja/app';
+import { jaLibrary as jaL } from '../i18n/ja/library';
 import { useImportStore } from '../stores/importStore';
 import { useLibraryStore } from '../stores/libraryStore';
 import { useSettingsStore } from '../stores/settingsStore';
@@ -93,7 +93,7 @@ function entry(menu: SubmenuOptions, text: string): MenuItemOptions {
 describe('appMenuItems', () => {
   it('編集の「すべてを選択」は ⌘A の自前の項目で、押すと selectAll を呼ぶ', () => {
     const run = vi.fn();
-    const selectAll = entry(submenu(ja.appMenu.edit, run), ja.appMenu.selectAll);
+    const selectAll = entry(submenu(jaA.appMenu.edit, run), jaA.appMenu.selectAll);
 
     expect(selectAll.accelerator).toBe('CmdOrCtrl+A');
     expect('item' in selectAll).toBe(false);
@@ -115,9 +115,9 @@ describe('appMenuItems', () => {
 
   it('編集の「取り消す」「やり直す」は ⌘Z・⇧⌘Z の自前の項目で、押すと history を呼ぶ（M12）', () => {
     const run = vi.fn();
-    const edit = submenu(ja.appMenu.edit, run);
-    const undo = entry(edit, ja.appMenu.undo);
-    const redo = entry(edit, ja.appMenu.redo);
+    const edit = submenu(jaA.appMenu.edit, run);
+    const undo = entry(edit, jaA.appMenu.undo);
+    const redo = entry(edit, jaA.appMenu.redo);
     expect(undo.accelerator).toBe('CmdOrCtrl+Z');
     expect(redo.accelerator).toBe('CmdOrCtrl+Shift+Z');
     undo.action?.('');
@@ -130,9 +130,9 @@ describe('appMenuItems', () => {
 
   it('ファイルの「保存」「別名で保存…」は ⌘S・⌘⇧S で、作ったときは押せない（エディタを開くと押せる。M12）', () => {
     const run = vi.fn();
-    const file = submenu(ja.appMenu.file, run);
-    const save = entry(file, ja.appMenu.save);
-    const saveAs = entry(file, ja.appMenu.saveAs);
+    const file = submenu(jaA.appMenu.file, run);
+    const save = entry(file, jaA.appMenu.save);
+    const saveAs = entry(file, jaA.appMenu.saveAs);
     expect([save.accelerator, saveAs.accelerator]).toEqual(['CmdOrCtrl+S', 'CmdOrCtrl+Shift+S']);
     expect([save.enabled, saveAs.enabled]).toEqual([false, false]);
     save.action?.('');
@@ -149,7 +149,7 @@ describe('appMenuItems', () => {
 
   it('項目の「編集…」は ⌘E で、押すと ⌘E を押したことにする（M12）', () => {
     const run = vi.fn();
-    const edit = entry(submenu(ja.appMenu.items, run), ja.appMenu.editItem);
+    const edit = entry(submenu(jaA.appMenu.items, run), jaA.appMenu.editItem);
     expect(edit.accelerator).toBe('CmdOrCtrl+E');
     edit.action?.('');
     expect(run).toHaveBeenCalledWith({ kind: 'key', spec: { key: 'e', code: 'KeyE', meta: true } });
@@ -160,11 +160,11 @@ describe('appMenuItems', () => {
     const items = editorViewItemOptions(run, 'image') as Item[];
     const keyed = items.filter((i): i is MenuItemOptions => 'accelerator' in i);
     expect(keyed.map((i) => [i.text, i.accelerator])).toEqual([
-      [ja.appMenu.editorFit, 'CmdOrCtrl+0'],
-      [ja.appMenu.editorActualSize, 'CmdOrCtrl+1'],
-      [ja.appMenu.editorZoomIn, 'CmdOrCtrl+='],
-      [ja.appMenu.editorZoomOut, 'CmdOrCtrl+-'],
-      [ja.appMenu.editorInfo, 'CmdOrCtrl+I'],
+      [jaA.appMenu.editorFit, 'CmdOrCtrl+0'],
+      [jaA.appMenu.editorActualSize, 'CmdOrCtrl+1'],
+      [jaA.appMenu.editorZoomIn, 'CmdOrCtrl+='],
+      [jaA.appMenu.editorZoomOut, 'CmdOrCtrl+-'],
+      [jaA.appMenu.editorInfo, 'CmdOrCtrl+I'],
     ]);
     keyed[1]?.action?.('');
     expect(run).toHaveBeenCalledWith({
@@ -179,10 +179,10 @@ describe('appMenuItems', () => {
     const items = editorViewItemOptions(run, 'audio') as Item[];
     const keyed = items.filter((i): i is MenuItemOptions => 'accelerator' in i);
     expect(keyed.map((i) => [i.text, i.accelerator])).toEqual([
-      [ja.appMenu.editorFit, 'CmdOrCtrl+0'],
-      [ja.appMenu.editorZoomIn, 'CmdOrCtrl+='],
-      [ja.appMenu.editorZoomOut, 'CmdOrCtrl+-'],
-      [ja.appMenu.editorInfo, 'CmdOrCtrl+I'],
+      [jaA.appMenu.editorFit, 'CmdOrCtrl+0'],
+      [jaA.appMenu.editorZoomIn, 'CmdOrCtrl+='],
+      [jaA.appMenu.editorZoomOut, 'CmdOrCtrl+-'],
+      [jaA.appMenu.editorInfo, 'CmdOrCtrl+I'],
     ]);
     expect(items.some((i) => 'item' in i && i.item === 'Fullscreen')).toBe(true);
   });
@@ -191,7 +191,7 @@ describe('appMenuItems', () => {
     const run = vi.fn();
     const faces = audioFaceItemOptions(run, 'spectrum', 'test');
     expect([faces.wave.text, faces.wave.accelerator, faces.wave.checked]).toEqual([
-      ja.appMenu.editorWave,
+      jaA.appMenu.editorWave,
       'CmdOrCtrl+1',
       false,
     ]);
@@ -205,7 +205,7 @@ describe('appMenuItems', () => {
       faces.spectrogram.text,
       faces.spectrogram.accelerator,
       faces.spectrogram.checked,
-    ]).toEqual([ja.appMenu.editorSpectrogram, 'CmdOrCtrl+3', false]);
+    ]).toEqual([jaA.appMenu.editorSpectrogram, 'CmdOrCtrl+3', false]);
     faces.spectrogram.action?.('');
     expect(run).toHaveBeenLastCalledWith({
       kind: 'key',
@@ -254,7 +254,7 @@ describe('appMenuItems', () => {
     const library = libraryViewItems(run, view) as Item[];
     const texts = (list: Item[]) =>
       list.map((i) => ('text' in i ? i.text : 'item' in i ? i.item : ''));
-    expect(texts(submenu(ja.appMenu.view).items as Item[])).toEqual(texts(library));
+    expect(texts(submenu(jaA.appMenu.view).items as Item[])).toEqual(texts(library));
     expect(library[0]).toBe(view.layouts.justify);
     const swapped = { text: 'swapped' } as unknown as Submenu;
     const menus = appMenuItems(
@@ -268,13 +268,13 @@ describe('appMenuItems', () => {
   });
 
   it('ウインドウ・ヘルプのメニューは Tauri がそれと分かる ID を持つ', () => {
-    expect(submenu(ja.appMenu.window).id).toBe(WINDOW_MENU_ID);
-    expect(submenu(ja.appMenu.help).id).toBe(HELP_MENU_ID);
+    expect(submenu(jaA.appMenu.window).id).toBe(WINDOW_MENU_ID);
+    expect(submenu(jaA.appMenu.help).id).toBe(HELP_MENU_ID);
   });
 
   it('⌘ の付く操作はアクセラレータにし、押すとそのキーを押したことにする', () => {
     const run = vi.fn();
-    const trash = entry(submenu(ja.appMenu.items, run), ja.appMenu.trash);
+    const trash = entry(submenu(jaA.appMenu.items, run), jaA.appMenu.trash);
     expect(trash.accelerator).toBe('CmdOrCtrl+Backspace');
     trash.action?.('');
     expect(run).toHaveBeenCalledWith({
@@ -284,13 +284,13 @@ describe('appMenuItems', () => {
   });
 
   it('1 文字のキーは表記だけ添えて、文字の入力を奪わない', () => {
-    const tag = entry(submenu(ja.appMenu.edit), `${ja.appMenu.addTag}（T）`);
+    const tag = entry(submenu(jaA.appMenu.edit), `${jaA.appMenu.addTag}（T）`);
     expect(tag.accelerator).toBeUndefined();
   });
 
   it('項目の「ループを試聴（L）」は L を押したことにする（M11）', () => {
     const run = vi.fn();
-    const audition = entry(submenu(ja.appMenu.items, run), `${ja.asset.menuAudition}（L）`);
+    const audition = entry(submenu(jaA.appMenu.items, run), `${jaL.asset.menuAudition}（L）`);
     expect(audition.accelerator).toBeUndefined();
     audition.action?.('');
     expect(run).toHaveBeenCalledWith({ kind: 'key', spec: { key: 'l', code: 'KeyL' } });
@@ -298,16 +298,16 @@ describe('appMenuItems', () => {
 
   it('項目の「ドット絵として表示 ▸」は評価の次にあり、自動・はい・いいえのチェック項目で、押すとその選択肢を適用する（M11）', () => {
     const run = vi.fn();
-    const menu = submenu(ja.appMenu.items, run).items as Item[];
-    const at = menu.findIndex((i) => 'text' in i && i.text === ja.mediaView.pixelArt);
+    const menu = submenu(jaA.appMenu.items, run).items as Item[];
+    const at = menu.findIndex((i) => 'text' in i && i.text === jaL.mediaView.pixelArt);
     const before = menu[at - 1];
-    expect(before && 'text' in before ? before.text : null).toBe(ja.appMenu.rating);
+    expect(before && 'text' in before ? before.text : null).toBe(jaA.appMenu.rating);
     const pixel = menu[at] as SubmenuOptions;
     const choices = pixel.items as CheckMenuItemOptions[];
     expect(choices.map((c) => c.text)).toEqual([
-      ja.mediaView.pixelArtAuto,
-      ja.mediaView.pixelArtYes,
-      ja.mediaView.pixelArtNo,
+      jaL.mediaView.pixelArtAuto,
+      jaL.mediaView.pixelArtYes,
+      jaL.mediaView.pixelArtNo,
     ]);
     expect(choices.every((c) => c.accelerator === undefined)).toBe(true);
     choices[1]?.action?.('');
@@ -328,7 +328,7 @@ describe('appMenuItems', () => {
 
   it('「設定…」（⌘,）はライブラリを開いているときだけ設定のシートを開く（初回の画面ではシートがない）', () => {
     const run = vi.fn();
-    const settings = entry(submenu(ja.app.name, run), ja.appMenu.settings);
+    const settings = entry(submenu(jaA.app.name, run), jaA.appMenu.settings);
     expect(settings.accelerator).toBe('CmdOrCtrl+,');
     settings.action?.('');
     expect(run).toHaveBeenCalledWith({ kind: 'command', id: 'settings' });
@@ -384,7 +384,7 @@ describe('appMenuItems', () => {
     expect(view.layouts.grid).toMatchObject({ accelerator: 'CmdOrCtrl+2', checked: true });
     expect(view.layouts.list).toMatchObject({ accelerator: 'CmdOrCtrl+3', checked: false });
     expect(view.sidebar).toMatchObject({
-      text: ja.appMenu.hideSidebar,
+      text: jaA.appMenu.hideSidebar,
       accelerator: 'CmdOrCtrl+Alt+S',
     });
   });
@@ -394,8 +394,8 @@ describe('appMenuItems', () => {
     const save = saveItemOptions(run);
     const libFile = libraryFileItems(run, save) as Item[];
     const imgFile = imageEditorFileItems(run, save) as Item[];
-    expect(libFile.some((i) => 'text' in i && i.text === ja.appMenu.newFolder)).toBe(true);
-    expect(imgFile.some((i) => 'text' in i && i.text === ja.appMenu.newFolder)).toBe(false);
+    expect(libFile.some((i) => 'text' in i && i.text === jaA.appMenu.newFolder)).toBe(true);
+    expect(imgFile.some((i) => 'text' in i && i.text === jaA.appMenu.newFolder)).toBe(false);
     expect(imgFile.some((i) => 'accelerator' in i && i.accelerator === 'CmdOrCtrl+Shift+N')).toBe(
       false,
     );
@@ -403,12 +403,12 @@ describe('appMenuItems', () => {
     const layerItems = imageLayerMenuItems(run) as Item[];
     const keyed = layerItems.filter((i): i is MenuItemOptions => 'accelerator' in i);
     expect(keyed.map((i) => [i.text, i.accelerator])).toEqual([
-      [ja.appMenu.newPixelLayer, 'CmdOrCtrl+Shift+N'],
-      [ja.appMenu.duplicateLayer, 'CmdOrCtrl+J'],
-      [ja.appMenu.groupLayers, 'CmdOrCtrl+G'],
-      [ja.appMenu.ungroupLayer, 'CmdOrCtrl+Shift+G'],
-      [ja.appMenu.toggleClipLayer, 'CmdOrCtrl+Alt+G'],
-      [ja.appMenu.freeTransform, 'CmdOrCtrl+T'],
+      [jaA.appMenu.newPixelLayer, 'CmdOrCtrl+Shift+N'],
+      [jaA.appMenu.duplicateLayer, 'CmdOrCtrl+J'],
+      [jaA.appMenu.groupLayers, 'CmdOrCtrl+G'],
+      [jaA.appMenu.ungroupLayer, 'CmdOrCtrl+Shift+G'],
+      [jaA.appMenu.toggleClipLayer, 'CmdOrCtrl+Alt+G'],
+      [jaA.appMenu.freeTransform, 'CmdOrCtrl+T'],
     ]);
     // 各項目が正しい修飾キーと code を送る
     keyed.forEach((k) => k.action?.(''));
@@ -422,12 +422,12 @@ describe('appMenuItems', () => {
     ]);
 
     // 差し替え後のメニューバー全体でアクセラレータ重複が 0 件であることを確認
-    const swappedFile = { text: ja.appMenu.file, items: imgFile } as unknown as Submenu;
+    const swappedFile = { text: jaA.appMenu.file, items: imgFile } as unknown as Submenu;
     const swappedView = {
-      text: ja.appMenu.view,
+      text: jaA.appMenu.view,
       items: editorViewItemOptions(run, 'image'),
     } as unknown as Submenu;
-    const swappedLayer = { text: ja.appMenu.layer, items: layerItems } as unknown as Submenu;
+    const swappedLayer = { text: jaA.appMenu.layer, items: layerItems } as unknown as Submenu;
     const full = appMenuItems(
       run,
       viewItemOptions(run, STATE, 'test'),
@@ -855,9 +855,9 @@ describe('取り消す・やり直す（M12。エディタの中だけエディ�
     const save = saveItemOptions(run);
     for (const fileItems of [libraryFileItems(run, save), imageEditorFileItems(run, save)]) {
       const itemsList = fileItems as Item[];
-      const openItem = itemsList.find((i) => 'text' in i && i.text === ja.appMenu.openLibrary) as
+      const openItem = itemsList.find((i) => 'text' in i && i.text === jaA.appMenu.openLibrary) as
         MenuItemOptions | undefined;
-      const newItem = itemsList.find((i) => 'text' in i && i.text === ja.appMenu.newLibrary) as
+      const newItem = itemsList.find((i) => 'text' in i && i.text === jaA.appMenu.newLibrary) as
         MenuItemOptions | undefined;
       expect(openItem).toBeDefined();
       expect(newItem).toBeDefined();

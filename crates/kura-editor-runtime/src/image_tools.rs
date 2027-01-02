@@ -397,14 +397,10 @@ pub fn compare_view(
             let limits = editor.runtime.preview(|e| e.limits().clone());
             drop(guard);
             let anchor = match env
-                .library
-                .db()
-                .read(|c| anchors::find(c, &editor.original_hash.0, &default_digest))
+                .storage
+                .find_anchor(&editor.original_hash.0, &default_digest)
             {
-                Ok(a) => a.map(|a| {
-                    let path = env.library.layout().content_path(&a.hash, &a.ext);
-                    (a, path)
-                }),
+                Ok(a) => a,
                 Err(e) => {
                     return Ok(CompareViewOutcome::Failed(EditorError::from(e).problem()));
                 }
@@ -1212,7 +1208,7 @@ pub(super) fn apply_preset_step(
             issues: Vec::new(),
         });
     }
-    let stored = kura_core::edit::recipes::get(env.library.db(), &editor.runtime, recipe_id)?;
+    let stored = env.storage.get_recipe(&editor.runtime, recipe_id)?;
     if let Some(problem) = stored.problem {
         return Err(EditorError::Invalid {
             message: format!("このプリセットは適用できません：{problem}"),
@@ -1334,10 +1330,7 @@ pub(super) fn apply_preset_step(
         }
 
         let item_id = editor.item_id;
-        let facts = env
-            .library
-            .db()
-            .read(|c| kura_core::edit::batch::facts_of(c, item_id))?;
+        let facts = env.storage.item_facts(item_id)?;
         let (inst, inserted) = editor
             .runtime
             .preview(|e| {

@@ -5,7 +5,7 @@ import { type MenuEntry, openMenuAt, openMenuBelow } from '../../components/Menu
 import { PlaylistIcon } from '../../components/icons/PlaylistIcon';
 import { PlusIcon } from '../../components/icons/PlusIcon';
 import { ShuffleIcon } from '../../components/icons/ShuffleIcon';
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import type { PlaylistSummaryDto } from '../../ipc/playlists';
 import { formatCount } from '../../lib/format';
 import { useSidebarStore } from '../../stores/sidebarStore';
@@ -33,7 +33,7 @@ export function PlaylistList() {
   const current = useViewStore((s) => s.playlist);
   const openPlaylist = useViewStore((s) => s.openPlaylist);
   const dropTarget = useDragStore((s) => s.target);
-  const t = ja.playlistMenu;
+  const t = jaLibrary.playlistMenu;
 
   const menuFor = (playlist: PlaylistSummaryDto): MenuEntry[] => [
     { label: t.play, onSelect: () => void playPlaylist(playlist.id, playlist.name) },
@@ -93,13 +93,13 @@ export function PlaylistList() {
     );
 
   return (
-    <section className={styles.section} aria-label={ja.sidebar.playlists}>
+    <section className={styles.section} aria-label={jaLibrary.sidebar.playlists}>
       <div className={styles.sectionHeader}>
-        <h2 className={styles.sectionTitle}>{ja.sidebar.playlists}</h2>
+        <h2 className={styles.sectionTitle}>{jaLibrary.sidebar.playlists}</h2>
         <button
           type="button"
           className={styles.addButton}
-          aria-label={ja.sidebar.addPlaylist}
+          aria-label={jaLibrary.sidebar.addPlaylist}
           onClick={() => void createPlaylistInteractive()}
         >
           <PlusIcon size={14} strokeWidth={2} />
@@ -113,7 +113,7 @@ export function PlaylistList() {
               <span className={styles.rowIcon}>{icon(playlist)}</span>
               <InlineName
                 initial={playlist.name}
-                label={ja.sidebar.playlistName}
+                label={jaLibrary.sidebar.playlistName}
                 onCommit={(name) => {
                   setEditing(null);
                   void renamePlaylist(playlist.id, name);

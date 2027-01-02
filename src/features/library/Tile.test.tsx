@@ -1,7 +1,8 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../i18n/ja';
+import { jaKinds } from '../../i18n/ja/kinds';
+import { jaLibrary } from '../../i18n/ja/library';
 import type { ItemSummaryDto } from '../../ipc/items';
 import type { UnitSummaryDto } from '../../ipc/units';
 import { Tile, type TileHandlers, UnitTile } from './Tile';
@@ -49,7 +50,7 @@ function tile(over: Partial<ItemSummaryDto>) {
   );
 }
 
-const m = ja.mediaView;
+const m = jaLibrary.mediaView;
 
 describe('Tile（素材の表示）', () => {
   it('作り直し中（stale）のサムネイルも出し、URL に rev を付ける', () => {
@@ -101,14 +102,14 @@ describe('Tile（素材の表示）', () => {
     const { container } = tile({ kind: 'font', ext: 'ttf', width: null, height: null });
     expect(container.querySelector('img')).toBeNull();
     expect(container.querySelector('[data-render="mask"]')).not.toBeNull();
-    expect(screen.getByText(ja.kinds.font)).toBeInTheDocument();
+    expect(screen.getByText(jaKinds.font)).toBeInTheDocument();
   });
 
   it('サムネイルのない 3D は種類の画像', () => {
     const { container } = tile({ kind: 'model', ext: 'glb', thumbState: 'failed' });
     expect(container.querySelector('img')).toBeNull();
     expect(container.querySelector('[data-kind="model"][aria-hidden="true"]')).not.toBeNull();
-    expect(screen.getByText(ja.kinds.model)).toBeInTheDocument();
+    expect(screen.getByText(jaKinds.model)).toBeInTheDocument();
   });
 
   describe('音声の波形（M13 段 5）', () => {
@@ -129,7 +130,7 @@ describe('Tile（素材の表示）', () => {
       const img = probe(container);
       expect(img?.getAttribute('src')).toBe(waveOf(hash));
       expect(img?.getAttribute('crossorigin')).toBe('anonymous');
-      expect(screen.getByText(ja.kinds.audio)).toBeInTheDocument();
+      expect(screen.getByText(jaKinds.audio)).toBeInTheDocument();
     });
 
     it('読めたら保持して、作り直したタイルは mask だけ（確認の要求を出さない）', () => {

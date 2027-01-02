@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import { END_GUARD_MS } from '../../lib/seek';
 import { TimeJump } from './TimeJump';
 
@@ -12,8 +12,8 @@ function setup(durationMs: number | null = 120_000) {
 }
 
 function open(): HTMLInputElement {
-  fireEvent.click(screen.getByRole('button', { name: ja.seek.jump('1:23') }));
-  return screen.getByLabelText(ja.seek.field);
+  fireEvent.click(screen.getByRole('button', { name: jaLibrary.seek.jump('1:23') }));
+  return screen.getByLabelText(jaLibrary.seek.field);
 }
 
 describe('TimeJump', () => {
@@ -55,7 +55,7 @@ describe('TimeJump', () => {
     fireEvent.keyDown(input, { key: 'Enter' });
     expect(onJump).not.toHaveBeenCalled();
     expect(input).toHaveAttribute('aria-invalid', 'true');
-    expect(input).toHaveAttribute('title', ja.seek.badTime);
+    expect(input).toHaveAttribute('title', jaLibrary.seek.badTime);
     fireEvent.change(input, { target: { value: '1:09' } });
     expect(input).not.toHaveAttribute('aria-invalid');
   });

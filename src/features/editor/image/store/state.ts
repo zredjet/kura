@@ -2,7 +2,7 @@
  * 画像エディタの状態型・初期状態・Zustand ストアおよび純粋ヘルパー。
  */
 
-import { ja } from '../../../../i18n/ja';
+import { editor } from '../../../../i18n/ja/editor';
 import type {
   EditChainTargetDto,
   EditColorSpaceDto,
@@ -47,7 +47,7 @@ import type { BrushGroupTool, EditorTool, SelectBrushMode, ShapeTool } from '../
 import { fitZoom, formatCanBeTransparent, type Rect } from '../viewMath';
 import { create } from 'zustand';
 
-export const t = ja.editor;
+export const t = editor;
 
 /** 自由変形・ワープの確定モード種別（M24 段 5）。 */
 export type FreeTransformMode = 'free' | 'warp';

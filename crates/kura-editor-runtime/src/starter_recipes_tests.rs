@@ -65,7 +65,7 @@ fn editor_and_batch_outputs_match_bit_for_bit() {
     let (item_id, _) = add_item(&env.lib, &png_bytes, "png", "sprite");
 
     let eenv = EditorEnv {
-        library: &env.lib,
+        storage: env.lib.editor_storage(),
         jobs: &env.jobs,
         engine: &env.engine,
     };
@@ -146,7 +146,7 @@ fn bound_starters_sample_edit_matches_batch_and_has_concrete_defaults() {
     let codecs = CodecSet::pinned();
     let engine = Engine::new().unwrap();
     let eenv = EditorEnv {
-        library: &env.lib,
+        storage: env.lib.editor_storage(),
         jobs: &env.jobs,
         engine: &env.engine,
     };
@@ -382,7 +382,7 @@ fn open_recipe_preserves_original_literals_on_untouched_roundtrip_and_keeps_user
     let rt = runtime(&env);
     let codecs = CodecSet::pinned();
     let eenv = EditorEnv {
-        library: &env.lib,
+        storage: env.lib.editor_storage(),
         jobs: &env.jobs,
         engine: &env.engine,
     };
@@ -678,7 +678,7 @@ fn open_recipe_selectively_resolves_bindings_on_out_of_range_and_partial_missing
     let rt = runtime(&env);
     let codecs = CodecSet::pinned();
     let eenv = EditorEnv {
-        library: &env.lib,
+        storage: env.lib.editor_storage(),
         jobs: &env.jobs,
         engine: &env.engine,
     };

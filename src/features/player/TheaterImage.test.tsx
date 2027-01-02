@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import { type AnimDto, getAnim, getAsset } from '../../ipc/asset';
 import { animUrl, playUrl, thumbUrl } from '../../ipc/media';
 import { IpcError } from '../../ipc/result';
@@ -27,7 +27,7 @@ vi.mock('./playerActions', () => ({
   toggleShuffle: vi.fn(),
 }));
 
-const t = ja.asset;
+const t = jaLibrary.asset;
 
 const ANIM: AnimDto = {
   hash: 'ab'.repeat(32),

@@ -5,11 +5,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use kura_core::edit::save::{Base, check_doc, pending_save};
+use kura_core::edit::save::{Base, check_doc};
 use kura_core::edit::work_pcm::WorkPcmStore;
-use kura_core::edit::{anchors, batch, drafts, fixed_format_id, ml_assets, versions};
+use kura_core::edit::{anchors, fixed_format_id};
 use kura_core::import::{MediaKind, format_id};
-use kura_core::library::{BlobPin, hex, ledger};
+use kura_core::library::{BlobPin, hex};
 use kura_engine::budget::default_reserved;
 use kura_engine::doc::{DecodeOptions, InputId, InputRole as DocRole, OutputId, WorkingColorSpace};
 use kura_engine::monitor::{CancelFlag, Latest, Monitor};
@@ -50,7 +50,7 @@ fn open_inner(
     req: &OpenRequest,
     recipe_id: Option<i64>,
 ) -> Result<Opened, EditorError> {
-    let db = env.library.db();
+    let storage = &env.storage;
     let item_id = req.item_id;
     let runtime = env
         .engine
@@ -77,7 +77,7 @@ fn open_inner(
     env.engine.register_editor_session(&new_session_id);
     let mut sam2_reg_guard = OpenSam2RegGuard {
         engine: env.engine,
-        staging_dir: env.library.layout().staging_dir(),
+        staging_dir: storage.staging_dir(),
         id: new_session_id.clone(),
         armed: true,
     };
@@ -85,9 +85,8 @@ fn open_inner(
     if let Some(old) = env.engine.take_editor(None) {
         old.shutdown();
     }
-    let head = db
-        .read(|c| versions::head(c, item_id))?
-        .ok_or_else(|| EditorError::NotFound(format!("アイテム {item_id}")))?;
+    let (head, pending_save) = storage.open_head_and_pending_save(item_id)?;
+    let head = head.ok_or_else(|| EditorError::NotFound(format!("アイテム {item_id}")))?;
     if head.trashed {
         return Err(EditorError::Conflict(
             "ゴミ箱のアイテムは編集できません".into(),
@@ -101,7 +100,7 @@ fn open_inner(
     }
     // 同じアイテムの前の保存が終わっていなければ開かない（ADR-189）。開くと、その保存で古くなる土台の上で編集操作を受け、下書きを
     // 置き換えてしまう。セッションを作らないので編集操作は Rust に届かない（下書きは残り、終わったあとに開き直すと付け替わっている）
-    if let Some(job) = db.read(|c| pending_save(c, item_id))? {
+    if let Some(job) = pending_save {
         return Err(EditorError::SavePending { job });
     }
     let recipe = match recipe_id {
@@ -110,15 +109,7 @@ fn open_inner(
     };
     let draft = recipe
         .is_none()
-        .then(|| {
-            db.read(|c| {
-                let Some(d) = drafts::get(c, item_id)? else {
-                    return Ok(None);
-                };
-                let fresh = drafts::is_fresh(c, &d)?;
-                Ok(Some((d, fresh)))
-            })
-        })
+        .then(|| storage.draft_status(item_id))
         .transpose()?
         .flatten();
     let mut info = DraftInfo {
@@ -137,7 +128,8 @@ fn open_inner(
             false,
         ),
         (None, true, Some(_)) => {
-            let opened = drafts::open(db, &runtime, item_id)?
+            let opened = storage
+                .open_draft(&runtime, item_id)?
                 .ok_or_else(|| EditorError::NotFound(format!("アイテム {item_id} の下書き")))?;
             info.opened = true;
             info.fresh = opened.fresh;
@@ -155,15 +147,14 @@ fn open_inner(
             )
         }
     };
-    let original = db
-        .read(|c| versions::original(c, item_id))?
+    let original = storage
+        .version_original(item_id)?
         .ok_or_else(|| EditorError::NotFound(format!("アイテム {item_id}")))?;
     let format = format_id(&original.ext).ok_or_else(|| EditorError::Invalid {
         message: format!("元の形式（{}）を読めません", original.ext),
         issues: Vec::new(),
     })?;
-    let layout = env.library.layout();
-    let original_path = layout.content_path(&original.hash, &original.ext);
+    let original_path = storage.content_path(&original.hash, &original.ext);
 
     // 未編集（バージョン 0・下書きなし・レシピなし）の PSD / 1 コマ Aseprite をレイヤー展開する（M22 段 3。初回 dirty = false）
     let mut layers_unfolded = false;
@@ -227,7 +218,7 @@ fn open_inner(
         env.engine.pcm_cache().clear();
     }
     let options_digest = anchors::options_digest(&opts)?;
-    let anchor = db.read(|c| anchors::find(c, &original.hash, &options_digest))?;
+    let anchor = storage.find_anchor(&original.hash, &options_digest)?;
     // すべての主入力スロット（複数 Primary / DecodeOptions::layer 対応。M22 段 3）を重複排除して解決する
     let mut primary_parts: Vec<OpenPrimaryPart> = Vec::new();
     let mut seen_primary = std::collections::BTreeSet::new();
@@ -242,19 +233,16 @@ fn open_inner(
         let p_anchor = if opt_digest == options_digest {
             anchor.clone()
         } else {
-            db.read(|c| anchors::find(c, &original.hash, &opt_digest))?
+            storage.find_anchor(&original.hash, &opt_digest)?
         };
         primary_parts.push(OpenPrimaryPart {
             opts: slot.decode.clone(),
             options_digest: opt_digest,
-            anchor: p_anchor.map(|a| {
-                let path = layout.content_path(&a.hash, &a.ext);
-                (a, path)
-            }),
+            anchor: p_anchor,
         });
     }
     let facts = if head.kind == MediaKind::Audio {
-        db.read(|c| Ok(audio::source::read_facts_stamp(c, &original.hash)?))?
+        storage.read_audio_facts_stamp(&original.hash)?
     } else {
         None
     };
@@ -267,28 +255,23 @@ fn open_inner(
             if !seen_fixed.insert((hash, opt_digest)) {
                 continue;
             }
-            let (blob_id, ext, _) = db
-                .read(|c| ledger::blob_of(c, &hash.0))?
+            let (blob_id, ext, _) = storage
+                .blob_of(&hash.0)?
                 .ok_or_else(|| EditorError::NotFound(format!("固定の素材（{}）", hex(&hash.0))))?;
             let fmt = fixed_format_id(&ext).ok_or_else(|| EditorError::Invalid {
                 message: format!("固定の素材の形式（{ext}）を読めません"),
                 issues: Vec::new(),
             })?;
-            let f_anchor = db
-                .read(|c| anchors::find(c, &hash.0, &opt_digest))?
-                .map(|a| {
-                    let path = layout.content_path(&a.hash, &a.ext);
-                    (a, path)
-                });
+            let f_anchor = storage.find_anchor(&hash.0, &opt_digest)?;
             // 下書き再開時、`edit_draft_blobs` のみから参照される PNG / `.cube` ブロブ（結合・平坦化・3D LUT で
             // 生成された一時固定ブロブ等）を識別し、再開後の削除→Undo→保存でも再登録・即時下書き保護が効くようにする。
             let ephemeral = info.opened
                 && matches!(fmt, "png" | "cube")
-                && db.read(|c| is_draft_only_blob(c, blob_id, &hash.0))?;
+                && storage.is_draft_only_blob(blob_id, &hash.0)?;
             fixed_parts.push(OpenFixedPart {
                 source: hash,
                 blob_id,
-                original_path: layout.content_path(&hash.0, &ext),
+                original_path: storage.content_path(&hash.0, &ext),
                 format: fmt,
                 opts: slot.decode.clone(),
                 options_digest: opt_digest,
@@ -297,17 +280,14 @@ fn open_inner(
             });
         }
     }
-    let pixel_art = db
-        .read(|c| kura_core::asset::get(c, item_id))
-        .map(|a| a.effective.pixel_art)
-        .unwrap_or_else(|err| {
-            tracing::warn!(%err, item_id, "ドット絵の判定を読めません（ドット絵でないとして開きます）");
-            false
-        });
+    let pixel_art = storage.is_pixel_art(item_id).unwrap_or_else(|err| {
+        tracing::warn!(%err, item_id, "ドット絵の判定を読めません（ドット絵でないとして開きます）");
+        false
+    });
 
     let recipe_bind = match &recipe {
         Some((_, _, recipe_def)) if !recipe_def.bindings.is_empty() => {
-            let asset_facts = db.read(|c| batch::facts_of(c, item_id))?;
+            let asset_facts = storage.item_facts(item_id)?;
             Some((recipe_def.clone(), asset_facts))
         }
         _ => None,
@@ -321,7 +301,7 @@ fn open_inner(
         original_path: original_path.clone(),
         original_format: format,
         original_hash: Digest(original.hash),
-        library: env.library.clone(),
+        storage: storage.clone(),
         runtime: runtime.clone(),
         codecs: codecs.clone(),
         reservation: env.engine.reservation(),
@@ -340,9 +320,9 @@ fn open_inner(
         opened: AtomicBool::new(false),
         published: Mutex::new(Published::default()),
         autosave: if recipe.is_some() {
-            Autosave::off(env.library.clone(), item_id)
+            Autosave::off(storage.clone(), item_id)
         } else {
-            Autosave::start(env.library.clone(), item_id, draft_interval())
+            Autosave::start(storage.clone(), item_id, draft_interval())
         },
         recipe: recipe_id,
         sam2_registered: AtomicBool::new(true),
@@ -352,8 +332,8 @@ fn open_inner(
     // 置いたあとに再確認する（上の確認と置くまでの間に、このアイテムを含む一括が投入されたら開かない。一括をキューに追加する API はストアの
     // ロックを持ったまま開いているアイテムを読んで行を入れるので、置く前に投入した一括はここで見え、置いたあとに投入する一括は Open で
     // スキップする。M14 段 4 の検証後の修正）
-    let pending = db
-        .read(|c| pending_save(c, item_id))
+    let pending = storage
+        .pending_save(item_id)
         .map_err(EditorError::from)
         .and_then(|found| match found {
             Some(job) => Err(EditorError::SavePending { job }),
@@ -378,10 +358,7 @@ fn open_inner(
             format,
             opts,
             options_digest,
-            anchor: anchor.map(|a| {
-                let path = layout.content_path(&a.hash, &a.ext);
-                (a, path)
-            }),
+            anchor,
             primary_inputs: primary_parts,
             layers_unfolded,
             pixel_art,
@@ -390,7 +367,7 @@ fn open_inner(
             audio: head.kind == MediaKind::Audio,
             facts,
             peaks_path: (head.kind == MediaKind::Audio)
-                .then(|| layout.peaks_path(&hex(&original.hash))),
+                .then(|| env.storage.peaks_path(&hex(&original.hash))),
             work_pcm: (head.kind == MediaKind::Audio).then(|| env.engine.work_pcm().clone()),
             fixed_inputs: fixed_parts,
             recipe_bind,
@@ -586,26 +563,6 @@ fn resolve_sample_bindings(
         }
         Err(_) => (composed.clone(), Vec::new()),
     }
-}
-
-/// ブロブが `edit_draft_blobs` 以外の永続・ジョブ参照元（`items`・`item_versions`・`item_version_inputs`・
-/// `edit_anchors`・`edit_job_blobs`）を 1 件も持たないか判定する。
-fn is_draft_only_blob(
-    conn: &rusqlite::Connection,
-    blob_id: i64,
-    hash: &[u8; 32],
-) -> kura_core::Result<bool> {
-    let other_refs: i64 = conn.query_row(
-        "SELECT
-            (SELECT EXISTS(SELECT 1 FROM items WHERE hash = ?1))
-          + (SELECT EXISTS(SELECT 1 FROM item_versions WHERE file_blob_id = ?2))
-          + (SELECT EXISTS(SELECT 1 FROM item_version_inputs WHERE blob_id = ?2))
-          + (SELECT EXISTS(SELECT 1 FROM edit_anchors WHERE blob_id = ?2))
-          + (SELECT EXISTS(SELECT 1 FROM edit_job_blobs WHERE blob_id = ?2))",
-        rusqlite::params![hash.as_slice(), blob_id],
-        |r| r.get(0),
-    )?;
-    Ok(other_refs == 0)
 }
 
 /// 元を読み、状態を作って最初の表示を描く。
@@ -830,23 +787,8 @@ fn finish_open(
     });
     // 開く文書が参照している ML 固定素材を `State` ロック取得前にピン保護する（ロック順: ingest_guard → BlobPin → Db）。
     // `ml_pins` を `guard` より前に宣言し、早期 Err リターン時も必ず `guard` が先に drop される順序を保つ（M26 段 3）。
-    let mut ml_pins: BTreeMap<[u8; 32], BlobPin> = BTreeMap::new();
-    if !parts.fixed_inputs.is_empty() {
-        let _ingest = editor.library.ingest_guard();
-        let db = editor.library.db();
-        for fp in &parts.fixed_inputs {
-            if ml_pins.contains_key(&fp.source.0) {
-                continue;
-            }
-            if db
-                .read(|c| ml_assets::has_asset_for_hash(c, &fp.source.0))
-                .unwrap_or(false)
-            {
-                let pin = editor.library.pin_blob(fp.source.0);
-                ml_pins.insert(fp.source.0, pin);
-            }
-        }
-    }
+    let ml_hashes: Vec<[u8; 32]> = parts.fixed_inputs.iter().map(|fp| fp.source.0).collect();
+    let ml_pins: BTreeMap<[u8; 32], BlobPin> = editor.storage.pin_existing_ml_blobs(&ml_hashes)?;
     let had_ml_activity = !ml_pins.is_empty();
     // 閉じる・ほかを開くのと競らないよう、ロックの中で中止を確認してから予約枠・確保を立てる
     let mut guard = editor.lock_state();
@@ -935,7 +877,7 @@ fn finish_open(
         Err(e) => {
             let pins = std::mem::take(&mut st.ml_pins).into_values().collect();
             drop((st, guard));
-            super::fixed_pool::drop_ml_pins_outside_lock(&editor.library, pins);
+            super::fixed_pool::drop_ml_pins_outside_lock(&editor.storage, pins);
             return Err(e);
         }
     };

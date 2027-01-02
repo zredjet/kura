@@ -508,7 +508,7 @@ fn editor_save_hash_ext(bytes: &[u8], ext: &str, graph: &Graph) -> [u8; 32] {
     let env = BatchEnv::new();
     let (item, _) = add_item(&env.lib, bytes, ext, "比較");
     let ed = EditorEnv {
-        library: &env.lib,
+        storage: env.lib.editor_storage(),
         jobs: &env.jobs,
         engine: &env.engine,
     };
@@ -606,7 +606,7 @@ fn b12_paused_batch_refuses_editor_open_with_save_pending() {
 
     let opened = editor::open(
         &EditorEnv {
-            library: &env.lib,
+            storage: env.lib.editor_storage(),
             jobs: &env.jobs,
             engine: &env.engine,
         },

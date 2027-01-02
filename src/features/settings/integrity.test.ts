@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
 import { integritySummary } from './integrity';
 
 const clean = {
@@ -16,7 +16,7 @@ describe('整合性チェックの結果', () => {
   it('どれも 0 なら一致している（書きかけを片付けた数は問題に数えない）', () => {
     expect(integritySummary(clean)).toEqual({
       healthy: true,
-      text: ja.settings.integrityOk,
+      text: jaApp.settings.integrityOk,
       notes: null,
     });
   });
@@ -24,7 +24,7 @@ describe('整合性チェックの結果', () => {
   it('GC が残したバージョン・7 日を過ぎた削除待ちのバージョン（M12）は問題に数えず、件数だけを添える', () => {
     expect(integritySummary({ ...clean, keptVersions: 2, overdueVersions: 1234 })).toEqual({
       healthy: true,
-      text: ja.settings.integrityOk,
+      text: jaApp.settings.integrityOk,
       notes:
         '照合が合わずに残したバージョン 2・7 日を過ぎた削除待ちのバージョン 1,234（問題ではありません）',
     });

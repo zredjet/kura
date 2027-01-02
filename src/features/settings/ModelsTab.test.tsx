@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { askConfirm } from '../../components/Overlay/overlayStore';
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
 import { pickModelFolder } from '../../ipc/dialogs';
 import {
   cancelMlModel,
@@ -34,8 +34,8 @@ vi.mock('../../ipc/mlModels', () => ({
   onMlModelProgress: vi.fn(),
 }));
 
-const tm = ja.settings.models;
-const ts = ja.settings;
+const tm = jaApp.settings.models;
+const ts = jaApp.settings;
 
 function sampleSnapshot(overrides?: Partial<MlModelsSnapshotDto>): MlModelsSnapshotDto {
   return {

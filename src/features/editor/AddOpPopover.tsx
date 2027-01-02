@@ -3,14 +3,15 @@ import { createPortal } from 'react-dom';
 
 import { ChevronRightIcon } from '../../components/icons/ChevronRightIcon';
 import { PlusIcon } from '../../components/icons/PlusIcon';
-import { ja } from '../../i18n/ja';
+import { editor } from '../../i18n/ja/editor';
+import { saveRecipe } from '../../i18n/ja/workflows/recipes';
 import { isImeKey } from '../../lib/ime';
 import styles from './OpsPanel.module.css';
 import { requestAttachLut3d } from './editorSave';
 import { addOp, useEditorStore } from './editorStore';
 import { addableOps, maskableAdjustOps, type OpCategory, opName } from './opsCatalog';
 
-const t = ja.editor;
+const t = editor;
 
 /** 画像エディタの「操作を追加」ポップオーバーでの分類表示順（調整・効果を先頭へ）。 */
 const IMAGE_CATEGORY_ORDER: readonly OpCategory[] = [
@@ -243,9 +244,7 @@ export function AddOpPopover({
                     >
                       <span className={styles.addOpItemLabel}>{t.lut.importMenu}</span>
                       {isRecipeMode ? (
-                        <span className={styles.opWidenBadge}>
-                          {ja.saveRecipe.unsupportedMlTag}
-                        </span>
+                        <span className={styles.opWidenBadge}>{saveRecipe.unsupportedMlTag}</span>
                       ) : (
                         lutBadge && <span className={styles.opWidenBadge}>{lutBadge}</span>
                       )}

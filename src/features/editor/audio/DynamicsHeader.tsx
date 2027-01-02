@@ -1,6 +1,6 @@
 import { Fragment, type PointerEvent, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
 import type { JsonValue } from '../../../ipc/edit';
 import { sendParam, sendParams, useEditorStore } from '../editorStore';
 import { opSpec } from '../opsCatalog';
@@ -41,7 +41,7 @@ import type { DynSample } from './dynTiles';
  *   替わったときだけ読む（M18 段 6）。
  */
 
-const t = ja.editor.audio.dynamics;
+const t = editor.audio.dynamics;
 
 /** 曲線の大きさ（CSS px）と、左の「出力」・下の「入力（dB）」の余白。 */
 const SIZE = 176;
@@ -381,8 +381,8 @@ function TransferCurve({ node, op, sinks }: { node: number; op: Op; sinks: Set<S
     const W = Math.max(0, comp.kneeDb);
     const ratio =
       comp.ratio === 'inf'
-        ? ja.editor.compressionRatioInfinite
-        : ja.editor.compressionRatio(String(comp.ratio));
+        ? editor.compressionRatioInfinite
+        : editor.compressionRatio(String(comp.ratio));
     summary = t.curveCompress(t.db(T), ratio, t.db(W));
     const lo = Math.max(CURVE_MIN_DB, T - W / 2);
     const hi = Math.min(0, T + W / 2);

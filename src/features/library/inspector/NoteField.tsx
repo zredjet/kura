@@ -1,6 +1,6 @@
 import { useId, useRef, useState } from 'react';
 
-import { ja } from '../../../i18n/ja';
+import { jaLibrary } from '../../../i18n/ja/library';
 import styles from './Inspector.module.css';
 import { isImeKey } from '../../../lib/ime';
 
@@ -19,7 +19,7 @@ export function NoteField({ initial, placeholder, onSave }: NoteFieldProps) {
   return (
     <section className={styles.section}>
       <label htmlFor={id} className={styles.label}>
-        {ja.inspector.note}
+        {jaLibrary.inspector.note}
       </label>
       <textarea
         id={id}

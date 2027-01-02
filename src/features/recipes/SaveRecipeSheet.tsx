@@ -1,10 +1,10 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-
 import { Button } from '../../components/Button/Button';
 import { Dialog } from '../../components/Dialog/Dialog';
 import { Select, type SelectOption } from '../../components/Select/Select';
 import { Switch } from '../../components/Switch/Switch';
-import { ja } from '../../i18n/ja';
+import { editor } from '../../i18n/ja/editor';
+import { recipes, saveRecipe } from '../../i18n/ja/workflows/recipes';
 import type { EditNodeDto } from '../../ipc/edit';
 import { createRecipe, replaceRecipe } from '../../ipc/recipes';
 import { isImeKey } from '../../lib/ime';
@@ -37,7 +37,7 @@ import {
 import { useRecipeStore } from './recipeStore';
 import styles from './Recipes.module.css';
 
-const t = ja.saveRecipe;
+const t = saveRecipe;
 
 /** バッチレシピへそのまま含められる ML マスク生成器（`kura_engine::recipe::SUPPORTED_ML_GENERATORS` と 1:1）。 */
 const BATCH_SUPPORTED_ML_GENERATORS = new Set([
@@ -57,7 +57,7 @@ function choiceValue(c: BindChoice): string {
 function slotOptions(slot: BindSlot): SelectOption[] {
   const out: SelectOption[] = [{ value: 'keep', label: t.keep }];
   for (const key of slot.settings) {
-    out.push({ value: `setting:${key}`, label: t.fromSetting(ja.recipes.from[key]) });
+    out.push({ value: `setting:${key}`, label: t.fromSetting(recipes.from[key]) });
   }
   if (slot.time) {
     out.push({ value: 'time:start', label: t.fromTimeStart });
@@ -423,7 +423,7 @@ export function SaveRecipeSheet({
           void useRecipeStore.getState().load();
           return;
         }
-        notify(ja.recipes.replaced(recipe.name));
+        notify(recipes.replaced(recipe.name));
       } else {
         await createRecipe(trimmed, description, pick);
         const cur = useEditorStore.getState();
@@ -432,7 +432,7 @@ export function SaveRecipeSheet({
           void useRecipeStore.getState().load();
           return;
         }
-        notify(ja.recipes.saved(trimmed));
+        notify(recipes.saved(trimmed));
       }
       void useRecipeStore.getState().load();
       recipeSaved(
@@ -520,7 +520,7 @@ export function SaveRecipeSheet({
                       />
                       <span className={styles.checkName}>{it.name}</span>
                       {it.masked && (
-                        <span className={styles.checkBadge}>{ja.editor.selection.maskedTag}</span>
+                        <span className={styles.checkBadge}>{editor.selection.maskedTag}</span>
                       )}
                       {isDisabledItem && (
                         <span className={styles.checkBadge}>{t.unsupportedMlTag}</span>
@@ -530,7 +530,7 @@ export function SaveRecipeSheet({
                           ? unsupportedReason
                           : it.enabled
                             ? it.summary
-                            : ja.recipes.disabled}
+                            : recipes.disabled}
                       </span>
                     </label>
                   </li>
@@ -547,7 +547,7 @@ export function SaveRecipeSheet({
                 <span className={styles.featureBadge}>{t.mlIncludedBadge}</span>
                 {keptMlGenerators.map((gen) => (
                   <span key={gen} className={styles.featureBadge}>
-                    {ja.recipes.mlBadge(gen)}
+                    {recipes.mlBadge(gen)}
                   </span>
                 ))}
               </div>

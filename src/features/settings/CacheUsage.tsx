@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import { libraryCacheUsage, type LibraryCacheUsageDto } from '../../ipc/library';
 import { formatBytes, formatCount } from '../../lib/format';
 
-const t = ja.mediaView;
+const t = jaLibrary.mediaView;
 
 /** 行の並び（ラベルと、バイト数・ファイルの数の欄）。 */
 const ROWS: readonly [

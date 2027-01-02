@@ -19,7 +19,7 @@ description: Rust とフロントの整形・lint・型チェック・テスト�
 `BEFORE=$(node scripts/ipc-manifest-hash.mjs)`
 
 - **Track A (Rust / Swift)**:
-  - `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
+  - `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && pnpm run verify:rust -- --check-bindings-fresh`（`scripts/verify-rust.mjs` による 2 レーン隔離並列実行＋全件パリティ検査＋非破壊バインディング鮮度検査＋`--doc`。直列比較したい場合は `pnpm run verify:rust -- --serial --check-bindings-fresh`）
   - 続けて 2 MiB デバッグスタック前提の再帰深度テスト 5 件を `opt-level = 0` で厳密件数検証する：
     `scripts/check-debug-stack.sh`
   - macOS 環境では Swift ヘルパー単体テストも実行する：

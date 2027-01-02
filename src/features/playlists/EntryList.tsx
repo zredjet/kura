@@ -16,7 +16,7 @@ import { ChevronRightIcon } from '../../components/icons/ChevronRightIcon';
 import { GripIcon } from '../../components/icons/GripIcon';
 import { KindIcon } from '../../components/icons/KindIcon';
 import { MediaImage } from '../../components/MediaImage/MediaImage';
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import type { ItemSummaryDto } from '../../ipc/items';
 import { hasDuration, kindLabel } from '../../ipc/kinds';
 import type { EntryRowDto, PlaylistContentsDto, PlaylistDto } from '../../ipc/playlists';
@@ -28,7 +28,7 @@ import { playPlaylist, removeFromPlaylist, snapshotPlaylist } from './playlistAc
 import { enterRow, type ListRow, listRows, playFromOf, rowHeight } from './rows';
 import styles from './PlaylistView.module.css';
 
-const t = ja.playlist;
+const t = jaLibrary.playlist;
 
 /** 行のサムネイルの大きさ（PlaylistView.module.css の `.thumb`。市松模様は敷かない大きさ）。 */
 const ROW_THUMB = { w: 40, h: 40 };
@@ -63,7 +63,7 @@ export function itemSub(item: ItemSummaryDto | undefined, imageMs: number): stri
   const kind = kindLabel(item.kind);
   const length =
     item.kind === 'image'
-      ? ja.player.seconds(String(Math.round(imageMs / 1000)))
+      ? jaLibrary.player.seconds(String(Math.round(imageMs / 1000)))
       : hasDuration(item.kind) && item.durationMs !== null
         ? formatDuration(item.durationMs)
         : '';
@@ -246,7 +246,7 @@ export function EntryList({
     const ids = selected.has(entryId) ? entryOrder.filter((id) => selected.has(id)) : [entryId];
     watchDrag(e, () => ({
       payload: { kind: 'playlistEntries', playlistId: playlist.id, ids },
-      label: ja.library.itemCount(formatCount(ids.length)),
+      label: jaLibrary.library.itemCount(formatCount(ids.length)),
     }));
   };
 

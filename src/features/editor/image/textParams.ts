@@ -5,7 +5,7 @@
  * `#[serde(rename_all = "camelCase", deny_unknown_fields)]` 契約と 1:1 で一致する。
  */
 
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
 import type { JsonValue } from '../../../ipc/edit';
 import type { LibraryFontDto, SystemFontDto } from '../../../ipc/fonts';
 
@@ -409,7 +409,7 @@ export function libraryFontDisplayName(font: LibraryFontDto): string {
 /** ライブラリ内フォントのウェイト／スタイル補助表記。 */
 export function libraryFontSubtitle(font: LibraryFontDto): string {
   const ext = font.ext.toUpperCase();
-  if (font.faces > 1) return `${ext} · ${ja.editor.text.fontFacesCount(font.faces)}`;
+  if (font.faces > 1) return `${ext} · ${editor.text.fontFacesCount(font.faces)}`;
   if (font.style?.trim()) return `${ext} · ${font.style.trim()}`;
   return ext;
 }

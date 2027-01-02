@@ -9,7 +9,7 @@ import { PlaylistIcon } from '../../components/icons/PlaylistIcon';
 import { ReshuffleIcon } from '../../components/icons/ReshuffleIcon';
 import { SparkleIcon } from '../../components/icons/SparkleIcon';
 import { Segmented } from '../../components/Segmented/Segmented';
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import { countsFromPlural, kindBreakdown } from '../../ipc/kinds';
 import { hasThumb } from '../../ipc/media';
 import {
@@ -40,7 +40,7 @@ import { PlaylistOptions } from './PlaylistSettings';
 import styles from './PlaylistView.module.css';
 import { SmartPanel } from './SmartPanel';
 
-const t = ja.playlist;
+const t = jaLibrary.playlist;
 
 /** 表紙のモザイクの 1 枠（PlaylistView.module.css の `.cover`：136px を 2 列、間 2px）。 */
 const COVER_CELL = { w: 67, h: 67 };
@@ -124,7 +124,7 @@ function Header({ playlist, contents }: { playlist: PlaylistDto; contents: Playl
       );
     }
     entries.push({ label: t.rename, onSelect: () => setEditing(true) }, 'separator', {
-      label: ja.playlistMenu.delete,
+      label: jaLibrary.playlistMenu.delete,
       danger: true,
       onSelect: () => {
         if (summary) {
@@ -155,7 +155,7 @@ function Header({ playlist, contents }: { playlist: PlaylistDto; contents: Playl
           {editing ? (
             <InlineName
               initial={playlist.name}
-              label={ja.sidebar.playlistName}
+              label={jaLibrary.sidebar.playlistName}
               className={styles.titleInput}
               onCommit={(name) => {
                 setEditing(false);

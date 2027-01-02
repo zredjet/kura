@@ -31,9 +31,9 @@ use super::graph::{
 };
 use crate::audio::handles::HandleMode;
 use crate::{Editor, EditorEnv, EditorError, LoadedFixed, State, register_fixed_external, source};
-use kura_core::edit::{anchors, versions};
+use kura_core::edit::anchors;
 use kura_core::import::format_id;
-use kura_core::library::{hex, ledger};
+use kura_core::library::hex;
 
 // ===== 7. 文字レイヤー・図形レイヤー・パス変換・レイヤー効果（M25 段 4。docs/editing.md §25.5） =====
 
@@ -76,8 +76,6 @@ fn load_font_items_into_pool(
             "フォントは主フォントとフォールバック合わせて最大 {MAX_TEXT_FONT_SLOTS} 個までです"
         )));
     }
-    let db = env.library.db();
-    let layout = env.library.layout();
     let decode = DecodeOptions::default();
     let options_digest = anchors::options_digest(&decode)?;
     let limits = editor.runtime.preview(|e| e.limits().clone());
@@ -86,16 +84,18 @@ fn load_font_items_into_pool(
     let mut inserted_keys: Vec<(Digest, [u8; 32])> = Vec::new();
     let res = (|| -> Result<(), EditorError> {
         for &item_id in item_ids {
-            let head = db
-                .read(|c| versions::head(c, item_id))?
+            let head = env
+                .storage
+                .version_head(item_id)?
                 .ok_or_else(|| EditorError::NotFound(format!("フォントアイテム {item_id}")))?;
             if head.trashed {
                 return Err(EditorError::Conflict(
                     "ゴミ箱のフォントアイテムは文字レイヤーに使えません".into(),
                 ));
             }
-            let (blob_id, ext, _) = db
-                .read(|c| ledger::blob_of(c, &head.hash))?
+            let (blob_id, ext, _) = env
+                .storage
+                .blob_of(&head.hash)?
                 .ok_or_else(|| EditorError::NotFound(format!("フォント（{}）", hex(&head.hash))))?;
             let format = format_id(&ext).ok_or_else(|| {
                 invalid(format!("フォントの形式（{ext}）は文字レイヤーで使えません"))
@@ -111,13 +111,8 @@ fn load_font_items_into_pool(
                     return Err(invalid("指定されたアイテムはフォントではありません"));
                 }
             } else {
-                let anchor = db
-                    .read(|c| anchors::find(c, &head.hash, &options_digest))?
-                    .map(|a| {
-                        let path = layout.content_path(&a.hash, &a.ext);
-                        (a, path)
-                    });
-                let original_path = layout.content_path(&head.hash, &ext);
+                let anchor = env.storage.find_anchor(&head.hash, &options_digest)?;
+                let original_path = env.storage.content_path(&head.hash, &ext);
                 let read = source::read(&source::SourceCx {
                     runtime: &editor.runtime,
                     codecs: &editor.codecs,

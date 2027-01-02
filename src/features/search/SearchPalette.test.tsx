@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
 import { useSearchStore } from '../../stores/searchStore';
 import { useViewStore } from '../../stores/viewStore';
 import { SearchPalette } from './SearchPalette';
@@ -58,7 +58,7 @@ vi.mock('../../ipc/search', () => ({
 }));
 
 function input(): HTMLInputElement {
-  return screen.getByRole('combobox', { name: ja.search.inputLabel }) as HTMLInputElement;
+  return screen.getByRole('combobox', { name: jaApp.search.inputLabel }) as HTMLInputElement;
 }
 
 function type(text: string) {
@@ -113,17 +113,17 @@ describe('SearchPalette', () => {
     render(<SearchPalette />);
     type('夕景');
     await waitFor(() => expect(screen.getByText('4')).toBeInTheDocument());
-    expect(screen.queryByText(ja.search.unanalyzed('1,234'))).not.toBeInTheDocument();
+    expect(screen.queryByText(jaApp.search.unanalyzed('1,234'))).not.toBeInTheDocument();
 
     type('透過:あり');
-    expect(await screen.findByText(ja.search.unanalyzed('1,234'))).toBeInTheDocument();
+    expect(await screen.findByText(jaApp.search.unanalyzed('1,234'))).toBeInTheDocument();
 
     // 0 件なら出さない
     type('種類:音楽 透過:あり');
     await waitFor(() =>
-      expect(screen.queryByText(ja.search.unanalyzed('1,234'))).not.toBeInTheDocument(),
+      expect(screen.queryByText(jaApp.search.unanalyzed('1,234'))).not.toBeInTheDocument(),
     );
-    expect(screen.queryByText(ja.search.unanalyzed('0'))).not.toBeInTheDocument();
+    expect(screen.queryByText(jaApp.search.unanalyzed('0'))).not.toBeInTheDocument();
   });
 
   it('closes with escape', () => {

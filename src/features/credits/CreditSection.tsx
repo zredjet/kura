@@ -2,7 +2,7 @@ import { type KeyboardEvent, useEffect, useId, useState } from 'react';
 
 import { Select, type SelectOption } from '../../components/Select/Select';
 import { WarningIcon } from '../../components/icons/WarningIcon';
-import { ja } from '../../i18n/ja';
+import { credit } from '../../i18n/ja/workflows/credits';
 import {
   type CreditPatchDto,
   type CreditPreviewDto,
@@ -24,7 +24,7 @@ import { useLoaded } from '../library/inspector/useLoaded';
 import styles from './Credit.module.css';
 import { useLicenseStore } from './licenseStore';
 
-const t = ja.credit;
+const t = credit;
 
 /** 選択の値：未設定・ライセンスの ID・管理を開く・複数の値。 */
 const UNSET = 'unset';

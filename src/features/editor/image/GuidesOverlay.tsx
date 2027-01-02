@@ -7,7 +7,7 @@ import {
   useState,
 } from 'react';
 
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
 import { isImeKey } from '../../../lib/ime';
 import { useEditorStore } from '../editorStore';
 import {
@@ -34,7 +34,7 @@ import {
 import { useToolStore } from './toolStore';
 import { screenToImage, toScreen } from './viewMath';
 
-const t = ja.editor;
+const t = editor;
 
 /** ガイドのクリック選択と移動ドラッグを区別する最小移動距離（CSS px）。 */
 const GUIDE_DRAG_THRESHOLD_PX = 3;

@@ -11,7 +11,7 @@
  */
 
 import { openMenuAt, type MenuEntry } from '../../../components/Menu/menuStore';
-import { ja } from '../../../i18n/ja';
+import { editorAudio } from '../../../i18n/ja/editor/audio';
 import {
   addEqNode,
   eqInputRate,
@@ -38,7 +38,7 @@ import {
   withType,
 } from './eqModel';
 
-const ts = ja.editor.audio.spectrum;
+const ts = editorAudio.spectrum;
 
 /** 動いたとみなす距離（CSS px）。 */
 const MOVE_PX = 3;

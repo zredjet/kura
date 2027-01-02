@@ -37,7 +37,7 @@ fn add_mp3(env: &Env) -> i64 {
 fn open_editor(env: &Env, item: i64) -> String {
     open(
         &EditorEnv {
-            library: &env.lib,
+            storage: env.lib.editor_storage(),
             jobs: &env.jobs,
             engine: &env.engine,
         },
@@ -60,7 +60,7 @@ fn editor_save(
 ) -> Result<SaveStarted, EditorError> {
     save(
         &EditorEnv {
-            library: &env.lib,
+            storage: env.lib.editor_storage(),
             jobs: &env.jobs,
             engine: &env.engine,
         },

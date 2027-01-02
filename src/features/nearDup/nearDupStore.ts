@@ -2,7 +2,7 @@
 
 import { create } from 'zustand';
 
-import { ja } from '../../i18n/ja';
+import { nearDup } from '../../i18n/ja/workflows/nearDup';
 import type { JobProgress } from '../../ipc/jobs';
 import {
   dismissNearDupGroup,
@@ -373,7 +373,7 @@ export const useNearDupStore = create<NearDupState>((set, get) => ({
       if (!isActive(get, openSeq, sessionSeq)) {
         return;
       }
-      notify(started ? ja.nearDup.backfillStarted : ja.nearDup.backfillAlreadyRunning);
+      notify(started ? nearDup.backfillStarted : nearDup.backfillAlreadyRunning);
       await get().refreshStatus();
     } catch (error) {
       if (!isActive(get, openSeq, sessionSeq)) {
@@ -388,14 +388,14 @@ export const useNearDupStore = create<NearDupState>((set, get) => ({
     const group = s.groups.find((g) => g.groupKey === groupKey);
     if (!group || s.busyGroupKey !== null || sharesSingleUnit(group)) {
       if (!group) {
-        set({ error: ja.nearDup.noItemsError });
+        set({ error: nearDup.noItemsError });
       }
       return;
     }
     const { openSeq, sessionSeq, sessionId } = s;
     const itemIds = group.items.map((item) => item.itemId);
     const first = group.items[0];
-    const unitName = ja.nearDup.defaultUnitName(first?.title || first?.originalName || '');
+    const unitName = nearDup.defaultUnitName(first?.title || first?.originalName || '');
     // 開始時に groupsReqSeq を進めて、先行していた遅延 loadGroups 応答による上書きを遮断する
     set((prev) => ({
       busyGroupKey: groupKey,
@@ -431,14 +431,14 @@ export const useNearDupStore = create<NearDupState>((set, get) => ({
             : g,
         ),
       }));
-      notify(ja.nearDup.unitCreatedToast(formatCount(itemIds.length)));
+      notify(nearDup.unitCreatedToast(formatCount(itemIds.length)));
       flushPendingReload(get, set);
     } catch (error) {
       if (!isActive(get, openSeq, sessionSeq)) {
         return;
       }
       const msg = messageOf(error);
-      set({ busyGroupKey: null, error: ja.nearDup.operationFailed(msg) });
+      set({ busyGroupKey: null, error: nearDup.operationFailed(msg) });
       flushPendingReload(get, set);
     }
   },
@@ -467,13 +467,13 @@ export const useNearDupStore = create<NearDupState>((set, get) => ({
         groups: prev.groups.filter((g) => g.groupKey !== groupKey),
         totalGroups: Math.max(0, prev.totalGroups - 1),
       }));
-      notify(ja.nearDup.dismissedToast);
+      notify(nearDup.dismissedToast);
       flushPendingReload(get, set);
     } catch (error) {
       if (!isActive(get, openSeq, sessionSeq)) {
         return;
       }
-      set({ busyGroupKey: null, error: ja.nearDup.operationFailed(messageOf(error)) });
+      set({ busyGroupKey: null, error: nearDup.operationFailed(messageOf(error)) });
       flushPendingReload(get, set);
     }
   },
@@ -553,7 +553,7 @@ export const useNearDupStore = create<NearDupState>((set, get) => ({
         totalGroups: Math.max(0, prev.totalGroups - 1),
       }));
       notify(
-        ja.nearDup.cleanupDoneToast(
+        nearDup.cleanupDoneToast(
           formatCount(res.trashedIds.length),
           formatCount(res.mergedTags),
           formatCount(res.mergedFolders),
@@ -565,7 +565,7 @@ export const useNearDupStore = create<NearDupState>((set, get) => ({
       if (!isActive(get, openSeq, sessionSeq)) {
         return false;
       }
-      const msg = ja.nearDup.operationFailed(messageOf(error));
+      const msg = nearDup.operationFailed(messageOf(error));
       set((prev) => ({
         busyGroupKey: null,
         cleanupError: prev.cleanupGroupSnapshot !== null ? msg : null,

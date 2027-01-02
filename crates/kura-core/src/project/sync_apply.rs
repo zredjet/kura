@@ -33,7 +33,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::{Deserialize, Serialize};
 
 use super::get as get_project;
 use super::sync_status::{
@@ -46,17 +45,16 @@ use crate::edit::save::{Flow, UnitCx};
 use crate::edit::services::EngineServices;
 use crate::error::{CoreError, Result};
 use crate::import::format_id;
-use crate::jobs::{Control, JobContext, JobEnd, JobId, JobKind, JobManager, save_partial};
-use crate::library::{Library, parse_hex32};
+use crate::jobs::{Control, JobContext, JobEnd, JobKind, JobManager, save_partial};
+use crate::library::Library;
 use crate::time::now_ms;
 
-/// 1 回の再同期要求で受け付ける最大ターゲット数。
-pub const MAX_SYNC_APPLY_TARGETS: usize = 4_096;
-
-/// 再同期用一時ファイルの接頭辞・接尾辞（ドット始まりのため `walk.rs`・Godot・Unity が無視する）。
-pub const SYNC_TEMP_PREFIX: &str = ".kura-sync-";
-pub const SYNC_TEMP_SUFFIX: &str = ".part";
-const MAX_TEMP_NAME_LEN: usize = 128;
+pub use super::sync_apply_types::{
+    MAX_SYNC_APPLY_TARGETS, ProjectJobInput, ReconcileReport, SYNC_TEMP_PREFIX, SYNC_TEMP_SUFFIX,
+    SyncApplyInput, SyncApplyQueued, SyncApplyResult, SyncApplyTarget, SyncTargetDetail,
+    SyncTargetOutcome, SyncTargetPolicy, is_valid_sync_temp_name, parse_project_job_input,
+};
+use super::sync_apply_types::{detail, parent_identity_mismatch};
 
 /// ストリーミングコピー・ハッシュ計算のチャンクサイズ（64 KiB）と中断確認間隔（4 MiB）。
 const IO_CHUNK_BYTES: usize = 64 * 1024;
@@ -70,194 +68,6 @@ const MAX_STARTUP_RECONCILE_HASH_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_JOB_RECONCILE_HASH_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
 static SYNC_TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
-
-/// 対象 1 件に対する再同期書き込みポリシー（上書きと再作成を型で分離）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-pub enum SyncTargetPolicy {
-    /// ディスク上の既存ファイルが `expected_disk_hash`（小文字 16 進 64 桁）と一致する場合のみ原子置換する。
-    /// 既定の再同期では `expected_dest_hash` を、確認済み外部競合の上書きでは確認時点の実ディスクハッシュを指定する。
-    ExpectedHash {
-        #[serde(rename = "expectedDiskHash")]
-        expected_disk_hash: String,
-    },
-    /// `MissingOnDisk` の再作成専用。実行時に同名ファイルが存在すれば絶対に上書きせず、
-    /// 非置換原子作成（`RENAME_EXCL` / `linkat`+`unlinkat`）のみで作成する。
-    CreateMissing,
-}
-
-impl SyncTargetPolicy {
-    fn parse_expected_hash(&self) -> Result<Option<[u8; 32]>> {
-        match self {
-            Self::ExpectedHash { expected_disk_hash } => {
-                parse_hex32(expected_disk_hash).map(Some).ok_or_else(|| {
-                    CoreError::Invalid(format!(
-                        "期待ディスクハッシュが不正です（64 桁の 16 進文字列が必要です）: {expected_disk_hash}"
-                    ))
-                })
-            }
-            Self::CreateMissing => Ok(None),
-        }
-    }
-}
-
-/// 再同期対象 1 件の指定（リンク世代＋書き込みポリシーを固定）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SyncApplyTarget {
-    pub rel_path: String,
-    pub expected_link_id: i64,
-    pub expected_item_id: i64,
-    pub expected_link_updated_at: i64,
-    pub policy: SyncTargetPolicy,
-}
-
-/// `JobKind::Project` の再同期ジョブ入力（`jobs.input_json`）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SyncApplyInput {
-    pub project_id: i64,
-    pub expected_root: String,
-    pub expected_created_at: i64,
-    pub targets: Vec<SyncApplyTarget>,
-}
-
-/// `JobKind::Project` の入力エンベロープ（既存の `{}` / `op` なしペイロードは `Scan` として後方互換デシリアライズ）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "camelCase")]
-pub enum ProjectJobInput {
-    Scan,
-    SyncApply(SyncApplyInput),
-}
-
-/// `jobs.input_json` を `ProjectJobInput` へ後方互換デシリアライズする。
-/// `{}` や `op` キーを持たない旧スキャン入力は `ProjectJobInput::Scan` として扱う。
-pub fn parse_project_job_input(raw: &str) -> Result<ProjectJobInput> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed == "{}" {
-        return Ok(ProjectJobInput::Scan);
-    }
-    let val: serde_json::Value = serde_json::from_str(trimmed)?;
-    if val.as_object().is_some_and(|obj| !obj.contains_key("op")) {
-        return Ok(ProjectJobInput::Scan);
-    }
-    Ok(serde_json::from_value(val)?)
-}
-
-/// 再同期ジョブのキュー登録結果。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SyncApplyQueued {
-    pub job_id: JobId,
-    pub target_count: u32,
-}
-
-/// 対象 1 件の再同期結果ステータス。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum SyncTargetOutcome {
-    Applied,
-    AlreadyUpToDate,
-    SkippedConflict,
-    SkippedMissing,
-    SkippedUnowned,
-    SkippedOriginalSource,
-    Failed,
-}
-
-/// 対象 1 件の再同期詳細。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SyncTargetDetail {
-    pub rel_path: String,
-    pub outcome: SyncTargetOutcome,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-}
-
-/// 再同期ジョブの完了・中断サマリー（`jobs.result_json` に格納）。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SyncApplyResult {
-    pub project_id: i64,
-    pub total: u32,
-    pub applied: u32,
-    #[serde(default)]
-    pub already_up_to_date: u32,
-    pub skipped_conflict: u32,
-    pub skipped_missing: u32,
-    pub skipped_unowned: u32,
-    #[serde(default)]
-    pub skipped_original_source: u32,
-    pub failed: u32,
-    /// 一時停止・終了・クラッシュからの再開位置（1 件ごとに永続化）。
-    #[serde(default)]
-    pub cursor: u32,
-    #[serde(default)]
-    pub details: Vec<SyncTargetDetail>,
-}
-
-impl SyncApplyResult {
-    fn record(&mut self, detail: SyncTargetDetail) {
-        match detail.outcome {
-            SyncTargetOutcome::Applied => self.applied = self.applied.saturating_add(1),
-            SyncTargetOutcome::AlreadyUpToDate => {
-                self.already_up_to_date = self.already_up_to_date.saturating_add(1);
-            }
-            SyncTargetOutcome::SkippedConflict => {
-                self.skipped_conflict = self.skipped_conflict.saturating_add(1);
-            }
-            SyncTargetOutcome::SkippedMissing => {
-                self.skipped_missing = self.skipped_missing.saturating_add(1);
-            }
-            SyncTargetOutcome::SkippedUnowned => {
-                self.skipped_unowned = self.skipped_unowned.saturating_add(1);
-            }
-            SyncTargetOutcome::SkippedOriginalSource => {
-                self.skipped_original_source = self.skipped_original_source.saturating_add(1);
-            }
-            SyncTargetOutcome::Failed => self.failed = self.failed.saturating_add(1),
-        }
-        self.details.push(detail);
-        self.cursor = self.cursor.saturating_add(1);
-    }
-}
-
-/// 起動時クラッシュ復旧（`reconcile_sync_intents`）の集計結果。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct ReconcileReport {
-    /// `renameat` 完了後・DB 更新前クラッシュを検出し `project_sync_links` を前進確定した件数。
-    pub committed: u64,
-    /// `staging` または `renameat` 前クラッシュを検出しロールバック（インテント削除のみ）した件数。
-    pub rolled_back: u64,
-    /// 外部変更・消失・ルート移動等のため `project_sync_links` を触らずインテントのみ削除した件数。
-    pub cleared_other: u64,
-    /// プロジェクトルート不在／外付けボリューム未接続／起動時サイズ上限超過等のため保留した件数。
-    pub deferred_offline: u64,
-    /// 残留 `.kura-sync-*.part` を安全に削除した件数。
-    pub temp_removed: u64,
-}
-
-impl ReconcileReport {
-    /// 1 件以上処理または掃除したか。
-    pub fn touched_any(&self) -> bool {
-        self.committed > 0
-            || self.rolled_back > 0
-            || self.cleared_other > 0
-            || self.temp_removed > 0
-    }
-}
-
-/// 再同期用一時ファイル名の厳密検証（`unlinkat` の安全ゲート）。
-pub fn is_valid_sync_temp_name(name: &str) -> bool {
-    name.starts_with(SYNC_TEMP_PREFIX)
-        && name.ends_with(SYNC_TEMP_SUFFIX)
-        && name.len() > SYNC_TEMP_PREFIX.len() + SYNC_TEMP_SUFFIX.len()
-        && name.len() <= MAX_TEMP_NAME_LEN
-        && !name.contains('/')
-        && !name.contains('\\')
-        && !name.contains('\0')
-        && !name.contains("..")
-}
 
 fn next_sync_temp_name() -> String {
     let seq = SYNC_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -298,705 +108,33 @@ fn ext_matches_dest(produced_ext: &str, dest_ext: &str) -> bool {
     )
 }
 
-/// Unix `openat` / `renameat` / `renameatx_np` / `linkat` / `unlinkat` / `mkdirat` / `fchmod` / `fsync`
-/// による段階的 TOCTOU 防御レイヤ。
-/// 追加クレート依存ゼロで検証済みの macOS/iOS および Linux (x86_64/aarch64/arm) で安全に動作する。
-mod dirfd {
-    use std::ffi::{CString, OsStr, c_char, c_int, c_uint};
-    use std::fs::{DirBuilder, File};
-    use std::io;
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-    use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
-    use std::path::{Component, Path, PathBuf};
-    use std::sync::atomic::{AtomicU64, Ordering};
+use kura_fs_os::dirfd::{
+    ParentDir, ParentOpen, PinnedRoot, TargetOpen, create_temp_at, fchmod_file,
+    fsync_dir_best_effort, is_case_insensitive_path, open_parent_dir_nofollow, open_pinned_root,
+    open_target_nofollow, rename_at, unlink_at, verify_parent_identity, verify_root_identity,
+};
 
-    #[cfg(not(any(
-        target_os = "macos",
-        target_os = "ios",
-        all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "arm")
-        )
-    )))]
-    compile_error!(
-        "project::sync_apply::dirfd の POSIX 定数は検証済みターゲット（macOS/iOS・Linux x86_64/aarch64/arm）以外ではビルドできません"
-    );
-
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    mod consts {
-        use std::ffi::{c_int, c_uint};
-
-        pub const O_RDONLY: c_int = 0x0000;
-        pub const O_WRONLY: c_int = 0x0001;
-        pub const O_CREAT: c_int = 0x0200;
-        pub const O_EXCL: c_int = 0x0800;
-        pub const O_DIRECTORY: c_int = 0x0010_0000;
-        pub const O_NOFOLLOW: c_int = 0x0100;
-        pub const O_NOFOLLOW_ANY: c_int = 0x2000_0000;
-        pub const O_NONBLOCK: c_int = 0x0004;
-        pub const O_CLOEXEC: c_int = 0x0100_0000;
-        pub const ELOOP_RAW: i32 = 62;
-        pub const ENOTDIR_RAW: i32 = 20;
-        pub const EISDIR_RAW: i32 = 21;
-        pub const ENOTSUP_RAW: i32 = 45;
-        pub const ENOSYS_RAW: i32 = 78;
-        pub const EINVAL_RAW: i32 = 22;
-        pub const RENAME_EXCL: c_uint = 0x0000_0004;
-        pub type ModeT = u16;
+fn default_create_mode(probe_base: &Path) -> u32 {
+    let (mode, warn) = kura_fs_os::dirfd::default_create_mode(probe_base);
+    if let Some(err) = warn {
+        tracing::warn!(
+            %err,
+            "live umask の計測に失敗したため安全な既定権限 0o600 にフォールバックします"
+        );
     }
-
-    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
-    mod consts {
-        use std::ffi::c_int;
-
-        pub const O_RDONLY: c_int = 0o0;
-        pub const O_WRONLY: c_int = 0o1;
-        pub const O_CREAT: c_int = 0o100;
-        pub const O_EXCL: c_int = 0o200;
-        pub const O_DIRECTORY: c_int = 0o40_000;
-        pub const O_NOFOLLOW: c_int = 0o100_000;
-        pub const O_NONBLOCK: c_int = 0o4_000;
-        pub const O_CLOEXEC: c_int = 0o2_000_000;
-        pub const O_PATH: c_int = 0o10_000_000;
-        pub const ELOOP_RAW: i32 = 40;
-        pub const ENOTDIR_RAW: i32 = 20;
-        pub const EISDIR_RAW: i32 = 21;
-        pub type ModeT = u32;
-    }
-
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    mod consts {
-        use std::ffi::c_int;
-
-        pub const O_RDONLY: c_int = 0o0;
-        pub const O_WRONLY: c_int = 0o1;
-        pub const O_CREAT: c_int = 0o100;
-        pub const O_EXCL: c_int = 0o200;
-        pub const O_DIRECTORY: c_int = 0o200_000;
-        pub const O_NOFOLLOW: c_int = 0o400_000;
-        pub const O_NONBLOCK: c_int = 0o4_000;
-        pub const O_CLOEXEC: c_int = 0o2_000_000;
-        pub const O_PATH: c_int = 0o10_000_000;
-        pub const ELOOP_RAW: i32 = 40;
-        pub const ENOTDIR_RAW: i32 = 20;
-        pub const EISDIR_RAW: i32 = 21;
-        pub type ModeT = u32;
-    }
-
-    unsafe extern "C" {
-        fn open(path: *const c_char, oflag: c_int, ...) -> c_int;
-        fn openat(dirfd: c_int, path: *const c_char, oflag: c_int, ...) -> c_int;
-        fn renameat(
-            olddirfd: c_int,
-            oldpath: *const c_char,
-            newdirfd: c_int,
-            newpath: *const c_char,
-        ) -> c_int;
-        fn linkat(
-            olddirfd: c_int,
-            oldpath: *const c_char,
-            newdirfd: c_int,
-            newpath: *const c_char,
-            flag: c_int,
-        ) -> c_int;
-        fn unlinkat(dirfd: c_int, path: *const c_char, flag: c_int) -> c_int;
-        fn mkdirat(dirfd: c_int, path: *const c_char, mode: consts::ModeT) -> c_int;
-        fn fchmod(fd: c_int, mode: consts::ModeT) -> c_int;
-        fn fsync(fd: c_int) -> c_int;
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
-        fn renameatx_np(
-            fromfd: c_int,
-            from: *const c_char,
-            tofd: c_int,
-            to: *const c_char,
-            flags: c_uint,
-        ) -> c_int;
-    }
-
-    static UMASK_PROBE_SEQ: AtomicU64 = AtomicU64::new(1);
-
-    fn retry_eintr(mut op: impl FnMut() -> c_int) -> io::Result<c_int> {
-        loop {
-            let rc = op();
-            if rc >= 0 {
-                return Ok(rc);
-            }
-            let err = io::Error::last_os_error();
-            if err.kind() == io::ErrorKind::Interrupted {
-                continue;
-            }
-            return Err(err);
-        }
-    }
-
-    fn cstring_os_seg(s: &OsStr) -> io::Result<CString> {
-        let bytes = s.as_bytes();
-        if bytes.is_empty()
-            || bytes == b"."
-            || bytes == b".."
-            || bytes.contains(&b'/')
-            || bytes.contains(&0)
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "不正なパスセグメントです",
-            ));
-        }
-        CString::new(bytes).map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "セグメントに NUL が含まれています",
-            )
-        })
-    }
-
-    fn cstring_seg(seg: &str) -> io::Result<CString> {
-        cstring_os_seg(OsStr::new(seg))
-    }
-
-    fn is_eloop(err: &io::Error) -> bool {
-        err.raw_os_error() == Some(consts::ELOOP_RAW)
-    }
-
-    fn is_enotdir(err: &io::Error) -> bool {
-        err.kind() == io::ErrorKind::NotADirectory
-            || err.raw_os_error() == Some(consts::ENOTDIR_RAW)
-    }
-
-    fn is_eisdir(err: &io::Error) -> bool {
-        err.kind() == io::ErrorKind::IsADirectory || err.raw_os_error() == Some(consts::EISDIR_RAW)
-    }
-
-    fn fd_metadata(fd: OwnedFd) -> io::Result<(OwnedFd, std::fs::Metadata)> {
-        let file = File::from(fd);
-        let meta = file.metadata()?;
-        Ok((OwnedFd::from(file), meta))
-    }
-
-    /// プロセス全体のグローバル `umask` を一切変更せず、アプリ管理の一時領域（`probe_base`）内に
-    /// `0o700` の一時プライベートディレクトリを作って `openat(..., O_CREAT | O_EXCL, 0o644)` → `fstat` → 即削除
-    /// することで、他スレッドへ一切影響を与えずに live `umask` を反映した新規ファイル権限を取得する。
-    fn probe_create_mode_via_private_dir(probe_base: &Path) -> io::Result<u32> {
-        std::fs::create_dir_all(probe_base)?;
-        let seq = UMASK_PROBE_SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir_name = format!(".kura-umask-{}-{seq}", std::process::id());
-        let probe_dir = probe_base.join(&dir_name);
-
-        DirBuilder::new().mode(0o700).create(&probe_dir)?;
-        struct ProbeDirGuard(PathBuf);
-        impl Drop for ProbeDirGuard {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir(&self.0);
-            }
-        }
-        let _dir_guard = ProbeDirGuard(probe_dir.clone());
-
-        let c_dir = CString::new(probe_dir.as_os_str().as_bytes()).map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "一時プローブディレクトリに NUL が含まれています",
-            )
-        })?;
-        let dir_raw = retry_eintr(|| unsafe {
-            open(
-                c_dir.as_ptr(),
-                consts::O_RDONLY | consts::O_DIRECTORY | consts::O_NOFOLLOW | consts::O_CLOEXEC,
-            )
-        })?;
-        let dir_fd = unsafe { OwnedFd::from_raw_fd(dir_raw) };
-
-        let c_file = cstring_seg("p")?;
-        let file_flags = consts::O_WRONLY
-            | consts::O_CREAT
-            | consts::O_EXCL
-            | consts::O_NOFOLLOW
-            | consts::O_CLOEXEC;
-        let file_raw = retry_eintr(|| unsafe {
-            openat(
-                dir_fd.as_raw_fd(),
-                c_file.as_ptr(),
-                file_flags,
-                0o644 as c_uint,
-            )
-        })?;
-        let file = File::from(unsafe { OwnedFd::from_raw_fd(file_raw) });
-        let mode_res = file.metadata().map(|m| m.mode() & 0o644);
-        drop(file);
-        let _ = retry_eintr(|| unsafe { unlinkat(dir_fd.as_raw_fd(), c_file.as_ptr(), 0) });
-        drop(dir_fd);
-        mode_res
-    }
-
-    /// 現在のプロセスの live `umask` を反映した新規作成権限（`0o644 & ~umask`）を返す。
-    /// - Linux: `/proc/self/status` の `Umask:` をロックレス読み取り（失敗時はプライベート `0o700` ディレクトリ計測）。
-    /// - macOS/iOS: グローバル `umask()` を一切呼ばず、アプリ管理領域 `probe_base` 内の `0o700` 一時ディレクトリで
-    ///   `0o644` の 0 バイトファイルを排他作成→`fstat`→即削除する（プロセス全体への競合ゼロ）。
-    pub fn default_create_mode(probe_base: &Path) -> u32 {
-        #[cfg(target_os = "linux")]
-        if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
-            for line in status.lines() {
-                if let Some(rest) = line.strip_prefix("Umask:")
-                    && let Ok(mask) = u32::from_str_radix(rest.trim(), 8)
-                {
-                    return 0o644 & !(mask & 0o777);
-                }
-            }
-        }
-        match probe_create_mode_via_private_dir(probe_base) {
-            Ok(mode) => mode,
-            Err(err) => {
-                tracing::warn!(
-                    %err,
-                    "live umask の計測に失敗したため安全な既定権限 0o600 にフォールバックします"
-                );
-                0o600
-            }
-        }
-    }
-
-    /// 開いているファイル記述子の権限ビット（`mode & 0o777`）を設定する。
-    pub fn fchmod_file(file: &File, mode: u32) -> io::Result<()> {
-        let bits = (mode & 0o777) as consts::ModeT;
-        retry_eintr(|| unsafe { fchmod(file.as_raw_fd(), bits) })?;
-        Ok(())
-    }
-
-    /// プロジェクトルートのピン留め結果。
-    pub enum PinnedRoot {
-        Opened(OwnedFd, (u64, u64)),
-        Missing,
-        SymlinkRejected,
-        NotDirectory,
-        Io(io::Error),
-    }
-
-    /// プロジェクトルートおよび全祖先ディレクトリにシンボリックリンクが一切含まれないことを検証してルート fd を固定する。
-    /// - macOS/iOS: XNU カーネル原子的の `O_NOFOLLOW_ANY`（全祖先＋末尾シンボリックリンクをカーネル内で即時 `ELOOP` 拒否。
-    ///   サンドボックス・TCC・`0o111` 祖先でも動作する）を使用。
-    /// - Linux: `/` から各祖先を `openat(O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)` で 1 段ずつ走査し、
-    ///   末尾ルートのみ `O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC` で開く。
-    pub fn open_pinned_root(root: &Path) -> PinnedRoot {
-        if !root.is_absolute() {
-            return PinnedRoot::Io(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "プロジェクトルートが絶対パスではありません",
-            ));
-        }
-        let mut segs: Vec<&OsStr> = Vec::new();
-        for comp in root.components() {
-            match comp {
-                Component::RootDir => {}
-                Component::Normal(s) => segs.push(s),
-                Component::CurDir | Component::ParentDir | Component::Prefix(_) => {
-                    return PinnedRoot::Io(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "プロジェクトルートに未正規化セグメントが含まれています",
-                    ));
-                }
-            }
-        }
-
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
-        {
-            let _ = segs;
-            let c_root = match CString::new(root.as_os_str().as_bytes()) {
-                Ok(c) => c,
-                Err(_) => {
-                    return PinnedRoot::Io(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "プロジェクトルートに NUL が含まれています",
-                    ));
-                }
-            };
-            // XNU では O_NOFOLLOW_ANY 単体で全祖先＋末尾のシンボリックリンクを原子的 ELOOP 拒否する
-            // （O_NOFOLLOW と同時指定すると XNU が EINVAL を返すため O_NOFOLLOW_ANY のみ指定する）
-            let flags =
-                consts::O_RDONLY | consts::O_DIRECTORY | consts::O_NOFOLLOW_ANY | consts::O_CLOEXEC;
-            let raw = match retry_eintr(|| unsafe { open(c_root.as_ptr(), flags) }) {
-                Ok(fd) => fd,
-                Err(err) if err.kind() == io::ErrorKind::NotFound => return PinnedRoot::Missing,
-                Err(err) if is_eloop(&err) => return PinnedRoot::SymlinkRejected,
-                Err(err) if is_enotdir(&err) => {
-                    let probe_flags = consts::O_RDONLY
-                        | consts::O_NOFOLLOW_ANY
-                        | consts::O_NONBLOCK
-                        | consts::O_CLOEXEC;
-                    return match retry_eintr(|| unsafe { open(c_root.as_ptr(), probe_flags) }) {
-                        Ok(fd) => {
-                            let _owned = unsafe { OwnedFd::from_raw_fd(fd) };
-                            PinnedRoot::NotDirectory
-                        }
-                        Err(pe) if is_eloop(&pe) => PinnedRoot::SymlinkRejected,
-                        Err(_) => PinnedRoot::NotDirectory,
-                    };
-                }
-                Err(err) => return PinnedRoot::Io(err),
-            };
-            let owned = unsafe { OwnedFd::from_raw_fd(raw) };
-            let (owned, meta) = match fd_metadata(owned) {
-                Ok(v) => v,
-                Err(err) => return PinnedRoot::Io(err),
-            };
-            if !meta.is_dir() {
-                return PinnedRoot::NotDirectory;
-            }
-            PinnedRoot::Opened(owned, (meta.dev(), meta.ino()))
-        }
-
-        #[cfg(target_os = "linux")]
-        {
-            let step_flags =
-                consts::O_PATH | consts::O_DIRECTORY | consts::O_NOFOLLOW | consts::O_CLOEXEC;
-            let final_flags =
-                consts::O_RDONLY | consts::O_DIRECTORY | consts::O_NOFOLLOW | consts::O_CLOEXEC;
-            let slash = c"/";
-            let root_open_flags = if segs.is_empty() {
-                consts::O_RDONLY | consts::O_DIRECTORY | consts::O_CLOEXEC
-            } else {
-                consts::O_PATH | consts::O_DIRECTORY | consts::O_CLOEXEC
-            };
-            let root_raw = match retry_eintr(|| unsafe { open(slash.as_ptr(), root_open_flags) }) {
-                Ok(fd) => fd,
-                Err(err) => return PinnedRoot::Io(err),
-            };
-            let mut current = unsafe { OwnedFd::from_raw_fd(root_raw) };
-            let mut last_meta = match fd_metadata(current) {
-                Ok((fd, meta)) => {
-                    current = fd;
-                    meta
-                }
-                Err(err) => return PinnedRoot::Io(err),
-            };
-
-            let len = segs.len();
-            for (idx, seg) in segs.into_iter().enumerate() {
-                let c_seg = match cstring_os_seg(seg) {
-                    Ok(c) => c,
-                    Err(err) => return PinnedRoot::Io(err),
-                };
-                let flags = if idx + 1 == len {
-                    final_flags
-                } else {
-                    step_flags
-                };
-                let next_raw = match retry_eintr(|| unsafe {
-                    openat(current.as_raw_fd(), c_seg.as_ptr(), flags)
-                }) {
-                    Ok(fd) => fd,
-                    Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                        return PinnedRoot::Missing;
-                    }
-                    Err(err) if is_eloop(&err) => return PinnedRoot::SymlinkRejected,
-                    Err(err) if is_enotdir(&err) => {
-                        return match classify_enotdir_at(current.as_raw_fd(), &c_seg) {
-                            ParentOpen::SymlinkRejected => PinnedRoot::SymlinkRejected,
-                            _ => PinnedRoot::NotDirectory,
-                        };
-                    }
-                    Err(err) => return PinnedRoot::Io(err),
-                };
-                let next_owned = unsafe { OwnedFd::from_raw_fd(next_raw) };
-                let (next_owned, meta) = match fd_metadata(next_owned) {
-                    Ok(v) => v,
-                    Err(err) => return PinnedRoot::Io(err),
-                };
-                if !meta.is_dir() {
-                    return PinnedRoot::NotDirectory;
-                }
-                current = next_owned;
-                last_meta = meta;
-            }
-
-            PinnedRoot::Opened(current, (last_meta.dev(), last_meta.ino()))
-        }
-    }
-
-    /// `/` からの段階的 `openat(O_NOFOLLOW)` を再実行し、プロジェクトルートが現在も祖先を含め
-    /// シンボリックリンクなしでピン留め時の `(dev, ino)` と一致しているか検証する。
-    pub fn verify_root_identity(root: &Path, expected_id: (u64, u64)) -> bool {
-        matches!(open_pinned_root(root), PinnedRoot::Opened(_, id) if id == expected_id)
-    }
-
-    /// 走査済み親ディレクトリ記述子（ルート直下の場合は `root_fd` を借用）。
-    pub enum ParentDir<'a> {
-        Root(&'a OwnedFd),
-        Sub(OwnedFd),
-    }
-
-    impl ParentDir<'_> {
-        pub fn as_raw_fd(&self) -> RawFd {
-            match self {
-                Self::Root(fd) => fd.as_raw_fd(),
-                Self::Sub(fd) => fd.as_raw_fd(),
-            }
-        }
-    }
-
-    /// 親ディレクトリ走査の結果。
-    pub enum ParentOpen<'a> {
-        Opened(ParentDir<'a>),
-        Missing,
-        SymlinkRejected,
-        NotDirectory,
-        Io(io::Error),
-    }
-
-    /// `root_fd` から `segments` を 1 セグメントずつ `openat(O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)` で辿る。
-    /// `create_missing == true` の場合のみ欠落セグメントを `mkdirat` + `openat(O_DIRECTORY | O_NOFOLLOW)` で安全に作成する。
-    pub fn open_parent_dir_nofollow<'a>(
-        root_fd: &'a OwnedFd,
-        segments: &[&str],
-        create_missing: bool,
-    ) -> ParentOpen<'a> {
-        if segments.is_empty() {
-            return ParentOpen::Opened(ParentDir::Root(root_fd));
-        }
-        let dir_flags =
-            consts::O_RDONLY | consts::O_DIRECTORY | consts::O_NOFOLLOW | consts::O_CLOEXEC;
-        let mut current: Option<OwnedFd> = None;
-
-        for &seg in segments {
-            let c_seg = match cstring_seg(seg) {
-                Ok(c) => c,
-                Err(err) => return ParentOpen::Io(err),
-            };
-            let cur_fd = current
-                .as_ref()
-                .map_or(root_fd.as_raw_fd(), AsRawFd::as_raw_fd);
-            let next_raw =
-                match retry_eintr(|| unsafe { openat(cur_fd, c_seg.as_ptr(), dir_flags) }) {
-                    Ok(fd) => fd,
-                    Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                        if !create_missing {
-                            return ParentOpen::Missing;
-                        }
-                        match retry_eintr(|| unsafe { mkdirat(cur_fd, c_seg.as_ptr(), 0o755) }) {
-                            Ok(_) => {}
-                            Err(mk_err) if mk_err.kind() == io::ErrorKind::AlreadyExists => {}
-                            Err(mk_err) => return ParentOpen::Io(mk_err),
-                        }
-                        match retry_eintr(|| unsafe { openat(cur_fd, c_seg.as_ptr(), dir_flags) }) {
-                            Ok(fd) => fd,
-                            Err(err2) if is_eloop(&err2) => return ParentOpen::SymlinkRejected,
-                            Err(err2) if is_enotdir(&err2) => {
-                                return classify_enotdir_at(cur_fd, &c_seg);
-                            }
-                            Err(err2) => return ParentOpen::Io(err2),
-                        }
-                    }
-                    Err(err) if is_eloop(&err) => return ParentOpen::SymlinkRejected,
-                    Err(err) if is_enotdir(&err) => return classify_enotdir_at(cur_fd, &c_seg),
-                    Err(err) => return ParentOpen::Io(err),
-                };
-            let next_owned = unsafe { OwnedFd::from_raw_fd(next_raw) };
-            let (next_owned, meta) = match fd_metadata(next_owned) {
-                Ok(v) => v,
-                Err(err) => return ParentOpen::Io(err),
-            };
-            if !meta.is_dir() {
-                return ParentOpen::NotDirectory;
-            }
-            current = Some(next_owned);
-        }
-
-        match current {
-            Some(fd) => ParentOpen::Opened(ParentDir::Sub(fd)),
-            None => ParentOpen::Opened(ParentDir::Root(root_fd)),
-        }
-    }
-
-    fn classify_enotdir_at<'a>(dir_fd: RawFd, c_seg: &CString) -> ParentOpen<'a> {
-        let probe_flags =
-            consts::O_RDONLY | consts::O_NOFOLLOW | consts::O_NONBLOCK | consts::O_CLOEXEC;
-        match retry_eintr(|| unsafe { openat(dir_fd, c_seg.as_ptr(), probe_flags) }) {
-            Ok(fd) => {
-                let _owned = unsafe { OwnedFd::from_raw_fd(fd) };
-                ParentOpen::NotDirectory
-            }
-            Err(err) if is_eloop(&err) => ParentOpen::SymlinkRejected,
-            Err(_) => ParentOpen::NotDirectory,
-        }
-    }
-
-    /// `parent_fd` 配下の対象ファイル検証・オープン結果。
-    pub enum TargetOpen {
-        Opened(File, std::fs::Metadata),
-        Missing,
-        SymlinkRejected,
-        DirectoryRejected,
-        NonRegularRejected,
-        Unreadable(io::Error),
-    }
-
-    /// `parent_fd` 配下の `file_name` を `openat(O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)` ＋
-    /// `fstat`（`File::metadata`）で安全に検証して開く。シンボリックリンク・ディレクトリ・非通常ファイルを即拒否する。
-    pub fn open_target_nofollow(parent: &ParentDir<'_>, file_name: &str) -> TargetOpen {
-        let c_name = match cstring_seg(file_name) {
-            Ok(c) => c,
-            Err(err) => return TargetOpen::Unreadable(err),
-        };
-        let flags = consts::O_RDONLY | consts::O_NOFOLLOW | consts::O_NONBLOCK | consts::O_CLOEXEC;
-        let raw =
-            match retry_eintr(|| unsafe { openat(parent.as_raw_fd(), c_name.as_ptr(), flags) }) {
-                Ok(fd) => fd,
-                Err(err) if err.kind() == io::ErrorKind::NotFound => return TargetOpen::Missing,
-                Err(err) if is_eloop(&err) => return TargetOpen::SymlinkRejected,
-                Err(err) if is_eisdir(&err) => return TargetOpen::DirectoryRejected,
-                Err(err) => return TargetOpen::Unreadable(err),
-            };
-        let file = File::from(unsafe { OwnedFd::from_raw_fd(raw) });
-        let meta = match file.metadata() {
-            Ok(m) => m,
-            Err(err) => return TargetOpen::Unreadable(err),
-        };
-        let ft = meta.file_type();
-        if ft.is_symlink() {
-            return TargetOpen::SymlinkRejected;
-        }
-        if ft.is_dir() {
-            return TargetOpen::DirectoryRejected;
-        }
-        if !ft.is_file() {
-            return TargetOpen::NonRegularRejected;
-        }
-        TargetOpen::Opened(file, meta)
-    }
-
-    /// `parent_fd` 内に作成済みの一時ファイルを失敗・中断時に必ず `unlinkat` する RAII ガード。
-    pub struct TempAtGuard<'a> {
-        parent: &'a ParentDir<'a>,
-        temp_name: CString,
-        armed: bool,
-    }
-
-    impl<'a> TempAtGuard<'a> {
-        pub fn disarm(&mut self) {
-            self.armed = false;
-        }
-    }
-
-    impl Drop for TempAtGuard<'_> {
-        fn drop(&mut self) {
-            if self.armed {
-                let _ = retry_eintr(|| unsafe {
-                    unlinkat(self.parent.as_raw_fd(), self.temp_name.as_ptr(), 0)
-                });
-            }
-        }
-    }
-
-    /// `parent_fd` 内に一時ファイルを `0o600`（`O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC`）で排他作成する。
-    pub fn create_temp_at<'a>(
-        parent: &'a ParentDir<'a>,
-        temp_name: &str,
-    ) -> io::Result<(File, TempAtGuard<'a>)> {
-        let c_temp = cstring_seg(temp_name)?;
-        let flags = consts::O_WRONLY
-            | consts::O_CREAT
-            | consts::O_EXCL
-            | consts::O_NOFOLLOW
-            | consts::O_CLOEXEC;
-        let raw = retry_eintr(|| unsafe {
-            openat(parent.as_raw_fd(), c_temp.as_ptr(), flags, 0o600 as c_uint)
-        })?;
-        let file = File::from(unsafe { OwnedFd::from_raw_fd(raw) });
-        let guard = TempAtGuard {
-            parent,
-            temp_name: c_temp,
-            armed: true,
-        };
-        Ok((file, guard))
-    }
-
-    /// `parent_fd` 内で `temp_name` → `file_name` を原子置換（`renameat`）する。
-    pub fn rename_at(parent: &ParentDir<'_>, temp_name: &str, file_name: &str) -> io::Result<()> {
-        let c_temp = cstring_seg(temp_name)?;
-        let c_dst = cstring_seg(file_name)?;
-        retry_eintr(|| unsafe {
-            renameat(
-                parent.as_raw_fd(),
-                c_temp.as_ptr(),
-                parent.as_raw_fd(),
-                c_dst.as_ptr(),
-            )
-        })?;
-        Ok(())
-    }
-
-    /// `parent_fd` 内で `file_name` が存在しない場合のみ `temp_name` → `file_name` を非置換原子作成する。
-    /// 既存ファイル・シンボリックリンク・ディレクトリがあれば `ErrorKind::AlreadyExists` で失敗し絶対に上書きしない。
-    pub fn create_excl_at(
-        parent: &ParentDir<'_>,
-        temp_name: &str,
-        file_name: &str,
-    ) -> io::Result<()> {
-        let c_temp = cstring_seg(temp_name)?;
-        let c_dst = cstring_seg(file_name)?;
-        let pfd = parent.as_raw_fd();
-
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
-        {
-            match retry_eintr(|| unsafe {
-                renameatx_np(
-                    pfd,
-                    c_temp.as_ptr(),
-                    pfd,
-                    c_dst.as_ptr(),
-                    consts::RENAME_EXCL,
-                )
-            }) {
-                Ok(_) => return Ok(()),
-                Err(err)
-                    if matches!(
-                        err.raw_os_error(),
-                        Some(consts::ENOTSUP_RAW | consts::ENOSYS_RAW | consts::EINVAL_RAW)
-                    ) =>
-                {
-                    // 非 APFS/HFS+ 等で renameatx_np 未対応の場合のみ linkat + unlinkat へフォールバック
-                }
-                Err(err) => return Err(err),
-            }
-        }
-
-        // POSIX linkat は移動先が存在すれば（通常ファイル・symlink・ディレクトリ問わず）EEXIST で失敗する
-        retry_eintr(|| unsafe { linkat(pfd, c_temp.as_ptr(), pfd, c_dst.as_ptr(), 0) })?;
-        // linkat 成功後は temp_name を削除する（仮にここでクラッシュしても reconcile_sync_intents が掃除する）
-        match retry_eintr(|| unsafe { unlinkat(pfd, c_temp.as_ptr(), 0) }) {
-            Ok(_) => Ok(()),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(err) => {
-                tracing::warn!(
-                    temp_name,
-                    %err,
-                    "非置換作成（linkat）後の一時ファイル削除（unlinkat）に失敗しました（次回復旧で掃除されます）"
-                );
-                Ok(())
-            }
-        }
-    }
-
-    /// `parent_fd` 内の `name` を削除（`unlinkat`）する。存在しなければ `Ok(false)`、削除できたら `Ok(true)`。
-    pub fn unlink_at(parent: &ParentDir<'_>, name: &str) -> io::Result<bool> {
-        let c_name = cstring_seg(name)?;
-        match retry_eintr(|| unsafe { unlinkat(parent.as_raw_fd(), c_name.as_ptr(), 0) }) {
-            Ok(_) => Ok(true),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
-            Err(err) => Err(err),
-        }
-    }
-
-    /// 親ディレクトリの変更を可能な範囲で永続化（ベストエフォート `fsync(parent_fd)`）。
-    pub fn fsync_dir_best_effort(parent: &ParentDir<'_>) {
-        let _ = retry_eintr(|| unsafe { fsync(parent.as_raw_fd()) });
-    }
+    mode
 }
 
-use dirfd::{
-    ParentDir, ParentOpen, PinnedRoot, TargetOpen, create_excl_at, create_temp_at,
-    default_create_mode, fchmod_file, fsync_dir_best_effort, open_parent_dir_nofollow,
-    open_pinned_root, open_target_nofollow, rename_at, unlink_at, verify_root_identity,
-};
+fn create_excl_at(parent: &ParentDir<'_>, temp_name: &str, file_name: &str) -> std::io::Result<()> {
+    if let Some(err) = kura_fs_os::dirfd::create_excl_at(parent, temp_name, file_name)? {
+        tracing::warn!(
+            temp_name,
+            %err,
+            "非置換作成（linkat）後の一時ファイル削除（unlinkat）に失敗しました（次回復旧で掃除されます）"
+        );
+    }
+    Ok(())
+}
 
 enum HashRead {
     Hashed([u8; 32]),
@@ -1171,6 +309,7 @@ pub fn queue_sync_apply(
     // ロック外で純文字列照合＋サイズ/ID 絞り込み候補の stat を実行し、
     // enqueue_with 書込トランザクション内は FS syscall を一切呼ばずウォーターマーク＋純 SQL のみで検証する。
     const MAX_ENQUEUE_ATTEMPTS: usize = 3;
+    let root_case_insensitive = is_case_insensitive_path(root_path);
     let mut stat_cache = HashMap::new();
     for attempt in 0..MAX_ENQUEUE_ATTEMPTS {
         let root_for_read = expected_root.clone();
@@ -1178,7 +317,11 @@ pub fn queue_sync_apply(
         let ids_for_read = distinct_item_ids.clone();
         let (pre_watermark, path_idx, candidates) = db.read(move |conn| {
             let wm = load_items_watermark(conn)?;
-            let idx = ImportSourcePathIndex::load_for_root(conn, Path::new(&root_for_read))?;
+            let idx = ImportSourcePathIndex::load_for_root_with_case(
+                conn,
+                Path::new(&root_for_read),
+                root_case_insensitive,
+            )?;
             let cands = load_alias_candidates(conn, &sizes_for_read, &ids_for_read)?;
             Ok((wm, idx, cands))
         })?;
@@ -1235,7 +378,11 @@ pub fn queue_sync_apply(
             // 書込トランザクション内は FS syscall ゼロ：ウォーターマーク一致を確認し、変化時のみ純 SQL で再確認
             let now_wm = load_items_watermark(tx)?;
             if now_wm != pre_watermark {
-                let tx_path_idx = ImportSourcePathIndex::load_for_root(tx, Path::new(&tx_root))?;
+                let tx_path_idx = ImportSourcePathIndex::load_for_root_with_case(
+                    tx,
+                    Path::new(&tx_root),
+                    root_case_insensitive,
+                )?;
                 for (rel_path, _, _, _) in &tx_specs {
                     if tx_path_idx.matches_rel(rel_path) {
                         return Err(CoreError::Conflict(format!(
@@ -2255,14 +1402,6 @@ fn prepare_payload(
     }
 }
 
-fn detail(rel_path: &str, outcome: SyncTargetOutcome, reason: Option<String>) -> SyncTargetDetail {
-    SyncTargetDetail {
-        rel_path: rel_path.to_string(),
-        outcome,
-        reason,
-    }
-}
-
 fn target_halted(ctx: &JobContext) -> bool {
     !matches!(ctx.control(), Control::Continue) || ctx.should_yield()
 }
@@ -2766,11 +1905,6 @@ fn apply_one_target(
         && disk_hash == expected_new_hash
     {
         drop(payload);
-        if !verify_root_identity(root_path, root_id) {
-            return Err(CoreError::Conflict(
-                "再同期中にプロジェクトルートが変更されたか切断されました".into(),
-            ));
-        }
         let Some(parent) = parent_opt.as_ref() else {
             return Ok(Flow::Go((
                 detail(
@@ -2781,6 +1915,12 @@ fn apply_one_target(
                 false,
             )));
         };
+        if let Some(mismatch) = parent_identity_mismatch(
+            verify_parent_identity(root_path, root_id, &parent_segs, parent),
+            rel,
+        )? {
+            return Ok(Flow::Go((mismatch, false)));
+        }
         let now_disk = match open_target_nofollow(parent, file_name) {
             TargetOpen::Opened(_f, now_meta) => {
                 if !stat.matches_identity(&now_meta) {
@@ -3194,14 +2334,24 @@ fn apply_one_target(
         }
     }
 
-    // 9. インテント確定後・置換直前の最終再検証（TOCTOU 縮小：ルート・一時ファイル (dev,ino)・対象ファイル stat・取り込み元）
-    if !verify_root_identity(root_path, root_id) {
-        drop(temp_file);
-        drop(temp_guard);
-        let _ = db.write(move |tx| delete_intent(tx, intent_id));
-        return Err(CoreError::Conflict(
-            "再同期中にプロジェクトルートが変更されたか切断されました".into(),
-        ));
+    // 9. インテント確定後・置換直前の最終再検証（TOCTOU 縮小：ルート・親 dirfd・一時ファイル・対象・取り込み元）
+    match parent_identity_mismatch(
+        verify_parent_identity(root_path, root_id, &parent_segs, &parent),
+        rel,
+    ) {
+        Ok(None) => {}
+        Ok(Some(mismatch)) => {
+            drop(temp_file);
+            drop(temp_guard);
+            let _ = db.write(move |tx| delete_intent(tx, intent_id));
+            return Ok(Flow::Go((mismatch, false)));
+        }
+        Err(err) => {
+            drop(temp_file);
+            drop(temp_guard);
+            let _ = db.write(move |tx| delete_intent(tx, intent_id));
+            return Err(err);
+        }
     }
 
     match open_target_nofollow(&parent, &temp_name) {
@@ -5652,6 +4802,133 @@ mod tests {
         assert_eq!(
             std::fs::read(root.join("sprites/safe_copy.png")).unwrap(),
             b"safe-export-body-v2"
+        );
+    }
+
+    #[test]
+    fn parent_directory_renamed_during_prepare_is_rejected_on_write_and_noop_paths() {
+        // 1. 通常書込パス: prepare 完了直後に sprites -> sprites-old 改名＋sprites 再作成されても
+        //    sprites-old/hero.png を上書きせず SkippedConflict で中止する
+        let env = SyncEnv::new(false);
+        let (pid, root, created) = env.make_project("godot_parent_rename_write");
+        let (item_id, h_v1) = env.insert_item("Hero", "png", b"hero-v1-body");
+        let _h_v2 = env.update_item(item_id, "png", b"hero-v2-new-body");
+        write_rel(&root, "sprites/hero.png", b"hero-v1-body");
+        env.link(
+            pid,
+            &root,
+            created,
+            "sprites/hero.png",
+            item_id,
+            h_v1,
+            "png",
+            None,
+            h_v1,
+        );
+        AFTER_PREPARE_HOOKS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                root.clone(),
+                Box::new(|r, _rel| {
+                    std::fs::rename(r.join("sprites"), r.join("sprites-old")).unwrap();
+                    std::fs::create_dir(r.join("sprites")).unwrap();
+                }),
+            );
+        let res = env.run_apply(
+            pid,
+            vec![env.target_expected(pid, "sprites/hero.png", &h_v1)],
+        );
+        assert_eq!(res.applied, 0, "{res:?}");
+        assert_eq!(res.skipped_conflict, 1, "{res:?}");
+        assert_eq!(res.details[0].outcome, SyncTargetOutcome::SkippedConflict);
+        assert_eq!(
+            std::fs::read(root.join("sprites-old/hero.png")).unwrap(),
+            b"hero-v1-body",
+            "移動先ディレクトリ sprites-old 内の旧ファイルを上書きしてはならない"
+        );
+        assert!(!root.join("sprites/hero.png").exists());
+        let stored_hash: Vec<u8> = env
+            .library
+            .db()
+            .read(move |c| {
+                Ok(c.query_row(
+                    "SELECT expected_dest_hash FROM project_sync_links WHERE project_id = ?1 AND rel_path = 'sprites/hero.png'",
+                    [pid],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(stored_hash, h_v1);
+
+        // 2. no-op 高速パス（disk_hash == expected_new_hash）でも親ディレクトリ改名を見逃さず拒否する
+        let env2 = SyncEnv::new(false);
+        let (pid2, root2, created2) = env2.make_project("godot_parent_rename_noop");
+        let (item_id2, h2_v1) = env2.insert_item("Hero2", "png", b"hero2-v1");
+        let h2_v2 = env2.update_item(item_id2, "png", b"hero2-v2-already-on-disk");
+        write_rel(&root2, "sprites/hero.png", b"hero2-v2-already-on-disk");
+        env2.link(
+            pid2,
+            &root2,
+            created2,
+            "sprites/hero.png",
+            item_id2,
+            h2_v1,
+            "png",
+            None,
+            h2_v1,
+        );
+        AFTER_PREPARE_HOOKS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                root2.clone(),
+                Box::new(|r, _rel| {
+                    std::fs::rename(r.join("sprites"), r.join("sprites-old")).unwrap();
+                    std::fs::create_dir(r.join("sprites")).unwrap();
+                }),
+            );
+        let res2 = env2.run_apply(
+            pid2,
+            vec![env2.target_expected(pid2, "sprites/hero.png", &h2_v2)],
+        );
+        assert_eq!(res2.applied, 0, "{res2:?}");
+        assert_eq!(res2.skipped_conflict, 1, "{res2:?}");
+        assert_eq!(res2.details[0].outcome, SyncTargetOutcome::SkippedConflict);
+        let stored_hash2: Vec<u8> = env2
+            .library
+            .db()
+            .read(move |c| {
+                Ok(c.query_row(
+                    "SELECT expected_dest_hash FROM project_sync_links WHERE project_id = ?1 AND rel_path = 'sprites/hero.png'",
+                    [pid2],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(stored_hash2, h2_v1);
+    }
+
+    #[test]
+    fn import_source_guard_matches_nfd_and_nfc_unicode_aliases() {
+        let conn = crate::db::test_conn();
+        let nfd_path = "/tmp/kura-nfc-proj/sprites/\u{30AB}\u{3099}.png"; // NFD 「ガ.png」
+        let nfc_rel = "sprites/\u{30AC}.png"; // NFC 「ガ.png」
+        conn.execute(
+            "INSERT INTO items (hash, ext, kind, size_bytes, title, original_name, original_path, imported_at, updated_at)
+             VALUES (?1, 'png', 'image', 12, 'ガ', 'ガ.png', ?2, 1, 1)",
+            params![&[9u8; 32][..], nfd_path],
+        )
+        .unwrap();
+        let idx = ImportSourcePathIndex::load_for_root_with_case(
+            &conn,
+            Path::new("/tmp/kura-nfc-proj"),
+            false,
+        )
+        .unwrap();
+        assert!(
+            idx.matches_rel(nfc_rel),
+            "NFD 保存の original_path と NFC 相対パスが一致すること"
         );
     }
 }

@@ -11,8 +11,9 @@ use super::{
     commit_doc_checked, editor_of, layers, settle, source,
 };
 use kura_core::edit::fixed_format_id;
-use kura_core::edit::{EngineRuntime, anchors, versions};
-use kura_core::library::{Library, hex, ledger};
+use kura_core::edit::storage::EditorStorage;
+use kura_core::edit::{EngineRuntime, anchors};
+use kura_core::library::hex;
 
 /// 台帳のハッシュ `hash` が指す固定の素材（画像・フレーム列）をエディタの固定素材プールへ読み込み、
 /// 文書へ `InputRole::Fixed` スロットを追加する（M20 段 7。同一 `(hash, decode)` が既に文書にあれば再利用する）。
@@ -24,10 +25,9 @@ pub fn add_fixed_input(
     decode: DecodeOptions,
 ) -> Result<FixedInputAdded, EditorError> {
     let editor = editor_of(env, session)?;
-    let db = env.library.db();
-    let layout = env.library.layout();
-    let (blob_id, ext, _) = db
-        .read(|c| ledger::blob_of(c, &hash))?
+    let (blob_id, ext, _) = env
+        .storage
+        .blob_of(&hash)?
         .ok_or_else(|| EditorError::NotFound(format!("固定の素材（{}）", hex(&hash))))?;
     let format = fixed_format_id(&ext).ok_or_else(|| EditorError::Invalid {
         message: format!("固定の素材の形式（{ext}）を読めません"),
@@ -56,14 +56,9 @@ pub fn add_fixed_input(
     let freshly_loaded = if already_pooled {
         None
     } else {
-        let anchor = db
-            .read(|c| anchors::find(c, &hash, &options_digest))?
-            .map(|a| {
-                let path = layout.content_path(&a.hash, &a.ext);
-                (a, path)
-            });
+        let anchor = env.storage.find_anchor(&hash, &options_digest)?;
         let limits = editor.runtime.preview(|e| e.limits().clone());
-        let original_path = layout.content_path(&hash, &ext);
+        let original_path = env.storage.content_path(&hash, &ext);
         let read = source::read(&source::SourceCx {
             runtime: &editor.runtime,
             codecs: &editor.codecs,
@@ -169,7 +164,7 @@ pub fn add_fixed_input(
     if st.session.head_rev() != head_before {
         if draft_wants_head {
             match layers::merge::ensure_head_ephemeral_blobs_in_db(
-                env.library,
+                &env.storage,
                 &editor.codecs,
                 st,
                 true,
@@ -196,7 +191,7 @@ pub fn add_fixed_input(
     } else {
         head_protected_by_draft = draft_wants_head;
     }
-    layers::merge::release_unreferenced_ephemeral_blobs(env.library, st, !head_protected_by_draft);
+    layers::merge::release_unreferenced_ephemeral_blobs(&env.storage, st, !head_protected_by_draft);
     ensure_res?;
     Ok(FixedInputAdded {
         input_id,
@@ -215,9 +210,8 @@ pub fn add_fixed_item(
     decode: DecodeOptions,
 ) -> Result<FixedInputAdded, EditorError> {
     let head = env
-        .library
-        .db()
-        .read(|c| versions::head(c, item_id))?
+        .storage
+        .version_head(item_id)?
         .ok_or_else(|| EditorError::NotFound(format!("アイテム {item_id}")))?;
     if head.trashed {
         return Err(EditorError::Conflict(
@@ -297,12 +291,15 @@ pub(super) fn sync_ml_pins(st: &mut State) -> Vec<kura_core::library::BlobPin> {
 }
 
 /// `State` ロックを解放した**外**で退避済み `BlobPin` を drop し、1 件以上外れた場合は未参照 ML 固定素材を即回収する（M26 段 3）。
-pub(super) fn drop_ml_pins_outside_lock(library: &Library, pins: Vec<kura_core::library::BlobPin>) {
+pub(super) fn drop_ml_pins_outside_lock(
+    storage: &EditorStorage,
+    pins: Vec<kura_core::library::BlobPin>,
+) {
     if pins.is_empty() {
         return;
     }
     drop(pins);
-    if let Err(err) = kura_core::edit::ml_assets::sweep_unreferenced(library) {
+    if let Err(err) = storage.sweep_unreferenced_ml() {
         tracing::warn!(%err, "未参照の ML 固定素材を回収できませんでした");
     }
 }
@@ -345,6 +342,6 @@ pub fn prune_fixed_pool(env: &EditorEnv<'_>, session: &str) -> Result<usize, Edi
         let evicted = sync_ml_pins(st);
         (count, evicted)
     };
-    drop_ml_pins_outside_lock(&editor.library, evicted_pins);
+    drop_ml_pins_outside_lock(&editor.storage, evicted_pins);
     Ok(count)
 }

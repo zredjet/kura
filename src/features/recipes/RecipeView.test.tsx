@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../i18n/ja';
+import { recipes } from '../../i18n/ja/workflows/recipes';
 import { getRecipe, type RecipeDto } from '../../ipc/recipes';
 import { useRecipeStore } from './recipeStore';
 import { RecipeView } from './RecipeView';
@@ -54,9 +54,9 @@ describe('RecipeView（M32a バッジと見本編集制限）', () => {
 
     render(<RecipeView id={21} />);
     await screen.findByText('被写体切り抜き');
-    expect(screen.getByText(ja.recipes.mlBadge('vision.foreground/1'))).toBeInTheDocument();
-    expect(screen.getByText(ja.recipes.editWithSampleMlNote)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: ja.recipes.editWithSample })).toBeDisabled();
+    expect(screen.getByText(recipes.mlBadge('vision.foreground/1'))).toBeInTheDocument();
+    expect(screen.getByText(recipes.editWithSampleMlNote)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: recipes.editWithSample })).toBeDisabled();
   });
 
   it('音声の無音自動トリム事前解析レシピでは事前解析バッジを表示し、［見本で編集…］は有効のまま', async () => {
@@ -96,8 +96,8 @@ describe('RecipeView（M32a バッジと見本編集制限）', () => {
 
     render(<RecipeView id={22} />);
     await screen.findByText('無音トリム正規化');
-    expect(screen.getByText(ja.recipes.preStepSilenceBadge)).toBeInTheDocument();
-    expect(screen.getByText(new RegExp(ja.recipes.kindAudio))).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: ja.recipes.editWithSample })).toBeEnabled();
+    expect(screen.getByText(recipes.preStepSilenceBadge)).toBeInTheDocument();
+    expect(screen.getByText(new RegExp(recipes.kindAudio))).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: recipes.editWithSample })).toBeEnabled();
   });
 });

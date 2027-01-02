@@ -5,7 +5,7 @@ import { AlignEndIcon } from '../../../components/icons/AlignEndIcon';
 import { AlignStartIcon } from '../../../components/icons/AlignStartIcon';
 import { CloseIcon } from '../../../components/icons/CloseIcon';
 import { Segmented } from '../../../components/Segmented/Segmented';
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
 import type { EditLayerSummaryDto } from '../../../ipc/edit';
 import { isImeKey } from '../../../lib/ime';
 import editorStyles from '../Editor.module.css';
@@ -61,7 +61,7 @@ import {
 import { TextRangeSlider } from './TextRangeSlider';
 import { useToolStore } from './toolStore';
 
-const t = ja.editor;
+const t = editor;
 
 const ALIGN_ICONS: Record<TextAlign, ReactNode> = {
   start: <AlignStartIcon size={13} />,

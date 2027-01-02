@@ -38,7 +38,7 @@ use super::{
     Viewport, commit_doc_checked, editor_of, layers, selection, settle,
 };
 use kura_core::edit::anchors;
-use kura_core::edit::export_psd::check_export_path;
+use kura_core::edit::storage::EditorStorage;
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -185,10 +185,10 @@ fn read_cube_file_into(
 
 /// 書き出し先パスと正規化済み親ディレクトリを描画前に検証する（壊れたシンボリックリンク・フォルダ・ライブラリ内を拒否）。
 fn check_export_path_and_parent(
-    library: &kura_core::library::Library,
+    storage: &EditorStorage,
     dest_path: &Path,
 ) -> Result<(PathBuf, OsString), EditorError> {
-    let checked = check_export_path(library, dest_path)?;
+    let checked = storage.check_export_path(dest_path)?;
     if let Ok(meta) = std::fs::symlink_metadata(&checked) {
         if meta.file_type().is_symlink() {
             return Err(EditorError::Invalid {
@@ -413,7 +413,7 @@ pub fn attach_lut_3d(
 
     let opt_digest = anchors::options_digest(&DecodeOptions::default())?;
     let (hash, blob_id, created_new_blob) =
-        layers::merge::place_ephemeral_bytes(env.library, CUBE_FORMAT, &bytes)?;
+        env.storage.place_ephemeral_bytes(CUBE_FORMAT, &bytes)?;
     drop(bytes);
 
     let ticket = editor.latest.issue(editor.cancel.clone());
@@ -423,7 +423,7 @@ pub fn attach_lut_3d(
         let mut guard = editor.lock_state();
         let rollback_db = |created: bool| {
             if created {
-                layers::merge::release_ephemeral_blobs(env.library, &[hash]);
+                env.storage.release_ephemeral_blobs(&[hash]);
             }
         };
         if editor.cancel.canceled() {
@@ -578,7 +578,7 @@ pub fn attach_lut_3d(
         }
 
         // Redo ブランチの切り捨て等で履歴全体から参照されなくなった一時固定ブロブを即座に回収する
-        layers::merge::reap_stale_ephemeral_blobs(env.library, st);
+        layers::merge::reap_stale_ephemeral_blobs(&env.storage, st);
 
         let draft_wants_head = !editor.autosave.is_off()
             && (st.session.is_dirty() || st.saving.is_some_and(|s| s.kind != SaveKind::Revert));
@@ -587,7 +587,7 @@ pub fn attach_lut_3d(
         if st.session.head_rev() != head_before {
             if draft_wants_head {
                 match layers::merge::ensure_head_ephemeral_blobs_in_db(
-                    env.library,
+                    &env.storage,
                     &editor.codecs,
                     st,
                     true,
@@ -611,7 +611,7 @@ pub fn attach_lut_3d(
             }
         }
         layers::merge::release_unreferenced_ephemeral_blobs(
-            env.library,
+            &env.storage,
             st,
             !head_protected_by_draft,
         );
@@ -633,7 +633,7 @@ pub fn attach_lut_3d(
         let evicted = sync_ml_pins(st);
         (outcome, evicted)
     };
-    drop_ml_pins_outside_lock(&editor.library, evicted_pins);
+    drop_ml_pins_outside_lock(&editor.storage, evicted_pins);
     res
 }
 
@@ -704,7 +704,7 @@ pub fn export_lut_cube(
         });
     }
     // 描画前に書き出し先・親ディレクトリ・壊れたシンボリックリンク・ライブラリ内を厳密検証する
-    let (parent_dir, file_name) = check_export_path_and_parent(env.library, dest_path)?;
+    let (parent_dir, file_name) = check_export_path_and_parent(&env.storage, dest_path)?;
 
     let (graph, wcs, primary_icc, fixed_inputs) = {
         let mut guard = editor.lock_state();

@@ -1,6 +1,6 @@
 import { type PointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef } from 'react';
 
-import { ja } from '../../../i18n/ja';
+import { editorAudio } from '../../../i18n/ja/editor/audio';
 import { useThemeStore } from '../../../stores/themeStore';
 import { useEditorStore } from '../editorStore';
 import { wheelPixels, wheelZoomFactor } from '../image/viewMath';
@@ -17,7 +17,7 @@ import {
   type WaveMetrics,
 } from './waveController';
 
-const t = ja.editor.audio;
+const t = editorAudio;
 
 /** 上部・下のカプセルからさらにあける量（CSS px）。 */
 const FIT_GAP = 12;

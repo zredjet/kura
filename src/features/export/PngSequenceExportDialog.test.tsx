@@ -2,7 +2,9 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { isSubmenu, type MenuAction, type MenuEntry } from '../../components/Menu/menuStore';
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
+import { jaLibrary } from '../../i18n/ja/library';
+import { exporting, pngSequence } from '../../i18n/ja/workflows/export';
 import { type AnimDto, type AssetDto, getAnim, getAsset } from '../../ipc/asset';
 import { pickExportFolder } from '../../ipc/dialogs';
 import { exportPngSequence, type PngSequenceExportResultDto } from '../../ipc/export';
@@ -60,7 +62,7 @@ vi.mock('../../stores/itemCache', async (importOriginal) => ({
   requestItems: vi.fn(),
 }));
 
-const t = ja.pngSequence;
+const t = pngSequence;
 
 const SAMPLE_ANIM: AnimDto = {
   hash: 'ab'.repeat(32),
@@ -282,7 +284,7 @@ describe('PngSequenceExportDialog', () => {
     await waitFor(() => expect(usePngSequenceStore.getState().itemId).toBeNull());
     expect(notify).toHaveBeenCalledWith(
       t.done('4'),
-      expect.objectContaining({ label: ja.exporting.reveal }),
+      expect.objectContaining({ label: exporting.reveal }),
     );
     const action = vi.mocked(notify).mock.calls[0]?.[1];
     action?.run();
@@ -435,7 +437,7 @@ describe('PngSequenceExportDialog', () => {
     await waitFor(() => expect(screen.getByDisplayValue('hero.walk')).toBeInTheDocument());
 
     // 閉じると QuickLook が復帰する
-    fireEvent.click(screen.getByRole('button', { name: ja.common.cancel }));
+    fireEvent.click(screen.getByRole('button', { name: jaApp.common.cancel }));
     expect(screen.queryByRole('dialog', { name: t.title })).toBeNull();
     expect(screen.getByRole('dialog', { name: 'hero.walk' })).toBeInTheDocument();
   });
@@ -557,7 +559,7 @@ describe('itemMenu の「連番 PNG 書き出し…」表示条件', () => {
   const findSeqEntry = (entries: MenuEntry[]): MenuAction | undefined =>
     entries.find(
       (e): e is MenuAction =>
-        e !== 'separator' && !isSubmenu(e) && e.label === ja.itemMenu.exportPngSequence,
+        e !== 'separator' && !isSubmenu(e) && e.label === jaLibrary.itemMenu.exportPngSequence,
     );
 
   it('非ゴミ箱の単一アニメ画像／格子スプライトにのみ表示され、静止画・動画・複数選択・ユニット・ゴミ箱には出ない', () => {

@@ -5,7 +5,7 @@
 
 import { useEffect, useState } from 'react';
 
-import { ja } from '../../i18n/ja';
+import { batch, saveRecipe } from '../../i18n/ja/workflows/recipes';
 import type { LossDto, ShapeInfoDto } from '../../ipc/batch';
 import type { JsonValue } from '../../ipc/edit';
 import { getItems } from '../../ipc/items';
@@ -16,7 +16,7 @@ import { selectAll } from '../library/selection';
 import { formatLabel } from './recipeModel';
 import styles from './Recipes.module.css';
 
-const t = ja.batch;
+const t = batch;
 
 /** 理由の見出し（未知の code は Rust の言葉か code のまま）。 */
 export function codeLabel(code: string | null, message?: string | null): string {
@@ -83,9 +83,9 @@ export function boundText(json: string): string[] {
     const spec = opSpec(op, v)?.schema.params.find((p) => p.key === param);
     const part =
       raw.part === 'start'
-        ? ` · ${ja.saveRecipe.rangeStart}`
+        ? ` · ${saveRecipe.rangeStart}`
         : raw.part === 'end'
-          ? ` · ${ja.saveRecipe.rangeEnd}`
+          ? ` · ${saveRecipe.rangeEnd}`
           : '';
     const value = raw.value ?? null;
     // 区間の片方は書いたフレームの数だけ

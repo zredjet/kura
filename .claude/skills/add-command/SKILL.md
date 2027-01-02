@@ -10,9 +10,9 @@ description: 新しい Tauri コマンド（フロントから呼ぶ Rust 関数
    - 署名は `#[tauri::command] #[specta::specta] async fn name(state: State<'_, AppState>, ...) -> Result<T, AppError>`
    - 重い処理は `spawn_blocking`。30 秒以上かかりうる処理はジョブにして `JobId` を返す。
    - 引数・戻り値の型には `serde` と `specta::Type` を derive する。
-3. **登録**：`src-tauri/src/lib.rs` の `collect_commands![]` と `src-tauri/src/ipc_split/domains.rs` の `command_domain` に追加する。
+3. **登録**：`src-tauri/src/ipc_registry.rs` の `with_ipc_commands!` に `("ドメイン名", モジュール名, 関数名),` を **1 行だけ** 追加する（`collect_commands![]` と `ipc_split::domains::command_domain` の両方が自動展開される）。
 4. **権限**：必要なら `src-tauri/capabilities/default.json` を更新する。
-5. **型定義**：`cargo test -p kura-app` で `src/ipc/generated/*.ts` を再生成する（`pnpm tauri dev` の起動時にも再生成される）。生成されたファイルは手動で編集しない。
+5. **型定義**：`cargo test -p kura-app --lib export_bindings` で `src/ipc/generated/*.ts` を再生成する（`pnpm tauri dev` の起動時にも再生成される）。生成されたファイルは手動で編集しない。
 6. **フロント**：`src/ipc/<領域>.ts` にラッパーを追加し、エラーは `AppError.code` で分岐する。
-7. **ドキュメント**：`docs/architecture.md` のコマンド一覧に 1 行追加する。
-8. `/verify` を実行する。
+7. **ドキュメント**：必要な境界変更があれば `docs/current/ipc-boundaries.md` を更新する（`docs/architecture.md` は R9 凍結対象のため追記禁止）。
+8. `/verify` を実行する（`KURA_CHECK_BINDINGS_FRESH=1` で鮮度も検査される）。

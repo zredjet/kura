@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../../i18n/ja';
+import { editorAudio } from '../../../i18n/ja/editor/audio';
 import {
   autoTrimAudioSilenceEdit,
   type EditAudioAutoTrimSilenceOutcomeDto,
@@ -61,7 +61,7 @@ vi.mock('../../player/playerActions', () => ({
   playerController: vi.fn(() => ({ pause: vi.fn() })),
 }));
 
-const a = ja.editor.audio;
+const a = editorAudio;
 const S = 'ab01';
 const TOTAL = 96_000;
 

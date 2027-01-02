@@ -1,9 +1,9 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-
 import { Menu } from '../../../components/Menu/Menu';
 import { useMenuStore } from '../../../components/Menu/menuStore';
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
+import { saveRecipe } from '../../../i18n/ja/workflows/recipes';
 import { pickPsdSaveLocation } from '../../../ipc/dialogs';
 import {
   cancelExportEditPsd,
@@ -90,7 +90,7 @@ vi.mock('./tiles', async (importOriginal) => ({
   loadTile: vi.fn(async () => ({ close: vi.fn() })),
 }));
 
-const t = ja.editor;
+const t = editor;
 
 function makeItem(id: number, overrides: Partial<ItemSummaryDto> = {}): ItemSummaryDto {
   return {
@@ -1387,8 +1387,8 @@ describe('M22 段 6：右パネル［レイヤー｜操作］・案 L4 フロー
     await openSampleEditor({ layersUnfolded: true });
     render(<SaveRecipeSheet closeAfter={null} />);
 
-    expect(screen.getByText(ja.saveRecipe.layersUnfoldedNote)).toBeInTheDocument();
-    expect(screen.getByText(ja.saveRecipe.fixedLayersNote)).toBeInTheDocument();
+    expect(screen.getByText(saveRecipe.layersUnfoldedNote)).toBeInTheDocument();
+    expect(screen.getByText(saveRecipe.fixedLayersNote)).toBeInTheDocument();
     // 固定素材（Input(1)）を持つ layer.blend 50 や image.blank 系は既定チェックオフ
     const checkboxes = screen.getAllByRole('checkbox') as HTMLInputElement[];
     // 少なくとも 1 つは既定オフになっている（layer.blend 群）
@@ -1410,7 +1410,7 @@ describe('M22 段 6：右パネル［レイヤー｜操作］・案 L4 フロー
     expect(within(floating).getByText(t.layers.lockedBadge)).toBeInTheDocument();
     expect(within(floating).queryByText(t.disabledOp)).not.toBeInTheDocument();
     const resetBtn = within(floating).getByRole('button', {
-      name: t.resetOpLabel(ja.editor.ops['adjust.exposure']!.name),
+      name: t.resetOpLabel(editor.ops['adjust.exposure']!.name),
     });
     expect(resetBtn).toBeDisabled();
     const fieldset = floating.querySelector('fieldset');
@@ -1434,7 +1434,7 @@ describe('M22 段 6：右パネル［レイヤー｜操作］・案 L4 フロー
     expect(within(floating).queryByText(t.layers.lockedBadge)).not.toBeInTheDocument();
     expect(
       within(floating).getByRole('button', {
-        name: t.resetOpLabel(ja.editor.ops['adjust.exposure']!.name),
+        name: t.resetOpLabel(editor.ops['adjust.exposure']!.name),
       }),
     ).not.toBeDisabled();
   });
@@ -1611,7 +1611,7 @@ describe('M22 段 6：右パネル［レイヤー｜操作］・案 L4 フロー
 
     const opsView = render(<ImageOps />);
     const expRowBtn = screen.getByRole('button', {
-      name: t.selectOp(ja.editor.ops['adjust.exposure']!.name),
+      name: t.selectOp(editor.ops['adjust.exposure']!.name),
     });
     fireEvent.click(expRowBtn);
     // マスクなしなのでマスクタブは出ず、調整本体と下端不透明度スライダーが出る
@@ -1622,7 +1622,7 @@ describe('M22 段 6：右パネル［レイヤー｜操作］・案 L4 フロー
     // SaveRecipeSheet でも既定チェック ON になる
     render(<SaveRecipeSheet closeAfter={null} />);
     const check = screen.getByRole('checkbox', {
-      name: new RegExp(ja.editor.ops['adjust.exposure']!.name),
+      name: new RegExp(editor.ops['adjust.exposure']!.name),
     });
     expect(check).toBeChecked();
   });

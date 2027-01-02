@@ -9,7 +9,7 @@ import { CloseIcon } from '../../components/icons/CloseIcon';
 import { KindArt } from '../../components/KindArt/KindArt';
 import { MediaImage } from '../../components/MediaImage/MediaImage';
 import { stillOriginal } from '../../components/MediaImage/still';
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import { isUnitEntry } from '../../ipc/items';
 import { hasDuration, isPlayable } from '../../ipc/kinds';
 import { fileUrl, playUrl } from '../../ipc/media';
@@ -29,7 +29,7 @@ import styles from './QuickLook.module.css';
 import { QuickLookControls } from './QuickLookControls';
 import { applyVolume, beginMediaScrub, endMediaScrub, seekMedia } from './quickLookMedia';
 
-const t = ja.quickLook;
+const t = jaLibrary.quickLook;
 const ModelViewerLazy = createCachedLazy(() =>
   import('../asset/model/ModelViewer').then((m) => m.ModelViewer),
 );

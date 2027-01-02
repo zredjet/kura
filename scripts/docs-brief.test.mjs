@@ -139,7 +139,7 @@ describe('docs-brief (AI 最小コンテキストブリーフ)', () => {
       readFileSync(join(ROOT, 'scripts/ratchet-baselines.json'), 'utf8'),
     );
 
-    // 1. 通常一致パス（R1 + R8 両方を持つ editor-runtime ファイル）
+    // 1. 通常一致パス（R1 上限出力 + 実ベースライン R8=0 達成の確認）
     const openBrief = synthesizeBrief({
       targetPaths: ['crates/kura-editor-runtime/src/open.rs'],
       currentSpecs: [],
@@ -150,10 +150,22 @@ describe('docs-brief (AI 最小コンテキストブリーフ)', () => {
     });
     expect(openBrief).toContain('pnpm run verify:focus');
     expect(openBrief).toContain('R1 行数上限');
-    expect(openBrief).toContain('R8 DB/Library 結合上限');
-    expect(openBrief).toContain(
-      `**${realBaselines.editorRuntimeCoreCoupling['crates/kura-editor-runtime/src/open.rs']} 件**`,
-    );
+    expect(Object.keys(realBaselines.editorRuntimeCoreCoupling ?? {})).toHaveLength(0);
+
+    // 1b. R8 上限が存在するベースラインに対する R8 表示契約
+    const r8Brief = synthesizeBrief({
+      targetPaths: ['crates/kura-editor-runtime/src/open.rs'],
+      currentSpecs: [],
+      structuredAdrs: [],
+      baselines: {
+        ...realBaselines,
+        editorRuntimeCoreCoupling: { 'crates/kura-editor-runtime/src/open.rs': 3 },
+      },
+      allRepoFiles: ['crates/kura-editor-runtime/src/open.rs'],
+      focusMap: realFocusMap,
+    });
+    expect(r8Brief).toContain('R8 DB/Library 結合上限');
+    expect(r8Brief).toContain('**3 件**');
 
     // 2. 横断ハブ変更（Cargo.toml）はフル /verify 推奨へエスカレーション
     const hubBrief = synthesizeBrief({

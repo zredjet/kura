@@ -73,7 +73,7 @@ impl LayerEnv {
 
     fn env(&self) -> EditorEnv<'_> {
         EditorEnv {
-            library: &self.lib,
+            storage: self.lib.editor_storage(),
             jobs: &self.jobs,
             engine: &self.engine,
         }
@@ -2429,7 +2429,7 @@ fn e73_reg_c3_ephemeral_blob_draft_resume_single_batch_undo_and_busy_save_rollba
         )
         .unwrap();
         let env = EditorEnv {
-            library: &lib,
+            storage: lib.editor_storage(),
             jobs: &jobs,
             engine: &engine,
         };

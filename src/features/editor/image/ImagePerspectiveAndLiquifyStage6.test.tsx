@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
 import { type AssetDto, getAsset } from '../../../ipc/asset';
 import {
   type EditImageView,
@@ -94,7 +94,7 @@ vi.mock('./tiles', async (importOriginal) => ({
   loadTile: vi.fn(async () => ({ close: vi.fn() })),
 }));
 
-const t = ja.editor;
+const t = editor;
 
 function makeAssetDto(withSettings: boolean): AssetDto {
   return {

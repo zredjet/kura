@@ -19,7 +19,7 @@ import { ResetIcon } from '../../components/icons/ResetIcon';
 import { WarningIcon } from '../../components/icons/WarningIcon';
 import { Select } from '../../components/Select/Select';
 import { Switch } from '../../components/Switch/Switch';
-import { ja } from '../../i18n/ja';
+import { editor } from '../../i18n/ja/editor';
 import type { EditColorSpaceDto, EditNodeDto, JsonValue, OpDescriptor } from '../../ipc/edit';
 import { getItemDetail } from '../../ipc/items';
 import { AddOpPopover } from './AddOpPopover';
@@ -45,6 +45,7 @@ import {
 } from './editorStore';
 import { formatUnavailableText, outputChoice, unavailableNote, unavailableRow } from './formats';
 import { formatsFor } from './kindTraits';
+import { customFieldSlotFor } from './opPresentation';
 import {
   editableSpec,
   hasLaterPaint,
@@ -58,7 +59,7 @@ import {
 import { issueText, ParamField } from './ParamFields';
 import { registerParamDrag, unregisterParamDrag } from './paramSend';
 
-const t = ja.editor;
+const t = editor;
 
 /** 実行時の画像寸法・音声長さに依存するため静的既定値リセットを出さない操作。 */
 const NO_RESET_OPS: ReadonlySet<string> = new Set([
@@ -193,20 +194,14 @@ export function OpParamBody({
     const advanced = shownParams.advanced.filter(keep);
     for (const spec of basic) shownKeys.add(spec.key);
     for (const spec of advanced) shownKeys.add(spec.key);
-    const EqBands = fields?.eqBands;
-    const BandRegions = fields?.bandRegions;
-    const Sidechain = fields?.sidechain;
     const Note = fields?.note;
     const Header = fields?.header;
     const headerAfter = fields?.headerAfter?.(node.op) ?? null;
-    // ノードと引数で key する（別のノードを選んだら欄を作り直し、前のノードの手元の値を持ち越さない）
-    const bare = (spec: (typeof basic)[number]) =>
-      spec.kind.type === 'eqBands' && node.op === 'audio.eq' && EqBands ? (
-        <EqBands key={`${node.id}:${spec.key}`} node={node.id} />
-      ) : spec.kind.type === 'bandRegions' && node.op === 'audio.band_edit' && BandRegions ? (
-        <BandRegions key={`${node.id}:${spec.key}`} node={node.id} />
-      ) : spec.key === 'sidechain' && node.op === 'audio.compress' && Sidechain ? (
-        <Sidechain key={`${node.id}:${spec.key}`} node={node.id} />
+    const bare = (spec: (typeof basic)[number]) => {
+      const slot = customFieldSlotFor(node.op, spec.key);
+      const Override = slot ? fields?.[slot] : undefined;
+      return Override ? (
+        <Override key={`${node.id}:${spec.key}`} node={node.id} />
       ) : (
         <ParamField
           key={`${node.id}:${spec.key}`}
@@ -221,6 +216,7 @@ export function OpParamBody({
           colorSpace={colorSpace}
         />
       );
+    };
     const header = Header ? <Header key={`${node.id}:header`} node={node.id} op={node.op} /> : null;
     const headerPlaced = headerAfter !== null && basic.some((spec) => spec.key === headerAfter);
     const field = (spec: (typeof basic)[number]) =>

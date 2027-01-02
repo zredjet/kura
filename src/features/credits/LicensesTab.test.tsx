@@ -2,12 +2,12 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { askConfirm } from '../../components/Overlay/overlayStore';
-import { ja } from '../../i18n/ja';
+import { licenses } from '../../i18n/ja/workflows/credits';
 import { createLicense, deleteLicense, type LicenseDto } from '../../ipc/credits';
 import { LicensesTab } from './LicensesTab';
 import { useLicenseStore } from './licenseStore';
 
-const t = ja.licenses;
+const t = licenses;
 
 function license(patch: Partial<LicenseDto>): LicenseDto {
   return {

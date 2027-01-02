@@ -6,7 +6,7 @@ import { RepeatIcon } from '../../../components/icons/RepeatIcon';
 import { SkipBackIcon } from '../../../components/icons/SkipBackIcon';
 import { StopIcon } from '../../../components/icons/StopIcon';
 import { Segmented } from '../../../components/Segmented/Segmented';
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
 import editorStyles from '../Editor.module.css';
 import { useEditorStore } from '../editorStore';
 import styles from './Audio.module.css';
@@ -22,7 +22,7 @@ import {
 import type { PlaySource } from './playback';
 import { timeText } from './timeText';
 
-const t = ja.editor.audio;
+const t = editor.audio;
 
 /** 「0:12.345 / 3:12.500」（鳴らしている間は描く時刻ごとに書き換える。React は描き直さない）。 */
 function Position() {
@@ -110,7 +110,7 @@ export function Transport() {
         type="button"
         className={`${editorStyles.iconButton} ${styles.playButton}`}
         aria-label={playing ? t.stop : t.play}
-        title={ja.editor.withKey(playing ? t.stop : t.play, 'Space')}
+        title={editor.withKey(playing ? t.stop : t.play, 'Space')}
         aria-pressed={playing && !looping}
         disabled={!open || editBusy}
         onClick={togglePlay}
@@ -121,14 +121,14 @@ export function Transport() {
         type="button"
         className={editorStyles.iconButton}
         aria-label={looping ? t.loopAuditionStop : t.loopAudition}
-        title={ja.editor.withKey(looping ? t.loopAuditionStop : t.loopAudition, 'L')}
+        title={editor.withKey(looping ? t.loopAuditionStop : t.loopAudition, 'L')}
         aria-pressed={looping}
         disabled={!open || !hasLoop || editBusy}
         onClick={toggleLoopAudition}
       >
         <RepeatIcon size={14} />
       </button>
-      <span title={canCompare ? ja.editor.withKey(t.abLabel, 'B') : t.abUnavailable}>
+      <span title={canCompare ? editor.withKey(t.abLabel, 'B') : t.abUnavailable}>
         <Segmented<PlaySource>
           label={t.abLabel}
           value={ab}

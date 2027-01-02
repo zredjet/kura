@@ -6,7 +6,7 @@ import {
   useState,
 } from 'react';
 
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
 import { isTextEntry } from '../../../lib/keys';
 import { useEditorStore } from '../editorStore';
 import {
@@ -24,7 +24,7 @@ import { computeRulerTicks, formatGuideCoord, type SnapAxis, snapPoint } from '.
 import { useToolStore } from './toolStore';
 import { screenToImage } from './viewMath';
 
-const t = ja.editor;
+const t = editor;
 
 /** 上端・左端の定規の幅／高さ（CSS px。`tokens.css` の `--h-wave-ruler` と一致）。 */
 export const RULER_SIZE = 20;

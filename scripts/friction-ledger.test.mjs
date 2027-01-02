@@ -1,6 +1,7 @@
 import {
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -13,9 +14,15 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import {
   analyzeSessionLogFile,
+  classifyLogSource,
+  claudeProjectDirMatchesRepo,
   collectSafeLogFiles,
+  computeFrictionCacheKey,
   computeFrictionReport,
+  loadFrictionCache,
+  metricsFromCacheEntry,
   parseFrictionArgs,
+  saveFrictionCache,
   sessionBelongsToRepo,
 } from './friction-ledger.mjs';
 
@@ -317,9 +324,179 @@ describe('friction-ledger', () => {
       days: 14,
       top: 10,
       jsonOut: true,
+      noCache: false,
       help: false,
       logDirs: [],
     });
+    expect(parseFrictionArgs(['--no-cache'])).toMatchObject({ noCache: true });
+  });
+
+  it('新着 mtimeMs 降順で予算割当し、Antigravity 事前フィルタは transcript.jsonl を保持しつつ steps を枝刈りする', () => {
+    const dir = makeTempDir();
+    // 辞書順で末尾の z-newest.jsonl が最新 mtime なら maxFiles=1 でも優先採用される
+    const fOld = join(dir, 'a-oldest.jsonl');
+    const fNew = join(dir, 'z-newest.jsonl');
+    writeFileSync(fOld, '{}');
+    writeFileSync(fNew, '{}');
+    utimesSync(fOld, new Date('2026-01-01T00:00:00Z'), new Date('2026-01-01T00:00:00Z'));
+    utimesSync(fNew, new Date('2027-01-01T00:00:00Z'), new Date('2027-01-01T00:00:00Z'));
+
+    const diag = freshDiag();
+    const picked = collectSafeLogFiles([dir], diag, { maxFiles: 1 });
+    expect(picked).toEqual([fNew]);
+    expect(diag.skippedBudgetFiles).toBe(1);
+
+    // Antigravity brain 構造: .system_generated/logs/transcript.jsonl のみ採用、steps/・transcript_full.jsonl は除外
+    const agyRoot = join(makeTempDir(), '.gemini/antigravity/brain');
+    const sessLogs = join(agyRoot, 'conv-1/.system_generated/logs');
+    const sessSteps = join(agyRoot, 'conv-1/.system_generated/steps/1');
+    mkdirSync(sessLogs, { recursive: true });
+    mkdirSync(sessSteps, { recursive: true });
+    const transcript = join(sessLogs, 'transcript.jsonl');
+    writeFileSync(transcript, '{}');
+    writeFileSync(join(sessLogs, 'transcript_full.jsonl'), '{}');
+    writeFileSync(join(sessSteps, 'output.json'), '{}');
+
+    expect(classifyLogSource(agyRoot)).toBe('antigravity');
+    const agyDiag = freshDiag();
+    const agyFiles = collectSafeLogFiles([agyRoot], agyDiag);
+    expect(agyFiles).toEqual([transcript]);
+    expect(agyDiag.prunedDirs).toBeGreaterThanOrEqual(1);
+  });
+
+  it('Codex JSON 文字列 arguments を解析し、増分キャッシュは生パス非保存かつ --days 変化でも --no-cache と完全一致する', () => {
+    const root = makeTempDir();
+    const realRepo = realpathSync(root);
+    const logs = makeTempDir();
+    const tracked = ['src/app/App.tsx'];
+    const trackedSet = new Set(tracked);
+
+    const logFile = join(logs, 'codex-session.jsonl');
+    writeFileSync(
+      logFile,
+      [
+        JSON.stringify({ cwd: realRepo, timestamp: '2027-01-01T00:00:00Z' }),
+        JSON.stringify({
+          timestamp: '2027-01-02T00:00:00Z',
+          type: 'function_call',
+          name: 'read_file',
+          call_id: 'c1',
+          arguments: JSON.stringify({ Path: `${realRepo}/src/app/App.tsx` }),
+        }),
+        JSON.stringify({
+          timestamp: '2027-01-29T00:00:00Z',
+          type: 'function_call',
+          name: 'read_file',
+          call_id: 'c2',
+          arguments: JSON.stringify({ Path: `${realRepo}/src/app/App.tsx` }),
+        }),
+      ].join('\n'),
+    );
+
+    const diag = freshDiag();
+    const cutoffShort = Date.parse('2027-01-24T00:00:00Z');
+    const res = analyzeSessionLogFile(logFile, [realRepo], trackedSet, diag, {
+      cutoffMs: cutoffShort,
+      includeCacheSummary: true,
+    });
+    expect(res?.metrics?.reads.get('src/app/App.tsx')).toBe(1);
+
+    const key = computeFrictionCacheKey({
+      fileRealPath: realpathSync(logFile),
+      repoRoots: [realRepo],
+    });
+    expect(key).toMatch(/^[0-9a-f]{64}$/);
+    const cacheDir = makeTempDir();
+    const cachePath = join(cacheDir, 'cache.json');
+    saveFrictionCache(cachePath, { version: 3, entries: { [key]: res.cacheEntry } });
+
+    // キャッシュファイルにホスト生パスが含まれないこと
+    const rawCache = readFileSync(cachePath, 'utf8');
+    expect(rawCache).not.toContain(realRepo);
+    expect(rawCache).not.toContain(logFile);
+
+    const loaded = loadFrictionCache(cachePath);
+    const shortRestored = metricsFromCacheEntry(loaded.entries[key], cutoffShort, trackedSet);
+    const wideRestored = metricsFromCacheEntry(
+      loaded.entries[key],
+      Date.parse('2027-01-01T00:00:00Z'),
+      trackedSet,
+    );
+    expect(shortRestored?.reads.get('src/app/App.tsx')).toBe(1);
+    expect(wideRestored?.reads.get('src/app/App.tsx')).toBe(2);
+
+    // 破損カウント（負値・NaN 相当文字列）は loadFrictionCache で安全に破棄される
+    const corruptPath = join(cacheDir, 'corrupt.json');
+    writeFileSync(
+      corruptPath,
+      JSON.stringify({
+        version: 3,
+        entries: {
+          bad: {
+            mtimeMs: 1,
+            size: 1,
+            repoMatch: true,
+            maxEventDay: '2027-01-29',
+            byDay: { '2027-01-29': { reads: { 'src/app/App.tsx': -5 }, editFailures: {} } },
+          },
+        },
+      }),
+    );
+    expect(loadFrictionCache(corruptPath).entries).toEqual({});
+  });
+
+  it('Antigravity compact transcript の JSON 引用符付き Path・デュアル ID 編集失敗紐付け・Claude サブディレクトリ事前フィルタを正確に処理する', () => {
+    const root = makeTempDir();
+    const realRepo = realpathSync(root);
+    const logs = makeTempDir();
+    const trackedSet = new Set(['CLAUDE.md', 'src/app/App.tsx']);
+
+    const agyLog = join(logs, 'transcript.jsonl');
+    writeFileSync(
+      agyLog,
+      [
+        JSON.stringify({
+          created_at: '2027-01-02T10:00:00Z',
+          tool_calls: [
+            { name: 'read_file', args: { Path: JSON.stringify(`${realRepo}/CLAUDE.md`) } },
+            { name: 'read_file', args: { Path: JSON.stringify(`${realRepo}/CLAUDE.md`) } },
+            { name: 'read_file', args: { Path: JSON.stringify(`${realRepo}/src/app/App.tsx`) } },
+            {
+              id: 'outer-id',
+              call_id: 'call-99',
+              name: 'edit_file',
+              args: { Path: JSON.stringify(`${realRepo}/CLAUDE.md`) },
+            },
+          ],
+        }),
+        JSON.stringify({
+          created_at: '2027-01-02T10:01:00Z',
+          type: 'tool_result',
+          call_id: 'call-99',
+          is_error: true,
+        }),
+      ].join('\n'),
+    );
+
+    const diag = freshDiag();
+    // 同一 UTC 日内の途中時刻カットオフでも cold と warm キャッシュが一致する
+    const midDayCutoff = Date.parse('2027-01-02T23:00:00Z');
+    const res = analyzeSessionLogFile(agyLog, [realRepo], trackedSet, diag, {
+      cutoffMs: midDayCutoff,
+      includeCacheSummary: true,
+    });
+    expect(diag.sessionsMatched).toBe(1);
+    expect(res?.metrics?.reads.get('CLAUDE.md')).toBe(2);
+    expect(res?.metrics?.reads.get('src/app/App.tsx')).toBe(1);
+    expect(res?.metrics?.editFailures.get('CLAUDE.md')).toBe(1);
+    const cached = metricsFromCacheEntry(res.cacheEntry, midDayCutoff, trackedSet);
+    expect(cached?.reads.get('CLAUDE.md')).toBe(2);
+    expect(cached?.editFailures.get('CLAUDE.md')).toBe(1);
+
+    expect(claudeProjectDirMatchesRepo('-tmp-kura', ['/tmp/kura'])).toBe(true);
+    expect(claudeProjectDirMatchesRepo('-tmp-kura--claude-worktrees-w1', ['/tmp/kura'])).toBe(true);
+    expect(claudeProjectDirMatchesRepo('-tmp-kura-src-tauri', ['/tmp/kura'])).toBe(true);
+    expect(claudeProjectDirMatchesRepo('-tmp-other', ['/tmp/kura'])).toBe(false);
   });
 
   it('サブディレクトリ配下のセッションログもシンボリックリンク非追従で走査する', () => {

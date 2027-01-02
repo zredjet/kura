@@ -13,13 +13,14 @@ use super::layers::{
 use super::selection::SelectionSummary;
 use super::view::{DocDelta, ViewInfo, Viewport};
 use kura_core::edit::EngineServices;
+use kura_core::edit::storage::EditorStorage;
 use kura_core::jobs::{JobId, JobManager};
-use kura_core::library::{Library, LibrarySession};
+use kura_core::library::LibrarySession;
 
 /// エディタを使うのに要るもの（開いているライブラリの部品）。
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct EditorEnv<'a> {
-    pub library: &'a Arc<Library>,
+    pub storage: EditorStorage,
     pub jobs: &'a JobManager,
     pub engine: &'a Arc<EngineServices>,
 }
@@ -31,7 +32,7 @@ impl<'a> EditorEnv<'a> {
             EditorError::Unavailable("このライブラリではエンジンを使えません".into())
         })?;
         Ok(Self {
-            library: session.library(),
+            storage: session.editor_storage().clone(),
             jobs: session.jobs(),
             engine,
         })

@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { handleLibraryKey } from '../../features/library/useLibraryKeys';
 import { handlePlayerKey } from '../../features/player/usePlayerKeys';
 import { usePlayerStore } from '../../features/player/playerStore';
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
 import { useLibraryStore } from '../../stores/libraryStore';
 import { CANVAS_BG_OPTIONS, DEFAULT_CANVAS_BG, useThemeStore } from '../../stores/themeStore';
 import { useViewStore } from '../../stores/viewStore';
@@ -42,10 +42,10 @@ describe('CanvasBgPicker', () => {
     const radios = screen.getAllByRole('radio');
     expect(radios).toHaveLength(CANVAS_BG_OPTIONS.length);
     expect(
-      screen.getByRole('radio', { name: ja.appearance.canvasBgOptions['checker-dark'] }),
+      screen.getByRole('radio', { name: jaApp.appearance.canvasBgOptions['checker-dark'] }),
     ).toHaveAttribute('aria-checked', 'true');
 
-    const whiteBtn = screen.getByRole('radio', { name: ja.appearance.canvasBgOptions.white });
+    const whiteBtn = screen.getByRole('radio', { name: jaApp.appearance.canvasBgOptions.white });
     fireEvent.click(whiteBtn);
 
     expect(useThemeStore.getState().canvasBg).toBe('white');
@@ -61,38 +61,38 @@ describe('CanvasBgPicker', () => {
       </div>,
     );
     const trigger = screen.getByRole('button', {
-      name: `${ja.appearance.canvasBgLabel}（${ja.appearance.canvasBgOptions['checker-dark']}）`,
+      name: `${jaApp.appearance.canvasBgLabel}（${jaApp.appearance.canvasBgOptions['checker-dark']}）`,
     });
     expect(trigger).toHaveAttribute('aria-expanded', 'false');
 
     fireEvent.click(trigger);
     expect(trigger).toHaveAttribute('aria-expanded', 'true');
-    expect(screen.getByRole('dialog', { name: ja.appearance.canvasBg })).toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: jaApp.appearance.canvasBg })).toBeInTheDocument();
 
     // スウォッチを選ぶと更新してポップオーバーを閉じる
     fireEvent.click(
-      screen.getByRole('radio', { name: ja.appearance.canvasBgOptions['light-gray'] }),
+      screen.getByRole('radio', { name: jaApp.appearance.canvasBgOptions['light-gray'] }),
     );
     expect(useThemeStore.getState().canvasBg).toBe('light-gray');
-    expect(screen.queryByRole('dialog', { name: ja.appearance.canvasBg })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: jaApp.appearance.canvasBg })).toBeNull();
 
     // 再び開いて Escape で閉じる
     fireEvent.click(trigger);
-    expect(screen.getByRole('dialog', { name: ja.appearance.canvasBg })).toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: jaApp.appearance.canvasBg })).toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'Escape' });
-    expect(screen.queryByRole('dialog', { name: ja.appearance.canvasBg })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: jaApp.appearance.canvasBg })).toBeNull();
 
     // 再び開いて外側 pointerdown で閉じる
     fireEvent.click(trigger);
-    expect(screen.getByRole('dialog', { name: ja.appearance.canvasBg })).toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: jaApp.appearance.canvasBg })).toBeInTheDocument();
     fireEvent.pointerDown(document.body);
-    expect(screen.queryByRole('dialog', { name: ja.appearance.canvasBg })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: jaApp.appearance.canvasBg })).toBeNull();
 
     // 再び開いて外側要素へフォーカス離脱（Tab 離脱）で閉じる
     fireEvent.click(trigger);
-    expect(screen.getByRole('dialog', { name: ja.appearance.canvasBg })).toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: jaApp.appearance.canvasBg })).toBeInTheDocument();
     fireEvent.focusIn(screen.getByRole('button', { name: 'outside' }));
-    expect(screen.queryByRole('dialog', { name: ja.appearance.canvasBg })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: jaApp.appearance.canvasBg })).toBeNull();
   });
 
   it('暗面（data-surface="dark"）から開いたポータルは data-surface="dark" を引き継ぎ、表示中は Theater / QuickLook / Library の単一キーと Escape を遮断する', () => {
@@ -112,11 +112,11 @@ describe('CanvasBgPicker', () => {
         </div>,
       );
       const trigger = screen.getByRole('button', {
-        name: `${ja.appearance.canvasBgLabel}（${ja.appearance.canvasBgOptions['checker-dark']}）`,
+        name: `${jaApp.appearance.canvasBgLabel}（${jaApp.appearance.canvasBgOptions['checker-dark']}）`,
       });
       fireEvent.click(trigger);
 
-      const dialog = screen.getByRole('dialog', { name: ja.appearance.canvasBg });
+      const dialog = screen.getByRole('dialog', { name: jaApp.appearance.canvasBg });
       expect(dialog).toHaveAttribute('data-surface', 'dark');
       expect(dialog).toHaveAttribute('data-popover', 'true');
 
@@ -132,7 +132,7 @@ describe('CanvasBgPicker', () => {
 
       // 最初の Escape はポップオーバーだけを閉じ、Theater も QuickLook も閉じない
       fireEvent.keyDown(window, { key: 'Escape', cancelable: true });
-      expect(screen.queryByRole('dialog', { name: ja.appearance.canvasBg })).toBeNull();
+      expect(screen.queryByRole('dialog', { name: jaApp.appearance.canvasBg })).toBeNull();
       expect(usePlayerStore.getState().mode).toBe('theater');
       expect(useViewStore.getState().quickLook).toBe(true);
     } finally {

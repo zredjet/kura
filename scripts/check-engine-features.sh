@@ -14,10 +14,10 @@ DISALLOWED_REGEX='(zune-jpeg feature "(default|neon|x86|portable_simd)"|jpeg-enc
 bad=""
 checked=""
 skipped=""
-for pkg in kura-engine kura-test-support kura-engine-tests kura-edit-contract kura-core kura-core-test-support kura-editor-runtime kura-devtools kura-app; do
+for pkg in kura-engine kura-test-support kura-engine-tests kura-edit-contract kura-ml-models kura-core kura-core-test-support kura-editor-runtime kura-devtools kura-app; do
   if ! cargo tree -p "$pkg" --depth 0 >/dev/null 2>&1; then
     case "$pkg" in
-      kura-engine|kura-test-support|kura-engine-tests|kura-edit-contract|kura-core|kura-core-test-support|kura-editor-runtime)
+      kura-engine|kura-test-support|kura-engine-tests|kura-edit-contract|kura-ml-models|kura-core|kura-core-test-support|kura-editor-runtime)
         echo "必須パッケージの依存グラフを解決できません: $pkg" >&2
         exit 1
         ;;

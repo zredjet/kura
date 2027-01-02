@@ -1,7 +1,8 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../i18n/ja';
+import { editor } from '../../i18n/ja/editor';
+import { saveRecipe } from '../../i18n/ja/workflows/recipes';
 import { useEditorStore } from './editorStore';
 import { AddOpPopover } from './AddOpPopover';
 import { SaveRecipeSheet } from '../recipes/SaveRecipeSheet';
@@ -146,14 +147,14 @@ describe('M33b 3D LUT (.cube) UI', () => {
   });
 
   it('AddOpPopover の調整分類に「3D LUT (.cube) を読み込む…」を出し、レシピ見本モードでは無効化・非見本グレースケールでは RGB へ バッジを表示する', () => {
-    const badgeFn = (opId: string) => (opId === 'adjust.lut_3d' ? ja.editor.widenBadgeRgb : null);
+    const badgeFn = (opId: string) => (opId === 'adjust.lut_3d' ? editor.widenBadgeRgb : null);
     const { rerender } = render(<AddOpPopover opBadge={badgeFn} />);
-    fireEvent.click(screen.getByRole('button', { name: ja.editor.addOp }));
+    fireEvent.click(screen.getByRole('button', { name: editor.addOp }));
     const item = screen.getByRole('menuitem', {
-      name: new RegExp(ja.editor.lut.importMenu.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
+      name: new RegExp(editor.lut.importMenu.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
     });
     expect(item).toBeEnabled();
-    expect(screen.getByText(ja.editor.widenBadgeRgb)).toBeInTheDocument();
+    expect(screen.getByText(editor.widenBadgeRgb)).toBeInTheDocument();
 
     act(() => {
       useEditorStore.setState({
@@ -170,11 +171,11 @@ describe('M33b 3D LUT (.cube) UI', () => {
     });
     rerender(<AddOpPopover opBadge={badgeFn} />);
     const disabledItem = screen.getByRole('menuitem', {
-      name: new RegExp(ja.editor.lut.importMenu.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
+      name: new RegExp(editor.lut.importMenu.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
     });
     expect(disabledItem).toBeDisabled();
-    expect(disabledItem).toHaveAttribute('title', ja.editor.lut.importRecipeDisabled);
-    expect(screen.queryByText(ja.editor.widenBadgeRgb)).not.toBeInTheDocument();
+    expect(disabledItem).toHaveAttribute('title', editor.lut.importRecipeDisabled);
+    expect(screen.queryByText(editor.widenBadgeRgb)).not.toBeInTheDocument();
   });
 
   it('SaveRecipeSheet は通常・見本・プリセットの全モードで単独・マスク付き adjust.lut_3d を既定除外・無効表示する', () => {
@@ -184,7 +185,7 @@ describe('M33b 3D LUT (.cube) UI', () => {
     expect(checkboxes[0]?.checked).toBe(true);
     expect(checkboxes[1]?.checked).toBe(false);
     expect(checkboxes[1]).toBeDisabled();
-    expect(screen.getByText(ja.saveRecipe.unsupportedLutReason)).toBeInTheDocument();
+    expect(screen.getByText(saveRecipe.unsupportedLutReason)).toBeInTheDocument();
     unmount();
 
     // マスク付き（layer.blend ラップ）LUT を parseBackboneUnits でも maskedAdjust として認識し、3 モード除外
@@ -239,7 +240,7 @@ describe('M33b 3D LUT (.cube) UI', () => {
     expect(checkboxes[0]?.checked).toBe(true);
     expect(checkboxes[1]?.checked).toBe(false);
     expect(checkboxes[1]).toBeDisabled();
-    expect(screen.getByText(ja.saveRecipe.unsupportedLutReason)).toBeInTheDocument();
+    expect(screen.getByText(saveRecipe.unsupportedLutReason)).toBeInTheDocument();
     w1.unmount();
 
     // プリセット
@@ -279,7 +280,7 @@ describe('M33b 3D LUT (.cube) UI', () => {
     await requestExportLutCube();
     expect(pickCubeExportLocation).not.toHaveBeenCalled();
     expect(useNoticeStore.getState().message).toBe(
-      ja.editor.lut.exportBlocked(ja.editor.ops['filter.gaussian_blur']!.name),
+      editor.lut.exportBlocked(editor.ops['filter.gaussian_blur']!.name),
     );
 
     act(() => {
@@ -327,7 +328,7 @@ describe('M33b 3D LUT (.cube) UI', () => {
     resolveExport({ path: '/tmp/photo.2024.cube', sizeBytes: 1234, size: 33 });
     await p1;
     expect(useEditorStore.getState().lutBusy).toBe(false);
-    expect(useNoticeStore.getState().message).toBe(ja.editor.lut.exportDone);
+    expect(useNoticeStore.getState().message).toBe(editor.lut.exportDone);
   });
 
   it('requestAttachLut3d は事前 upto 捕捉・viewport 欠落通知・セッション切替時の通知抑止を行う', async () => {
@@ -341,9 +342,7 @@ describe('M33b 3D LUT (.cube) UI', () => {
     vi.mocked(pickCubeLutFile).mockResolvedValueOnce('/tmp/a.cube');
     mockViewport = null;
     await requestAttachLut3d();
-    expect(useNoticeStore.getState().message).toBe(
-      ja.editor.lut.importFailed(ja.editor.lut.noViewport),
-    );
+    expect(useNoticeStore.getState().message).toBe(editor.lut.importFailed(editor.lut.noViewport));
 
     // 送信前に upto=3 を捕捉し、待機中に pushedCount が 7 へ進んでも upto=3 を渡す
     mockViewport = {

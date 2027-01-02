@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import dialogCss from '../../components/Dialog/Dialog.module.css?raw';
-import { ja } from '../../i18n/ja';
+import { jaLibrary as ja } from '../../i18n/ja/library';
 import { type ItemDetailDto, unitEntry } from '../../ipc/items';
 import { IpcError } from '../../ipc/result';
 import { markReplayed } from '../../lib/keys';

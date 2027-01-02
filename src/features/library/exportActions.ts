@@ -1,10 +1,10 @@
-import { ja } from '../../i18n/ja';
+import { exporting } from '../../i18n/ja/workflows/export';
 import type { ExportResultDto } from '../../ipc/export';
 import { revealPath } from '../../ipc/library';
 import { notify } from '../../stores/noticeStore';
 import { openExportSheet } from '../export/exportSheetStore';
 
-const t = ja.exporting;
+const t = exporting;
 
 /** 選んだものを書き出す（⌘⇧E・メニュー）：書き出しのシートを開く（書き出し先・名前・形式を選んでジョブを投入する。M15 段 6）。 */
 export async function exportEntries(entries: readonly number[]): Promise<void> {

@@ -16,6 +16,10 @@
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use super::super::batch_plan::{
+    RowErrorDecision, check_batch_retry_preconditions, check_undo_enqueue_preconditions,
+    decide_undo_error, evaluate_undo_version_match,
+};
 use super::{
     BatchHandler, BatchInput, BatchUnit, INPUT_V, ModeInput, Outcome, Skip, Task, input_of,
     insert_rows, row_record,
@@ -54,19 +58,13 @@ pub fn start_undo(db: &Db, jobs: &JobManager, engine: &EngineServices, of: JobId
     engine.with_open_item(|open| {
         jobs.enqueue_then(JobKind::Batch, input_json, move |tx, job| {
             let state = job_state(tx, of)?;
-            if !state.is_some_and(finished) {
-                return Err(CoreError::Busy(
-                    "一括が終わってから元に戻せます（一時停止中なら中止してから）".into(),
-                ));
-            }
-            let earlier = undo_jobs(tx, of, Some(job))?;
-            if earlier.iter().any(|(_, s)| !finished(*s)) {
-                return Err(CoreError::Busy(
-                    "この一括処理を元に戻す処理が、まだ終わっていません".into(),
-                ));
-            }
-            let earlier: Vec<JobId> = earlier.into_iter().map(|(id, _)| id).collect();
-            let targets = targets(tx, of, save_as, merge, &earlier)?;
+            let mut earlier_ids = Vec::new();
+            check_undo_enqueue_preconditions(state, || {
+                let earlier = undo_jobs(tx, of, Some(job))?;
+                earlier_ids = earlier.iter().map(|(id, _)| *id).collect();
+                Ok(earlier.into_iter().map(|(_, s)| s).collect())
+            })?;
+            let targets = targets(tx, of, save_as, merge, &earlier_ids)?;
             if insert_rows(tx, job, &targets, open, now)? == 0 {
                 return Err(CoreError::Invalid(
                     "元に戻すアイテムがありません（この一括で変えたものは、もう戻したか消えました）".into(),
@@ -84,37 +82,24 @@ pub(crate) fn check_retry(tx: &Connection, job: JobId, input_json: &str) -> Resu
     let input: BatchInput = serde_json::from_str(input_json)?;
     match input.mode {
         ModeInput::Undo { of, .. } => {
-            if !job_state(tx, of)?.is_some_and(finished) {
-                return Err(CoreError::Busy(
-                    "元の一括が終わってから、元に戻す一括をやり直せます".into(),
-                ));
-            }
-            if undo_jobs(tx, of, Some(job))?
-                .iter()
-                .any(|(_, s)| !finished(*s))
-            {
-                return Err(CoreError::Busy(
-                    "同じ一括処理を元に戻すほかの処理が、まだ終わっていません".into(),
-                ));
-            }
+            let source_state = job_state(tx, of)?;
+            check_batch_retry_preconditions(true, source_state, || {
+                Ok(undo_jobs(tx, of, Some(job))?
+                    .into_iter()
+                    .map(|(_, s)| s)
+                    .collect())
+            })?;
         }
         ModeInput::Overwrite | ModeInput::SaveAs { .. } | ModeInput::Merge { .. } => {
-            if undo_jobs(tx, job, None)?.iter().any(|(_, s)| !finished(*s)) {
-                return Err(CoreError::Busy(
-                    "この一括処理を元に戻す処理が終わってから、やり直せます".into(),
-                ));
-            }
+            check_batch_retry_preconditions(false, None, || {
+                Ok(undo_jobs(tx, job, None)?
+                    .into_iter()
+                    .map(|(_, s)| s)
+                    .collect())
+            })?;
         }
     }
     Ok(())
-}
-
-/// 終わった状態（済んだ・失敗した・中止した）か。
-fn finished(state: JobState) -> bool {
-    matches!(
-        state,
-        JobState::Done | JobState::Failed | JobState::Canceled
-    )
 }
 
 /// ジョブ `job` の状態（ないジョブは None）。
@@ -233,21 +218,7 @@ impl BatchHandler {
                     .optional()?)
             })
             .map_err(failed)?;
-        let Some((at, before)) = row else {
-            return Err(Skip::skipped(
-                "Gone",
-                "元の一括処理で追加したバージョンがありません".into(),
-            ));
-        };
-        if head.version != at {
-            return Err(Skip::skipped(
-                "Changed",
-                format!(
-                    "一括処理のあとに変わったのでスキップしました（一括処理のバージョン {at}、今はバージョン {}）",
-                    head.version
-                ),
-            ));
-        }
+        let before = evaluate_undo_version_match(head.version, row)?.before;
         // 止める指示を見てから変える（行は pending のまま）
         if unit.control() != Control::Continue {
             return Ok(Outcome::Stopped(Vec::new()));
@@ -265,10 +236,12 @@ impl BatchHandler {
             version: head.version,
         };
         let job = unit.ctx.id();
-        let classify = |e: CoreError| match e {
-            CoreError::Conflict(_) if task.attempt == 0 => Ok(Outcome::Retry(task)),
-            e @ CoreError::Conflict(_) => Err(Skip::skipped("Conflict", e.to_string())),
-            e => Err(failed(e)),
+        let classify = |e: CoreError| match decide_undo_error(&e, task.attempt) {
+            RowErrorDecision::Retry { next_attempt } => Ok(Outcome::Retry(Task {
+                attempt: next_attempt,
+                ..task
+            })),
+            RowErrorDecision::Finish(reason) => Err(reason),
         };
         if save_as {
             let (ord, now) = (task.ord, now_ms());

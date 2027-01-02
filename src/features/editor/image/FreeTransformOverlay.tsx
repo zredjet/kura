@@ -1,6 +1,6 @@
 import { type PointerEvent as ReactPointerEvent, useEffect, useRef, useState } from 'react';
 
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
 import { formatCount } from '../../../lib/format';
 import styles from './Overlays.module.css';
 import { useEditorStore } from '../editorStore';
@@ -60,7 +60,7 @@ const OPP_FREE_HANDLE: Record<FreeHandleId, FreeHandleId> = {
   r: 'l',
 };
 
-const t = ja.editor;
+const t = editor;
 
 type DragKind =
   | { kind: 'handle'; handle: FreeHandleId }

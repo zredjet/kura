@@ -6,7 +6,8 @@ import { ExportIcon } from '../../components/icons/ExportIcon';
 import { PlusIcon } from '../../components/icons/PlusIcon';
 import { ProjectIcon } from '../../components/icons/ProjectIcon';
 import { WarningIcon } from '../../components/icons/WarningIcon';
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
+import { projects as ja_projects } from '../../i18n/ja/workflows/projects';
 import type { ListView } from '../../ipc/items';
 import type { ProjectDto } from '../../ipc/projects';
 import { formatCount } from '../../lib/format';
@@ -21,7 +22,7 @@ import { useProjectStore } from '../projects/projectStore';
 import { ROW_ATTR } from './Sidebar';
 import styles from './Sidebar.module.css';
 
-const t = ja.projects;
+const t = ja_projects;
 
 /**
  * サイドバーのプロジェクト（M15 段 6。design.md §3.1）。行を押すとそのプロジェクトで今使っている素材の一覧、右クリック
@@ -68,14 +69,14 @@ export function ProjectList({ current }: { current: ListView | null }) {
   };
 
   return (
-    <section className={styles.section} aria-label={ja.sidebar.projects}>
+    <section className={styles.section} aria-label={jaLibrary.sidebar.projects}>
       <div className={styles.sectionHeader}>
-        <h2 className={styles.sectionTitle}>{ja.sidebar.projects}</h2>
+        <h2 className={styles.sectionTitle}>{jaLibrary.sidebar.projects}</h2>
         <button
           type="button"
           className={styles.addButton}
-          aria-label={ja.sidebar.addProject}
-          title={ja.sidebar.addProject}
+          aria-label={jaLibrary.sidebar.addProject}
+          title={jaLibrary.sidebar.addProject}
           onClick={() => void addProjectAction()}
         >
           <PlusIcon size={14} strokeWidth={2} />
@@ -94,7 +95,7 @@ export function ProjectList({ current }: { current: ListView | null }) {
               </span>
               <InlineName
                 initial={project.name}
-                label={ja.sidebar.projectName}
+                label={jaLibrary.sidebar.projectName}
                 onCommit={(name) => {
                   setRenaming(null);
                   void renameProjectTo(project.id, name);

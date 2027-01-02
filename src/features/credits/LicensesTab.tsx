@@ -6,7 +6,8 @@ import { Dialog } from '../../components/Dialog/Dialog';
 import { askConfirm } from '../../components/Overlay/overlayStore';
 import { Segmented } from '../../components/Segmented/Segmented';
 import { Switch } from '../../components/Switch/Switch';
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
+import { licenses as ja_licenses } from '../../i18n/ja/workflows/credits';
 import {
   type AttributionDto,
   createLicense,
@@ -23,7 +24,7 @@ import styles from '../export/Export.module.css';
 import { licenseFlags } from './CreditSection';
 import { useLicenseStore } from './licenseStore';
 
-const t = ja.licenses;
+const t = ja_licenses;
 
 const ATTRIBUTIONS: readonly AttributionDto[] = ['required', 'optional', 'none'];
 const PERMISSIONS: readonly PermissionDto[] = ['yes', 'no', 'unknown'];
@@ -260,7 +261,7 @@ function LicenseSheet({ license, onClose }: { license: LicenseDto | null; onClos
         </div>
       </div>
       <div className={styles.actions}>
-        <Button onClick={onClose}>{ja.common.cancel}</Button>
+        <Button onClick={onClose}>{jaApp.common.cancel}</Button>
         <Button
           variant="primary"
           disabled={busy || input.name.trim() === ''}

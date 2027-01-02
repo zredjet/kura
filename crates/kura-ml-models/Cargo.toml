@@ -1,0 +1,24 @@
+[package]
+name = "kura-ml-models"
+description = "Kura の Core ML モデル取得・SHA-256 検証・原子的配置・クロスプロセス協調ロック管理"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+kura-engine = { workspace = true, default-features = false }
+kura-fs-os.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+walkdir.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

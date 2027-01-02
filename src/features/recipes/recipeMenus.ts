@@ -4,7 +4,8 @@
 
 import type { MenuAction, MenuSubmenu } from '../../components/Menu/menuStore';
 import { askPick } from '../../components/Overlay/overlayStore';
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
+import { batch, merge, recipes as ja_recipes } from '../../i18n/ja/workflows/recipes';
 import { isUnitEntry } from '../../ipc/items';
 import type { RecipeSummaryDto } from '../../ipc/recipes';
 import { formatCount } from '../../lib/format';
@@ -45,12 +46,12 @@ export function canMerge(entries: readonly number[]): boolean {
 /** 適用するレシピを選ぶパレット（⌥⌘E・メニューの「レシピを選ぶ…」）。選んだら適用するシートを開く。 */
 export async function pickRecipeAndApply(entries: readonly number[]): Promise<void> {
   if (entries.length === 0 || !hasApplicable(entries)) {
-    notify(ja.batch.nothing);
+    notify(batch.nothing);
     return;
   }
   await useRecipeStore.getState().load();
   const recipes = eachRecipes();
-  const t = ja.batch;
+  const t = batch;
   const picked = await askPick<RecipeSummaryDto>({
     title: t.pickTitle,
     placeholder: t.pickPlaceholder,
@@ -62,7 +63,7 @@ export async function pickRecipeAndApply(entries: readonly number[]): Promise<vo
           .map((r) => ({
             key: String(r.id),
             label: r.name,
-            detail: ja.recipes.ops(formatCount(r.nodes)),
+            detail: ja_recipes.ops(formatCount(r.nodes)),
             value: r,
           })),
       ),
@@ -79,18 +80,18 @@ export function applyRecipeSubmenu(entries: readonly number[]): MenuSubmenu | nu
     onSelect: () => void openApply({ type: 'recipe', id: r.id }, entries),
   }));
   submenu.push({
-    label: ja.batch.pick,
+    label: batch.pick,
     shortcut: '⌥⌘E',
     onSelect: () => void pickRecipeAndApply(entries),
   });
-  return { label: ja.itemMenu.applyRecipe, submenu };
+  return { label: jaLibrary.itemMenu.applyRecipe, submenu };
 }
 
 /** 項目のメニューの「まとめて 1 つにする ▸」（画像 2 件以上のときだけ）。 */
 export function mergeSubmenu(entries: readonly number[]): MenuSubmenu | null {
   if (!canMerge(entries)) return null;
   return {
-    label: ja.merge.menu,
-    submenu: [{ label: ja.merge.sprite, onSelect: () => void openMerge(entries) }],
+    label: merge.menu,
+    submenu: [{ label: merge.sprite, onSelect: () => void openMerge(entries) }],
   };
 }

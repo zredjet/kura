@@ -17,6 +17,7 @@ use crate::analysis::{AnalyzeHandler, AnalyzeShared, store as analysis_store};
 use crate::capture::CaptureHandler;
 use crate::download::{DownloadHandler, work_dir_name};
 use crate::edit::gc::{self, GcClock, GcHandler};
+use crate::edit::storage::EditorStorage;
 use crate::edit::{ENGINE_WORK_DIR, EditHandler, EngineFactory, EngineServices};
 use crate::export::{DragOuts, ExportHandler};
 use crate::import::ImportHandler;
@@ -95,6 +96,7 @@ pub struct LibraryInfo {
 /// 開いているライブラリ。閉じる（drop する）と実行中のジョブを止め、次回の起動で再開する。
 pub struct LibrarySession {
     library: Arc<Library>,
+    editor_storage: EditorStorage,
     jobs: Arc<JobManager>,
     proxy: Arc<ProxyShared>,
     /// 解析のジョブと共有する、先に解くアイテム。
@@ -327,8 +329,10 @@ impl LibrarySession {
             jobs.clone(),
             upgrade.free_space.clone(),
         );
+        let editor_storage = library.editor_storage();
         Ok(Self {
             library,
+            editor_storage,
             jobs,
             proxy,
             analysis,
@@ -344,6 +348,11 @@ impl LibrarySession {
     /// ライブラリ。
     pub fn library(&self) -> &Arc<Library> {
         &self.library
+    }
+
+    /// エディタ実行層（`kura-editor-runtime`）向けの不透明ストレージ境界ハンドル（ADR-305）。
+    pub fn editor_storage(&self) -> &EditorStorage {
+        &self.editor_storage
     }
 
     /// ジョブ。

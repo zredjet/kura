@@ -39,7 +39,7 @@ impl Editor {
             let evicted = sync_ml_pins(st);
             (res, evicted)
         };
-        drop_ml_pins_outside_lock(&self.library, evicted_pins);
+        drop_ml_pins_outside_lock(&self.storage, evicted_pins);
         res
     }
 
@@ -62,7 +62,7 @@ impl Editor {
         let ivp = vp.image();
         let had_ephemeral = !st.ephemeral_fixed_blobs.is_empty();
         let step_res = self.apply_steps(env, st, steps, &ivp);
-        layers::merge::reap_stale_ephemeral_blobs(env.library, st);
+        layers::merge::reap_stale_ephemeral_blobs(&env.storage, st);
         let draft_wants_head = !self.autosave.is_off()
             && (st.session.is_dirty() || st.saving.is_some_and(|s| s.kind != SaveKind::Revert));
         let mut ensure_res: Result<(), EditorError> = Ok(());
@@ -72,7 +72,7 @@ impl Editor {
         if st.session.head_rev() != head {
             if draft_wants_head {
                 match layers::merge::ensure_head_ephemeral_blobs_in_db(
-                    env.library,
+                    &env.storage,
                     &self.codecs,
                     st,
                     true,
@@ -102,7 +102,7 @@ impl Editor {
         // 早期 `?` を行わず無条件に未参照一時ブロブを解放し、単一バッチ `[MergeDown, Undo]`・
         // レシピ見本モード・下書き未書込／失敗時でも `blobs` に未参照行を残さない（`unreferenced == 0`）。
         layers::merge::release_unreferenced_ephemeral_blobs(
-            env.library,
+            &env.storage,
             st,
             !head_protected_by_draft,
         );
@@ -729,7 +729,7 @@ impl Editor {
                         st.output,
                         Some(layers::tree::MlLayerMetaCtx {
                             runtime: &self.runtime,
-                            db: self.library.db(),
+                            storage: &self.storage,
                             remembered_generators: &st.ml_remembered_generators,
                             remembered_hash_generators: &st.ml_remembered_hash_generators,
                             meta_cache: &mut st.ml_meta_cache,

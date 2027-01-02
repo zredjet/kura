@@ -33,9 +33,12 @@ pub(crate) enum SplitError {
     UnassignedTypes(Vec<String>),
     #[error("出力宣言の網羅検証に失敗しました: {0}")]
     IncompleteEmission(String),
+    #[cfg(test)]
+    #[error("src/ipc/generated/ の鮮度検証に失敗しました: {0}")]
+    StaleGenerated(String),
 }
 
-mod domains;
+pub(crate) mod domains;
 mod parse;
 
 use domains::{EXPLICIT_TYPE_ANCHORS, command_domain, constant_target, is_valid_module};
@@ -50,12 +53,15 @@ use parse::{TsScan, extract_invoke_command_name};
 pub(crate) fn split_bindings(rendered: &str) -> Result<BTreeMap<String, String>, SplitError> {
     let parsed = parse_specta_ts(rendered)?;
 
-    // 1. コマンドを 26 ドメインへ分類（未知コマンドはフェイルクローズ）
+    // 1. コマンドを 26 ドメインへ分類（未知コマンド・予約モジュールへの誤登録はフェイルクローズ）
     let mut domain_cmds: BTreeMap<&'static str, Vec<&CommandEntry>> = BTreeMap::new();
     for cmd in &parsed.commands {
         let Some(domain) = command_domain(&cmd.rust_name) else {
             return Err(SplitError::UnknownCommand(cmd.rust_name.clone()));
         };
+        if !domains::is_valid_command_domain(domain) {
+            return Err(SplitError::UnknownModule(domain.to_string()));
+        }
         domain_cmds.entry(domain).or_default().push(cmd);
     }
 
@@ -589,6 +595,76 @@ pub(crate) fn write_generated_dir(
 }
 
 #[cfg(test)]
+/// `dir` に存在する実ファイル集合と `files`（期待内容）をチェックアウト非破壊で厳密比較する。
+/// 欠落・余剰・ファイル名ケース不一致・1 バイトの差分もすべて `SplitError::StaleGenerated` で拒否する。
+pub(crate) fn verify_generated_dir_fresh(
+    dir: &Path,
+    files: &BTreeMap<String, String>,
+) -> Result<(), SplitError> {
+    // ルートディレクトリ自身がシンボリックリンクでないことを symlink_metadata で検証（scripts/ipc-manifest-hash.mjs と一致）
+    let root_meta = std::fs::symlink_metadata(dir)
+        .map_err(|e| SplitError::StaleGenerated(format!("{}: {e}", dir.display())))?;
+    if root_meta.file_type().is_symlink() || !root_meta.file_type().is_dir() {
+        return Err(SplitError::StaleGenerated(format!(
+            "出力先が通常ディレクトリではありません（シンボリックリンク不可）: {}",
+            dir.display()
+        )));
+    }
+    let entries = std::fs::read_dir(dir)
+        .map_err(|e| SplitError::StaleGenerated(format!("{}: {e}", dir.display())))?;
+    let mut actual_names = BTreeSet::new();
+    for entry in entries {
+        let entry =
+            entry.map_err(|e| SplitError::StaleGenerated(format!("エントリ読取失敗: {e}")))?;
+        let fname = entry.file_name();
+        let Some(name) = fname.to_str() else {
+            return Err(SplitError::StaleGenerated(format!(
+                "非 UTF-8 ファイル名が含まれています: {:?}",
+                fname
+            )));
+        };
+        let ft = entry
+            .file_type()
+            .map_err(|e| SplitError::StaleGenerated(format!("{name}: {e}")))?;
+        if ft.is_symlink() || !ft.is_file() {
+            return Err(SplitError::StaleGenerated(format!(
+                "想定外の非通常ファイル（またはシンボリックリンク）が存在します: {name}"
+            )));
+        }
+        if name.starts_with('.') {
+            return Err(SplitError::StaleGenerated(format!(
+                "想定外の隠しファイルが存在します: {name}"
+            )));
+        }
+        actual_names.insert(name.to_string());
+    }
+
+    let expected_names: BTreeSet<String> = files.keys().cloned().collect();
+    let missing: Vec<&String> = expected_names.difference(&actual_names).collect();
+    let extra: Vec<&String> = actual_names.difference(&expected_names).collect();
+    if !missing.is_empty() || !extra.is_empty() {
+        return Err(SplitError::StaleGenerated(format!(
+            "ファイル集合が一致しません（欠落: {missing:?}, 余剰: {extra:?}）"
+        )));
+    }
+
+    let mut diff_files = Vec::new();
+    for (name, expected_body) in files {
+        let actual_body = std::fs::read_to_string(dir.join(name))
+            .map_err(|e| SplitError::StaleGenerated(format!("{name} 読取失敗: {e}")))?;
+        if actual_body != *expected_body {
+            diff_files.push(name.as_str());
+        }
+    }
+    if !diff_files.is_empty() {
+        return Err(SplitError::StaleGenerated(format!(
+            "内容が古いファイルがあります: {diff_files:?}"
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -875,5 +951,52 @@ export type ImportResultDto = { imported: number };
                 .unwrap(),
             mtime_a
         );
+    }
+
+    #[test]
+    fn verify_generated_dir_fresh_detects_missing_extra_and_modified_without_mutating() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut expected = BTreeMap::new();
+        expected.insert(
+            "common.ts".to_string(),
+            "export type A = number;\n".to_string(),
+        );
+        expected.insert("bench.ts".to_string(), "export const x = 1;\n".to_string());
+
+        write_generated_dir(dir.path(), &expected).unwrap();
+        verify_generated_dir_fresh(dir.path(), &expected).unwrap();
+
+        // 内容改変を検出し、チェックアウトは書き換えない
+        std::fs::write(dir.path().join("bench.ts"), "export const x = 2;\n").unwrap();
+        let err = verify_generated_dir_fresh(dir.path(), &expected).unwrap_err();
+        assert!(err.to_string().contains("bench.ts"));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("bench.ts")).unwrap(),
+            "export const x = 2;\n"
+        );
+
+        // 余剰ファイルを検出
+        std::fs::write(dir.path().join("bench.ts"), "export const x = 1;\n").unwrap();
+        std::fs::write(dir.path().join("extra.ts"), "// stray\n").unwrap();
+        let err = verify_generated_dir_fresh(dir.path(), &expected).unwrap_err();
+        assert!(err.to_string().contains("extra.ts"));
+        std::fs::remove_file(dir.path().join("extra.ts")).unwrap();
+
+        // 隠しファイル・隠しシンボリックリンク・ルートシンボリックリンクも ipc-manifest-hash.mjs と同じく拒否
+        std::fs::write(dir.path().join(".hidden.ts"), "// hidden\n").unwrap();
+        let err = verify_generated_dir_fresh(dir.path(), &expected).unwrap_err();
+        assert!(err.to_string().contains(".hidden.ts"));
+        std::fs::remove_file(dir.path().join(".hidden.ts")).unwrap();
+
+        let link_parent = tempfile::tempdir().unwrap();
+        let sym_root = link_parent.path().join("gen-link");
+        std::os::unix::fs::symlink(dir.path(), &sym_root).unwrap();
+        let err = verify_generated_dir_fresh(&sym_root, &expected).unwrap_err();
+        assert!(err.to_string().contains("シンボリックリンク"));
+
+        // 予約モジュール名（common / events / constants / editConstants / runtime）はコマンドドメイン禁止
+        for reserved in ["common", "constants", "editConstants", "events", "runtime"] {
+            assert!(!domains::is_valid_command_domain(reserved), "{reserved}");
+        }
     }
 }

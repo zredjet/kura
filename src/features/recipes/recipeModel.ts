@@ -6,7 +6,7 @@
  *   全体を素材の試聴のループに結ぶか、始め・終わりを別々に秒に結ぶ。
  */
 
-import { ja } from '../../i18n/ja';
+import { recipes, saveRecipe } from '../../i18n/ja/workflows/recipes';
 import type { RangePart, SettingKey, Source as BindSource, TimeAnchor } from '../../ipc/recipes';
 import type { EditNodeDto, JsonValue, OpDescriptor, PortRef } from '../../ipc/edit';
 import { EDIT_CATALOG } from '../../ipc/editConstants';
@@ -30,7 +30,7 @@ import {
 
 export { DEFAULT_AUDIO_TRIM_PRE_STEP, formatLabel, outputFormat, recipeMedia, type RecipeMedia };
 
-const t = ja.recipes;
+const t = recipes;
 
 /** 文書のノードの、画面に必要な部分。 */
 export interface RecipeNodeLike {
@@ -63,8 +63,8 @@ export function sourceLabel(from: BindSource): string {
 
 /** 区間の片方の言い方。 */
 function partLabel(part: RangePart | null | undefined): string {
-  if (part === 'start') return ` · ${ja.saveRecipe.rangeStart}`;
-  if (part === 'end') return ` · ${ja.saveRecipe.rangeEnd}`;
+  if (part === 'start') return ` · ${saveRecipe.rangeStart}`;
+  if (part === 'end') return ` · ${saveRecipe.rangeEnd}`;
   return '';
 }
 

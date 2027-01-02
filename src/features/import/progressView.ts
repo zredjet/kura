@@ -1,11 +1,12 @@
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
+import { exporting, savingJob } from '../../i18n/ja/workflows/export';
 import { parseExportResult } from '../../ipc/export';
 import { parseImportResult } from '../../ipc/import';
 import type { JobProgress } from '../../ipc/jobs';
 import { formatCount } from '../../lib/format';
 import type { SaveJob } from '../../stores/jobsStore';
 
-const t = ja.progress;
+const t = jaApp.progress;
 
 export type ProgressAction = 'pause' | 'resume' | 'cancel' | 'close' | 'reveal' | 'result';
 
@@ -95,7 +96,7 @@ export function progressView(job: JobProgress): ProgressView {
  * 間も止められる（待ちのジョブは一時停止の指示でそのまま一時停止になる）。
  */
 export function saveProgressView(job: SaveJob): ProgressView {
-  const s = ja.savingJob;
+  const s = savingJob;
   const name = (job.mode === 'saveAs' ? job.newTitle : null) ?? job.itemTitle ?? s.unnamed;
   const revert = job.mode === 'revert';
   switch (job.state) {
@@ -128,7 +129,7 @@ export function saveProgressView(job: SaveJob): ProgressView {
 
 /** 書き出しのジョブ。終わったら「Finder で表示」。 */
 function exportView(job: JobProgress): ProgressView {
-  const e = ja.exporting;
+  const e = exporting;
   const result = parseExportResult(job.resultJson);
   switch (job.state) {
     case 'queued':

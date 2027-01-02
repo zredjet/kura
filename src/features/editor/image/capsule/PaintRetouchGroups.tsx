@@ -3,7 +3,7 @@ import { MinusIcon } from '../../../../components/icons/MinusIcon';
 import { PlusIcon } from '../../../../components/icons/PlusIcon';
 import { Segmented } from '../../../../components/Segmented/Segmented';
 import { Switch } from '../../../../components/Switch/Switch';
-import { ja } from '../../../../i18n/ja';
+import { editor } from '../../../../i18n/ja/editor';
 import { formatCount } from '../../../../lib/format';
 import editorStyles from '../../Editor.module.css';
 import styles from '../ToolCapsule.module.css';
@@ -30,7 +30,7 @@ import {
 } from '../toolStore';
 import { CompactColorSwatch, NumberField } from './CapsulePrimitives';
 
-const t = ja.editor;
+const t = editor;
 
 /** ブラシの形・大きさ・ピクセルパーフェクト（ペン・消しゴム）。 */
 export function BrushGroup() {

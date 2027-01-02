@@ -4,12 +4,12 @@ import { type MenuEntry, openMenuBelow } from '../../components/Menu/menuStore';
 import { CheckIcon } from '../../components/icons/CheckIcon';
 import { ChevronDownIcon } from '../../components/icons/ChevronDownIcon';
 import { Switch } from '../../components/Switch/Switch';
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import type { PlaylistDto, PlaylistPatchDto } from '../../ipc/playlists';
 import { updatePlaylistSettings } from './playlistActions';
 import styles from './PlaylistView.module.css';
 
-const t = ja.playlist;
+const t = jaLibrary.playlist;
 
 /** 選ぶボタン（押すとメニュー）。 */
 export function Choice<T extends string | number>({

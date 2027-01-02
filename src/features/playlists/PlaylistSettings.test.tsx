@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { Menu } from '../../components/Menu/Menu';
 import { useMenuStore } from '../../components/Menu/menuStore';
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import type { PlaylistDto } from '../../ipc/playlists';
 import { updatePlaylistSettings } from './playlistActions';
 import { PlaylistOptions } from './PlaylistSettings';
@@ -12,7 +12,7 @@ vi.mock('./playlistActions', () => ({
   updatePlaylistSettings: vi.fn(async () => true),
 }));
 
-const t = ja.playlist;
+const t = jaLibrary.playlist;
 
 const BASE_PLAYLIST: PlaylistDto = {
   id: 1,

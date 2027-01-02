@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
+import { saveRecipe } from '../../../i18n/ja/workflows/recipes';
 import type { EditMaskViewDto, EditNodeDto, EditSelectionDto, OutputSpec } from '../../../ipc/edit';
 import * as editIpc from '../../../ipc/edit';
 import type { ItemSummaryDto } from '../../../ipc/items';
@@ -133,7 +133,7 @@ vi.mock('./imageStore', async (importOriginal) => {
   };
 });
 
-const t = ja.editor;
+const t = editor;
 
 const SINGLE_VIEW = {
   rev: 3,
@@ -813,11 +813,11 @@ describe('レシピ保存シート・レシピ詳細画面の BackboneUnit 単�
     expect(checkboxes).toHaveLength(2);
     expect(screen.getByText(t.selection.maskedTag)).toBeTruthy();
     // 初期レシピ名は「露出 → 反転」
-    const nameInput = screen.getByLabelText(ja.saveRecipe.name) as HTMLInputElement;
+    const nameInput = screen.getByLabelText(saveRecipe.name) as HTMLInputElement;
     expect(nameInput.value).toBe(`${opName('adjust.exposure')} → ${opName('image.flip')}`);
 
     // 全選択のまま保存すると 5 ノード（1,2,3,4,5）すべてが keep に入る
-    fireEvent.click(screen.getByRole('button', { name: ja.saveRecipe.save }));
+    fireEvent.click(screen.getByRole('button', { name: saveRecipe.save }));
     await act(async () => {
       await Promise.resolve();
     });
@@ -834,7 +834,7 @@ describe('レシピ保存シート・レシピ詳細画面の BackboneUnit 単�
     const checkboxes = screen.getAllByRole('checkbox');
     // 露出のチェックを外す → 反転 (5) のみ残る
     fireEvent.click(checkboxes[0]!);
-    fireEvent.click(screen.getByRole('button', { name: ja.saveRecipe.save }));
+    fireEvent.click(screen.getByRole('button', { name: saveRecipe.save }));
     await act(async () => {
       await Promise.resolve();
     });
@@ -850,7 +850,7 @@ describe('レシピ保存シート・レシピ詳細画面の BackboneUnit 単�
     const pBoxes = screen.getAllByRole('checkbox') as HTMLInputElement[];
     expect(pBoxes[0]?.checked).toBe(true);
     expect(pBoxes[1]?.checked).toBe(false);
-    fireEvent.click(screen.getByRole('button', { name: ja.saveRecipe.save }));
+    fireEvent.click(screen.getByRole('button', { name: saveRecipe.save }));
     await act(async () => {
       await Promise.resolve();
     });

@@ -4,7 +4,7 @@ import { Button } from '../../../components/Button/Button';
 import { Dialog } from '../../../components/Dialog/Dialog';
 import { Segmented } from '../../../components/Segmented/Segmented';
 import { Switch } from '../../../components/Switch/Switch';
-import { ja } from '../../../i18n/ja';
+import { editorAudio } from '../../../i18n/ja/editor/audio';
 import { pickAudioReferenceFile } from '../../../ipc/dialogs';
 import {
   cancelEqMatch,
@@ -27,7 +27,7 @@ import {
 } from './audioStore';
 import { readEq } from './eqModel';
 
-const tm = ja.editor.audio.eqMatch;
+const tm = editorAudio.eqMatch;
 
 type RefSourceTab = 'library' | 'file';
 

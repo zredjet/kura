@@ -2,7 +2,8 @@ import { useEffect } from 'react';
 
 import { type MenuEntry, openMenuBelow } from '../../components/Menu/menuStore';
 import { CheckIcon } from '../../components/icons/CheckIcon';
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
+import { projects as ja_projects } from '../../i18n/ja/workflows/projects';
 import type { ItemSort, SortKey } from '../../ipc/items';
 import { isUnitEntry } from '../../ipc/items';
 import { dateTimeLabel } from '../../lib/dates';
@@ -35,7 +36,7 @@ import { viewTitle } from './viewTitle';
 
 /** 並び順の言い方（「追加日の新しい順」など）。 */
 export function sortLabel(sort: ItemSort): string {
-  return ja.sort.orders[sort.key][sort.desc ? 0 : 1];
+  return jaLibrary.sort.orders[sort.key][sort.desc ? 0 : 1];
 }
 
 const SORT_KEYS: readonly SortKey[] = [
@@ -52,7 +53,7 @@ function sortMenu(anchor: HTMLElement): void {
   const { sort, setSort } = useViewStore.getState();
   const check = (on: boolean) => (on ? <CheckIcon size={12} strokeWidth={2.4} /> : null);
   const entries: MenuEntry[] = SORT_KEYS.map((key) => ({
-    label: ja.sort.keys[key],
+    label: jaLibrary.sort.keys[key],
     icon: check(sort.key === key),
     // 名前は小さい順（A→Z）、それ以外は大きい・新しい順から
     onSelect: () => setSort({ key, desc: key === sort.key ? sort.desc : key !== 'name' }),
@@ -60,12 +61,12 @@ function sortMenu(anchor: HTMLElement): void {
   entries.push('separator');
   for (const desc of [true, false]) {
     entries.push({
-      label: ja.sort.orders[sort.key][desc ? 0 : 1],
+      label: jaLibrary.sort.orders[sort.key][desc ? 0 : 1],
       icon: check(sort.desc === desc),
       onSelect: () => setSort({ ...sort, desc }),
     });
   }
-  openMenuBelow(anchor, ja.sort.label, entries);
+  openMenuBelow(anchor, jaLibrary.sort.label, entries);
 }
 
 /** ライブラリ画面（Main.dc.html）。上にツールバーとフィルタバー、下にグリッドとインスペクタ。 */
@@ -106,26 +107,26 @@ export function LibraryView() {
       : (list?.ids.length ?? 0),
   );
   const sortable = view.kind !== 'random' && view.kind !== 'trash' && view.kind !== 'unit';
-  let subtitle = ja.library.subtitleSorted(count, sortLabel(sort));
+  let subtitle = jaLibrary.library.subtitleSorted(count, sortLabel(sort));
   if (view.kind === 'random') {
-    subtitle = ja.library.subtitleRandom(count);
+    subtitle = jaLibrary.library.subtitleRandom(count);
   } else if (view.kind === 'trash') {
-    subtitle = ja.library.subtitleTrash(count);
+    subtitle = jaLibrary.library.subtitleTrash(count);
   } else if (view.kind === 'unit') {
     const kind = getCachedUnit(view.id)?.kind;
-    subtitle = ja.library.subtitleUnit(
+    subtitle = jaLibrary.library.subtitleUnit(
       count,
-      kind === 'folder' ? ja.unitInspector.folder : ja.unitInspector.set,
+      kind === 'folder' ? jaLibrary.unitInspector.folder : jaLibrary.unitInspector.set,
     );
   } else if (view.kind === 'project') {
     const project = projects.find((p) => p.id === view.id);
     if (project) {
       const state = project.missing
-        ? ja.projects.missing
+        ? ja_projects.missing
         : project.scannedAt === null
-          ? ja.projects.notScanned
-          : ja.projects.scannedAt(dateTimeLabel(project.scannedAt));
-      subtitle = ja.projects.subtitle(count, ja.projects.engines[project.engine], state);
+          ? ja_projects.notScanned
+          : ja_projects.scannedAt(dateTimeLabel(project.scannedAt));
+      subtitle = ja_projects.subtitle(count, ja_projects.engines[project.engine], state);
     }
   }
   const viewProject = view.kind === 'project' ? projects.find((p) => p.id === view.id) : undefined;
@@ -204,7 +205,7 @@ export function LibraryView() {
         query={joinClauses(filter)}
         onOpenSearch={() => openPalette()}
         onClearSearch={() => setFilter([])}
-        sortLabel={sortable ? ja.sort.keys[sort.key] : null}
+        sortLabel={sortable ? jaLibrary.sort.keys[sort.key] : null}
         onSortMenu={sortMenu}
         onStartTriage={view.kind !== 'trash' ? startTriage : null}
         onCompareFonts={canCompareFonts ? compareFonts : null}
@@ -214,11 +215,11 @@ export function LibraryView() {
         viewMenu={
           viewProject
             ? {
-                label: ja.projects.menuButton,
+                label: ja_projects.menuButton,
                 open: (anchor) =>
                   openMenuBelow(
                     anchor,
-                    ja.projects.label(viewProject.name),
+                    ja_projects.label(viewProject.name),
                     projectMenu(viewProject, () => void renameProjectWithPrompt(viewProject)),
                   ),
               }

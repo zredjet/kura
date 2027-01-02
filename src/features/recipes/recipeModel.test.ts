@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { ja } from '../../i18n/ja';
+import { editorCore } from '../../i18n/ja/editor/core';
+import { recipes } from '../../i18n/ja/workflows/recipes';
 import { opName } from '../editor/opsCatalog';
 import {
   bindingsFrom,
@@ -75,7 +76,7 @@ describe('recipeModel', () => {
     expect(rows[0]?.summary).not.toBe('');
     expect(rows[2]?.enabled).toBe(false);
     expect(rows[1]?.bound).toHaveLength(1);
-    expect(rows[1]?.bound[0]).toContain(ja.recipes.from.grid);
+    expect(rows[1]?.bound[0]).toContain(recipes.from.grid);
     expect(rows[0]?.bound).toEqual([]);
   });
 
@@ -99,7 +100,7 @@ describe('recipeModel', () => {
     expect(recipeMedia([eq.op])).toBe('audio');
     const rows = recipeRows([eq], []);
     expect(rows[0]?.name).toBe(opName('audio.eq'));
-    expect(rows[0]?.summary).toContain(ja.editor.bandCount('3'));
+    expect(rows[0]?.summary).toContain(editorCore.bandCount('3'));
     // バンドの列は結び付けない（元によらない）
     expect(bindSlots([eq], [7])).toEqual([]);
   });
@@ -120,10 +121,8 @@ describe('recipeModel', () => {
     expect(parseSeconds('')).toBeNull();
     expect(parseSeconds('-1')).toBeNull();
     expect(parseSeconds('abc')).toBeNull();
-    expect(sourceLabel({ type: 'time', ms: 2000, anchor: 'end' })).toBe(
-      ja.recipes.from.timeEnd('2'),
-    );
-    expect(sourceLabel({ type: 'setting', key: 'pivot' })).toBe(ja.recipes.from.pivot);
+    expect(sourceLabel({ type: 'time', ms: 2000, anchor: 'end' })).toBe(recipes.from.timeEnd('2'));
+    expect(sourceLabel({ type: 'setting', key: 'pivot' })).toBe(recipes.from.pivot);
   });
 
   it('結び付けの欄：含めた操作の結べる引数だけ。区間は全体と始め・終わり', () => {

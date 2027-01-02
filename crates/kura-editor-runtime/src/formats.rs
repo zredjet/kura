@@ -26,7 +26,6 @@ use kura_engine::{EngineError, Shape};
 
 use super::{Editor, EditorEnv, EditorError, State, editor_of};
 use kura_core::edit::save::{FormatProblem, save_format, writable_formats};
-use kura_core::edit::versions;
 use kura_core::import::{MediaKind, format_id};
 
 /// 形式 1 つ（形式の表の行）。
@@ -71,9 +70,8 @@ pub fn formats(env: &EditorEnv<'_>, session: &str) -> Result<EditFormats, Editor
     // 組は状態のロックの外で取る（最初に使うときは ffmpeg を探して問い合わせる）
     let codecs = env.engine.codecs();
     let source = env
-        .library
-        .db()
-        .read(|c| versions::original(c, editor.item_id))?
+        .storage
+        .version_original(editor.item_id)?
         .and_then(|o| format_id(&o.ext))
         .ok_or_else(|| EditorError::Failed("元の形式を読めません".into()))?;
     let (choice, shape) = {

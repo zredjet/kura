@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import type { AnimDto } from '../../ipc/asset';
 import { animUrl } from '../../ipc/media';
 import type { Cell } from '../../lib/asset/timeline';
@@ -14,7 +14,7 @@ import {
   stripSource,
 } from './AnimPlayer';
 
-const t = ja.asset;
+const t = jaLibrary.asset;
 
 /** ダミーの時計：advance で時刻を進め、待っている描く時刻を 1 回分回す。 */
 function fakeClock() {

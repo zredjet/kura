@@ -1,7 +1,7 @@
 import { act, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
 import { receiveUpgrade, settleUpgrade, UPGRADE_NOTICE_MS } from '../../stores/upgradeStore';
 import { LibraryUpgrade } from './LibraryUpgrade';
 
@@ -35,7 +35,7 @@ describe('ライブラリの更新の表示', () => {
     expect(screen.queryByRole('status')).toBeNull();
 
     act(() => vi.advanceTimersByTime(UPGRADE_NOTICE_MS));
-    expect(screen.getByRole('status')).toHaveTextContent(ja.libraryOpen.upgrading);
+    expect(screen.getByRole('status')).toHaveTextContent(jaApp.libraryOpen.upgrading);
     // 割合は分からないので、値のある進捗バーにしない（溝だけ）
     expect(screen.queryByRole('progressbar')).toBeNull();
 

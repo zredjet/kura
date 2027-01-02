@@ -1,5 +1,6 @@
 import type { EditNodeDto } from '../../../../ipc/edit';
 import type { ParamFieldOverrides } from '../../OpsPanel';
+import { hasCustomOpBody, opUiPresentation } from '../../opPresentation';
 import { ChannelMixerEditor } from './ChannelMixerEditor';
 import { ColorBalanceEditor } from './ColorBalanceEditor';
 import { CurvesEditor } from './CurvesEditor';
@@ -7,38 +8,28 @@ import { LevelsEditor } from './LevelsEditor';
 import { RotateEditor } from './RotateEditor';
 import { WhiteBalanceEditor } from './WhiteBalanceEditor';
 
-/** 専用調整・回転部品を持つ操作 ID の集合。 */
-const CUSTOM_IMAGE_OPS: ReadonlySet<string> = new Set([
-  'adjust.curves',
-  'adjust.levels',
-  'adjust.color_balance',
-  'adjust.channel_mixer',
-  'adjust.white_balance',
-  'image.rotate',
-]);
-
-/** この操作に専用部品があるか（OpsPanel が汎用 `ParamFields` の代わりに差し込む判定用）。 */
+/** この操作に専用部品があるか（OpsPanel が汎用 `ParamFields` の代わりに差し込む判定用。`opPresentation.ts` 単一ソース）。 */
 export function hasImageCustomBody(op: string): boolean {
-  return CUSTOM_IMAGE_OPS.has(op);
+  return hasCustomOpBody(op);
 }
 
-/** 6 種の専用調整・回転部品の振り分け（M19 段 7）。 */
+/** 6 種の専用調整・回転部品の振り分け（M19 段 7・ADR-304）。 */
 export function ImageOpBody({ node }: { node: EditNodeDto }) {
-  switch (node.op) {
-    case 'adjust.curves':
+  const pres = opUiPresentation(node.op);
+  if (pres.body.kind !== 'custom') return null;
+  switch (pres.body.panelId) {
+    case 'curves':
       return <CurvesEditor node={node} />;
-    case 'adjust.levels':
+    case 'levels':
       return <LevelsEditor node={node} />;
-    case 'adjust.color_balance':
+    case 'colorBalance':
       return <ColorBalanceEditor node={node} />;
-    case 'adjust.channel_mixer':
+    case 'channelMixer':
       return <ChannelMixerEditor node={node} />;
-    case 'adjust.white_balance':
+    case 'whiteBalance':
       return <WhiteBalanceEditor node={node} />;
-    case 'image.rotate':
+    case 'rotate':
       return <RotateEditor node={node} />;
-    default:
-      return null;
   }
 }
 

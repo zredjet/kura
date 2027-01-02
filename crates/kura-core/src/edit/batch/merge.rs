@@ -108,17 +108,15 @@ pub(super) fn merge_skip(
     item: i64,
 ) -> std::result::Result<crate::edit::versions::Head, Skip> {
     let not_image = |kind: MediaKind| {
-        Skip::skipped(
-            "Kind",
-            format!(
-                "{} はスプライトシートにできません（画像とアニメだけ）",
-                kind.as_str()
-            ),
-        )
+        let msg = format!(
+            "{} はスプライトシートにできません（画像とアニメだけ）",
+            kind.as_str()
+        );
+        Skip::skipped("Kind", msg)
     };
-    let head = match super::skip_rules_with(engine, db, item, false, false) {
+    let policy = super::super::batch_plan::BatchSkipPolicy::for_merge();
+    let head = match super::skip_rules_policy(engine, db, item, policy) {
         Ok(head) => head,
-        // 画像と音声でない（一括の言葉）は、N → 1 の言葉にする
         Err(skip) if skip.code == "Kind" => {
             let kind = db
                 .read(|c| crate::edit::versions::head(c, item))
@@ -312,7 +310,8 @@ impl BatchHandler {
         std::thread::scope(|s| {
             s.spawn(|| {
                 while !finished.load(Ordering::Acquire) {
-                    if observe(ctx, None) == Some(Stop::Yield) {
+                    if !yielding.load(Ordering::Acquire) && observe(ctx, None) == Some(Stop::Yield)
+                    {
                         yielding.store(true, Ordering::Release);
                     }
                     std::thread::sleep(std::time::Duration::from_millis(50));
@@ -350,11 +349,12 @@ impl BatchHandler {
                 Stop::Yield => Ok(JobEnd::Yield),
             }
         };
-        let now_stopped = || stopped(observe(ctx, None).unwrap_or(Stop::Paused));
+        let latched = || yielding.load(Ordering::Acquire).then_some(Stop::Yield);
+        let now_stopped = || stopped(observe(ctx, latched()).unwrap_or(Stop::Paused));
         // 1・2. スキップする・今の内容の形を読む（順に）
         let mut pieces: Vec<Piece> = Vec::new();
         for (k, (ord, item)) in rows.into_iter().enumerate() {
-            if let Some(stop) = observe(ctx, None) {
+            if let Some(stop) = observe(ctx, latched()) {
                 return stopped(stop);
             }
             ctx.progress(
@@ -448,7 +448,7 @@ impl BatchHandler {
         let mut used: Vec<(Piece, Value)> = Vec::new();
         let n = pieces.len();
         for (k, piece) in pieces.into_iter().enumerate() {
-            if let Some(stop) = observe(ctx, None) {
+            if let Some(stop) = observe(ctx, latched()) {
                 return stopped(stop);
             }
             ctx.progress(
@@ -500,7 +500,7 @@ impl BatchHandler {
         if used.is_empty() {
             return self.merge_done(ctx, &[]);
         }
-        if let Some(stop) = observe(ctx, None) {
+        if let Some(stop) = observe(ctx, latched()) {
             return stopped(stop);
         }
         // 4. 描いて書く

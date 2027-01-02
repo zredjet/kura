@@ -1,8 +1,8 @@
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
 import type { IntegrityDto } from '../../ipc/library';
 import { formatCount } from '../../lib/format';
 
-const t = ja.settings;
+const t = jaApp.settings;
 
 /**
  * 整合性チェックの結果の一行（設定のライブラリ）。ファイルがない項目・DB にないファイル・どの項目も使っていない

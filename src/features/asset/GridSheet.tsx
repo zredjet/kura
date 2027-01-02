@@ -2,7 +2,8 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 
 import { Button } from '../../components/Button/Button';
 import { Dialog } from '../../components/Dialog/Dialog';
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
+import { jaLibrary } from '../../i18n/ja/library';
 import { type AssetDto, type AssetGridDto, setAssetSettings } from '../../ipc/asset';
 import { fileUrl } from '../../ipc/media';
 import { type Cell, gridCells, MAX_FRAMES } from '../../lib/asset/timeline';
@@ -12,7 +13,7 @@ import { useThemeStore } from '../../stores/themeStore';
 import { AnimPlayer, type AnimClock, type DrawFrame, gridSource, loadImage } from './AnimPlayer';
 import styles from './Asset.module.css';
 
-const t = ja.asset;
+const t = jaLibrary.asset;
 
 /** プレビューの枠の高さ（CSS px）。 */
 const PREVIEW_HEIGHT = 160;
@@ -351,7 +352,7 @@ export function GridSheet({
         )}
         <span className={styles.spacer} />
         <Button size="sm" onClick={onClose}>
-          {ja.common.cancel}
+          {jaApp.common.cancel}
         </Button>
         <Button
           size="sm"
@@ -359,7 +360,7 @@ export function GridSheet({
           disabled={saving || !parsed || checked.error !== null}
           onClick={() => parsed && save({ grid: { set: parsed.grid }, frameMs: parsed.frameMs })}
         >
-          {ja.common.save}
+          {jaApp.common.save}
         </Button>
       </div>
     </Dialog>

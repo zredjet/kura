@@ -1,4 +1,4 @@
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
 import { useUpgradeStore } from '../../stores/upgradeStore';
 import styles from './LibraryUpgrade.module.css';
 
@@ -15,7 +15,7 @@ export function LibraryUpgrade() {
   return (
     <div className={styles.layer} data-tauri-drag-region>
       <div className={styles.box} role="status">
-        <p className={styles.text}>{ja.libraryOpen.upgrading}</p>
+        <p className={styles.text}>{jaApp.libraryOpen.upgrading}</p>
         <div className={styles.track} aria-hidden="true" />
       </div>
     </div>

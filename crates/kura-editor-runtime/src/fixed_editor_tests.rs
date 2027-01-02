@@ -106,7 +106,7 @@ fn s29_editor_fixed_pool_end_to_end() {
     let (c, hash_c) = add_item(&env.lib, &p3_bytes, "png", "広色域P3スタンプ");
 
     let eenv = EditorEnv {
-        library: &env.lib,
+        storage: env.lib.editor_storage(),
         jobs: &env.jobs,
         engine: &env.engine,
     };
@@ -318,7 +318,7 @@ fn s29_editor_fixed_pool_undo_prune_color_space_budget_and_audio_guards() {
         let (_p2, hash_p2) = add_item(&env.lib, &p3_2, "png", "P3スタンプ2");
 
         let eenv = EditorEnv {
-            library: &env.lib,
+            storage: env.lib.editor_storage(),
             jobs: &env.jobs,
             engine: &env.engine,
         };
@@ -490,7 +490,7 @@ fn s29_editor_fixed_pool_undo_prune_color_space_budget_and_audio_guards() {
         let big_png = png_sized(1024, 1024, 151);
         let (_, hash_big) = add_item(&env.lib, &big_png, "png", "巨大スタンプ");
         let eenv = EditorEnv {
-            library: &env.lib,
+            storage: env.lib.editor_storage(),
             jobs: &env.jobs,
             engine: &env.engine,
         };
@@ -562,7 +562,7 @@ fn s29_editor_fixed_pool_undo_prune_color_space_budget_and_audio_guards() {
             })
             .unwrap();
         let eenv = EditorEnv {
-            library: &env.lib,
+            storage: env.lib.editor_storage(),
             jobs: &env.jobs,
             engine: &env.engine,
         };

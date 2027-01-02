@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 
 import { ChevronDownIcon } from '../../../components/icons/ChevronDownIcon';
 import { CloseIcon } from '../../../components/icons/CloseIcon';
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
 import type { EditRotateCanvasDto, EditWarpFilterDto } from '../../../ipc/edit';
 import { isImeKey } from '../../../lib/ime';
 import editorStyles from '../Editor.module.css';
@@ -17,7 +17,7 @@ import {
 } from './imageStore';
 import { WARP_FILTERS } from './toolStore';
 
-const t = ja.editor;
+const t = editor;
 const POP_W = 296;
 const POP_GAP = 8;
 const EDGE_GAP = 8;

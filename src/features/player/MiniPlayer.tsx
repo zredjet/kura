@@ -8,14 +8,14 @@ import { PauseIcon } from '../../components/icons/PauseIcon';
 import { PlayIcon } from '../../components/icons/PlayIcon';
 import { SkipBackIcon } from '../../components/icons/SkipBackIcon';
 import { SkipForwardIcon } from '../../components/icons/SkipForwardIcon';
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import { hasDuration, kindLabel } from '../../ipc/kinds';
 import { formatCount, formatDuration } from '../../lib/format';
 import { closePlayer, playerController } from './playerActions';
 import { usePlayerStore } from './playerStore';
 import styles from './MiniPlayer.module.css';
 
-const t = ja.player;
+const t = jaLibrary.player;
 
 /** 表紙の大きさ（MiniPlayer.module.css の `.art`。市松模様は敷かない大きさ）。 */
 const ART_BOX = { w: 40, h: 40 };

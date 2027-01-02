@@ -3,7 +3,9 @@ import { useEffect, useId, useMemo, useState } from 'react';
 import { Button } from '../../components/Button/Button';
 import { openMenuBelow } from '../../components/Menu/menuStore';
 import { MoreIcon } from '../../components/icons/MoreIcon';
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
+import { editor } from '../../i18n/ja/editor';
+import { recipeMenu as ja_recipeMenu, recipes } from '../../i18n/ja/workflows/recipes';
 import { getRecipe, type RecipeDto } from '../../ipc/recipes';
 import { relativeDateTime } from '../../lib/dates';
 import { formatCount } from '../../lib/format';
@@ -20,7 +22,7 @@ import { formatLabel, outputFormat, recipeMedia, recipeRows } from './recipeMode
 import { useRecipeStore } from './recipeStore';
 import styles from './RecipeView.module.css';
 
-const t = ja.recipes;
+const t = recipes;
 
 /** サイドバーの行で名前を変える（サイドバーを隠していれば出してから）。 */
 function renameInSidebar(id: number): void {
@@ -90,7 +92,7 @@ export function RecipeView({ id }: { id: number }) {
     describeRecipe(recipe.id, description)
       .then(() => refreshRecipes())
       .catch((e: unknown) => {
-        notify(ja.common.failed(e instanceof Error ? e.message : String(e)));
+        notify(jaApp.common.failed(e instanceof Error ? e.message : String(e)));
         setDescription(recipe.description);
       });
   };
@@ -125,12 +127,12 @@ export function RecipeView({ id }: { id: number }) {
             <button
               type="button"
               className={styles.more}
-              aria-label={ja.recipeMenu.label(recipe.name)}
+              aria-label={ja_recipeMenu.label(recipe.name)}
               aria-haspopup="menu"
               onClick={(e) =>
                 openMenuBelow(
                   e.currentTarget,
-                  ja.recipeMenu.label(recipe.name),
+                  ja_recipeMenu.label(recipe.name),
                   recipeMenu(summary, () => renameInSidebar(recipe.id)),
                 )
               }
@@ -185,9 +187,7 @@ export function RecipeView({ id }: { id: number }) {
               <span className={styles.opBody}>
                 <span className={styles.opLine}>
                   <span className={styles.opName}>{row.name}</span>
-                  {row.masked && (
-                    <span className={styles.badge}>{ja.editor.selection.maskedTag}</span>
-                  )}
+                  {row.masked && <span className={styles.badge}>{editor.selection.maskedTag}</span>}
                   {row.summary && <span className={styles.opSummary}>{row.summary}</span>}
                   {!row.enabled && <span className={styles.badge}>{t.disabled}</span>}
                 </span>

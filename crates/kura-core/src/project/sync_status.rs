@@ -25,57 +25,15 @@ use crate::time::now_ms;
 /// 読み込み・ハッシュ計算のチャンクサイズ（64 KiB）。
 const HASH_CHUNK_BYTES: usize = 64 * 1024;
 
-/// Unix `O_NOFOLLOW` フラグ（OS・アーキテクチャごとに定数が異なる）。
-#[cfg(any(
-    target_os = "macos",
-    target_os = "freebsd",
-    target_os = "openbsd",
-    target_os = "netbsd",
-    target_os = "ios"
-))]
-pub const O_NOFOLLOW: i32 = 0x0100;
-
-#[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
-pub const O_NOFOLLOW: i32 = 0o100_000;
-
-#[cfg(all(
-    target_os = "linux",
-    not(any(target_arch = "aarch64", target_arch = "arm"))
-))]
-pub const O_NOFOLLOW: i32 = 0o400_000;
-
-#[cfg(not(any(
-    target_os = "macos",
-    target_os = "freebsd",
-    target_os = "openbsd",
-    target_os = "netbsd",
-    target_os = "ios",
-    target_os = "linux"
-)))]
-pub const O_NOFOLLOW: i32 = 0;
-
-/// Unix `O_NONBLOCK` フラグ（FIFO 差し替え時の `open()` 無限ブロックを防ぐ）。
-#[cfg(any(
-    target_os = "macos",
-    target_os = "freebsd",
-    target_os = "openbsd",
-    target_os = "netbsd",
-    target_os = "ios"
-))]
-pub const O_NONBLOCK: i32 = 0x0004;
-
-#[cfg(target_os = "linux")]
-pub const O_NONBLOCK: i32 = 0o4000;
-
-#[cfg(not(any(
-    target_os = "macos",
-    target_os = "freebsd",
-    target_os = "openbsd",
-    target_os = "netbsd",
-    target_os = "ios",
-    target_os = "linux"
-)))]
-pub const O_NONBLOCK: i32 = 0;
+pub(crate) use super::import_guard::{
+    BatchImportSourceGuard, ImportSourcePathIndex, ItemsWatermark, candidates_match_target,
+    load_alias_candidates, load_items_watermark,
+};
+#[cfg(test)]
+pub(crate) use super::import_guard::{import_guard_stat_calls, reset_import_guard_stat_calls};
+use kura_fs_os::dirfd::is_case_insensitive_path;
+use kura_fs_os::open_flags::is_eloop;
+pub use kura_fs_os::open_flags::{O_NOFOLLOW, O_NONBLOCK};
 
 /// 同期リンクの所有権種別。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -265,25 +223,6 @@ pub(crate) enum OpenRegular {
     Unreadable(std::io::Error),
 }
 
-fn is_eloop(err: &std::io::Error) -> bool {
-    #[cfg(any(
-        target_os = "macos",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "ios"
-    ))]
-    if err.raw_os_error() == Some(62) {
-        return true;
-    }
-    #[cfg(target_os = "linux")]
-    if err.raw_os_error() == Some(40) {
-        return true;
-    }
-    let _ = err;
-    false
-}
-
 /// プロジェクトルートディレクトリの存在とアクセス可否を厳密に区別する。
 /// - 実際に欠落（`NotFound` / `NotADirectory` / 非ディレクトリ）のみ `Ok(false)`。
 /// - `PermissionDenied` 等の I/O 障害は `Err(CoreError::Io(_))` として返し、全行 `MissingOnDisk` へ誤分類しない。
@@ -403,591 +342,6 @@ pub(crate) fn parse_hash32(bytes: Vec<u8>, label: &str) -> Result<[u8; 32]> {
     bytes
         .try_into()
         .map_err(|_| CoreError::Invalid(format!("{label} のハッシュが 32 バイトではありません")))
-}
-
-/// `items` テーブルの変更検知用ウォーターマーク（書込トランザクション内は FS syscall なしで一致確認する）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ItemsWatermark {
-    pub count: i64,
-    pub max_id: i64,
-    pub max_imported_at: i64,
-}
-
-/// `items` の件数・最大 ID・最新取込時刻をインデックス利用の純 SQL で取得する（FS syscall ゼロ）。
-pub(crate) fn load_items_watermark(conn: &Connection) -> Result<ItemsWatermark> {
-    let (count, max_id, max_imported_at): (i64, i64, i64) = conn
-        .prepare_cached(
-            "SELECT
-               (SELECT COUNT(*) FROM items),
-               COALESCE((SELECT MAX(id) FROM items), 0),
-               COALESCE((SELECT MAX(imported_at) FROM items WHERE trashed_at IS NULL), 0)",
-        )?
-        .query_row([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-    Ok(ItemsWatermark {
-        count,
-        max_id,
-        max_imported_at,
-    })
-}
-
-/// 4,096 件バッチの内側ループ向け O(log N) ウォーターマーク（全件カウントせず PK・index 末尾のみ確認）。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct FastItemsWatermark {
-    pub max_id: i64,
-    pub max_imported_at: i64,
-    pub tail_orig: Option<String>,
-}
-
-pub(crate) fn load_fast_items_watermark(conn: &Connection) -> Result<FastItemsWatermark> {
-    let (max_id, max_imported_at, tail_orig): (i64, i64, Option<String>) = conn
-        .prepare_cached(
-            "SELECT
-               COALESCE((SELECT MAX(id) FROM items), 0),
-               COALESCE((SELECT MAX(imported_at) FROM items WHERE trashed_at IS NULL), 0),
-               (SELECT original_path FROM items ORDER BY id DESC LIMIT 1)",
-        )?
-        .query_row([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-    Ok(FastItemsWatermark {
-        max_id,
-        max_imported_at,
-        tail_orig,
-    })
-}
-
-#[cfg(test)]
-thread_local! {
-    static IMPORT_GUARD_STAT_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(test)]
-pub(crate) fn reset_import_guard_stat_calls() {
-    IMPORT_GUARD_STAT_CALLS.with(|c| c.set(0));
-}
-
-#[cfg(test)]
-pub(crate) fn import_guard_stat_calls() -> usize {
-    IMPORT_GUARD_STAT_CALLS.with(|c| c.get())
-}
-
-fn clean_abs_path(path: &Path) -> PathBuf {
-    use std::path::Component;
-    let mut out = PathBuf::new();
-    for comp in path.components() {
-        match comp {
-            Component::Prefix(p) => out.push(p.as_os_str()),
-            Component::RootDir => out.push(comp.as_os_str()),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::Normal(seg) => out.push(seg),
-        }
-    }
-    out
-}
-
-/// FS syscall を一切呼ばずに正規化パスおよび macOS 既知シンボリックリンク接頭辞（`/var`↔`/private/var` 等）
-/// の文字列バリアントを生成する。
-fn pure_string_path_variants(path: &Path) -> Vec<PathBuf> {
-    let cleaned = clean_abs_path(path);
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    {
-        let mut variants = vec![cleaned.clone()];
-        if let Some(s) = cleaned.to_str() {
-            const PAIRS: [(&str, &str); 3] = [
-                ("/private/var", "/var"),
-                ("/private/tmp", "/tmp"),
-                ("/private/etc", "/etc"),
-            ];
-            for (priv_prefix, short_prefix) in PAIRS {
-                if s == priv_prefix {
-                    variants.push(PathBuf::from(short_prefix));
-                } else if let Some(rest) = s.strip_prefix(&format!("{priv_prefix}/")) {
-                    variants.push(PathBuf::from(format!("{short_prefix}/{rest}")));
-                } else if s == short_prefix {
-                    variants.push(PathBuf::from(priv_prefix));
-                } else if let Some(rest) = s.strip_prefix(&format!("{short_prefix}/")) {
-                    variants.push(PathBuf::from(format!("{priv_prefix}/{rest}")));
-                }
-            }
-        }
-        variants
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
-    {
-        vec![cleaned]
-    }
-}
-
-fn paths_equal_platform(a: &Path, b: &Path) -> bool {
-    let va = pure_string_path_variants(a);
-    let vb = pure_string_path_variants(b);
-    for pa in &va {
-        for pb in &vb {
-            if pa == pb {
-                return true;
-            }
-            #[cfg(any(target_os = "macos", target_os = "ios"))]
-            if let (Some(sa), Some(sb)) = (pa.to_str(), pb.to_str())
-                && sa.to_lowercase() == sb.to_lowercase()
-            {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-/// 対象プロジェクト配下の `items.original_path` のみを純インメモリ文字列照合する O(1) インデックス。
-/// 構築・照合ともに **FS syscall を一切呼ばない**（10 万件ライブラリでも高速・書込ロック内で安全）。
-pub(crate) struct ImportSourcePathIndex {
-    root: PathBuf,
-    root_aliases: Vec<PathBuf>,
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    root_lower_aliases: Vec<String>,
-    exact_paths: HashSet<PathBuf>,
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    lower_paths: HashSet<String>,
-}
-
-impl ImportSourcePathIndex {
-    fn new(root: &Path) -> Self {
-        let cleaned_root = clean_abs_path(root);
-        let root_aliases = pure_string_path_variants(&cleaned_root);
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
-        let root_lower_aliases = root_aliases
-            .iter()
-            .filter_map(|p| p.to_str().map(str::to_lowercase))
-            .collect();
-        Self {
-            root: cleaned_root,
-            root_aliases,
-            #[cfg(any(target_os = "macos", target_os = "ios"))]
-            root_lower_aliases,
-            exact_paths: HashSet::new(),
-            #[cfg(any(target_os = "macos", target_os = "ios"))]
-            lower_paths: HashSet::new(),
-        }
-    }
-
-    fn is_under_root(&self, variant: &Path) -> bool {
-        if self.root_aliases.iter().any(|r| variant.starts_with(r)) {
-            return true;
-        }
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
-        if let Some(s) = variant.to_str() {
-            let lower = s.to_lowercase();
-            for alias in &self.root_lower_aliases {
-                if lower == *alias
-                    || (lower.len() > alias.len()
-                        && lower.starts_with(alias.as_str())
-                        && lower.as_bytes()[alias.len()] == b'/')
-                {
-                    return true;
-                }
-            }
-        }
-        false
-    }
-
-    fn insert_if_relevant(&mut self, raw: &str) {
-        if raw.is_empty() {
-            return;
-        }
-        let variants = pure_string_path_variants(Path::new(raw));
-        if !variants.iter().any(|v| self.is_under_root(v)) {
-            return;
-        }
-        for v in variants {
-            #[cfg(any(target_os = "macos", target_os = "ios"))]
-            if let Some(s) = v.to_str() {
-                self.lower_paths.insert(s.to_lowercase());
-            }
-            self.exact_paths.insert(v);
-        }
-    }
-
-    /// `items.original_path` から `root` 配下に該当する文字列だけを O(1) 照合セットへ読み込む（FS syscall ゼロ）。
-    pub(crate) fn load_for_root(conn: &Connection, root: &Path) -> Result<Self> {
-        let mut idx = Self::new(root);
-        let mut stmt = conn.prepare_cached(
-            "SELECT original_path
-               FROM items
-              WHERE original_path IS NOT NULL AND original_path != ''",
-        )?;
-        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
-        for row in rows {
-            idx.insert_if_relevant(&row?);
-        }
-        Ok(idx)
-    }
-
-    /// プロジェクト相対パス `rel_path` が純文字列照合で取り込み元と一致するか（O(1)、FS syscall ゼロ）。
-    pub(crate) fn matches_rel(&self, rel_path: &str) -> bool {
-        let abs = rel_path
-            .split('/')
-            .fold(self.root.clone(), |p, seg| p.join(seg));
-        self.matches_abs(&abs)
-    }
-
-    pub(crate) fn matches_abs(&self, abs: &Path) -> bool {
-        for v in pure_string_path_variants(abs) {
-            if self.exact_paths.contains(&v) {
-                return true;
-            }
-            #[cfg(any(target_os = "macos", target_os = "ios"))]
-            if let Some(s) = v.to_str()
-                && self.lower_paths.contains(&s.to_lowercase())
-            {
-                return true;
-            }
-        }
-        false
-    }
-}
-
-/// 対象ファイルの `size_bytes`（`idx_items_size` インデックス利用）および対象 `item_id`（主キー利用）で
-/// `(dev, ino)` / シンボリックリンク別名照合が必要な少数の `items.original_path` 候補だけを SQL で抽出する。
-/// 10 万件ライブラリでもサイズ一致・対象 ID の数行だけを返し、FS syscall は一切呼ばない。
-pub(crate) fn load_alias_candidates(
-    conn: &Connection,
-    sizes: &[i64],
-    item_ids: &[i64],
-) -> Result<Vec<String>> {
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-
-    if !sizes.is_empty() {
-        let mut seen_sizes = HashSet::with_capacity(sizes.len());
-        let mut stmt = conn.prepare_cached(
-            "SELECT DISTINCT original_path
-               FROM items
-              WHERE size_bytes = ?1
-                AND original_path IS NOT NULL
-                AND original_path != ''",
-        )?;
-        for &size in sizes {
-            if !seen_sizes.insert(size) {
-                continue;
-            }
-            let rows = stmt.query_map([size], |r| r.get::<_, String>(0))?;
-            for row in rows {
-                let p = row?;
-                if seen.insert(p.clone()) {
-                    out.push(p);
-                }
-            }
-        }
-    }
-
-    if !item_ids.is_empty() {
-        let mut seen_ids = HashSet::with_capacity(item_ids.len());
-        let mut stmt = conn.prepare_cached(
-            "SELECT original_path
-               FROM items
-              WHERE id = ?1
-                AND original_path IS NOT NULL
-                AND original_path != ''",
-        )?;
-        for &id in item_ids {
-            if !seen_ids.insert(id) {
-                continue;
-            }
-            if let Some(p) = stmt.query_row([id], |r| r.get::<_, String>(0)).optional()?
-                && seen.insert(p.clone())
-            {
-                out.push(p);
-            }
-        }
-    }
-
-    Ok(out)
-}
-
-/// 候補 `original_path` 1 件の実体 `(dev, ino)` と正規化パス（DB 書込ロック外でのみ取得する）。
-#[derive(Debug, Clone, Default)]
-pub(crate) struct CandidateStat {
-    dev_inos: Vec<(u64, u64)>,
-    canon_paths: Vec<PathBuf>,
-}
-
-impl CandidateStat {
-    pub(crate) fn matches(
-        &self,
-        root: &Path,
-        rel_path: &str,
-        target_dev_ino: Option<(u64, u64)>,
-    ) -> bool {
-        if let Some(id) = target_dev_ino
-            && self.dev_inos.contains(&id)
-        {
-            return true;
-        }
-        let target_abs = rel_path
-            .split('/')
-            .fold(clean_abs_path(root), |p, seg| p.join(seg));
-        self.canon_paths
-            .iter()
-            .any(|cp| paths_equal_platform(cp, &target_abs))
-    }
-}
-
-/// DB 書込ロックの**外**で、SQL で絞り込んだ少数の `original_path` 候補だけを `stat` する。
-pub(crate) fn stat_candidate_path(raw: &str) -> CandidateStat {
-    #[cfg(test)]
-    IMPORT_GUARD_STAT_CALLS.with(|c| c.set(c.get().saturating_add(1)));
-
-    let mut out = CandidateStat::default();
-    if raw.is_empty() {
-        return out;
-    }
-    let p = Path::new(raw);
-    if let Ok(meta) = std::fs::metadata(p) {
-        out.dev_inos.push((meta.dev(), meta.ino()));
-        if let Ok(canon) = std::fs::canonicalize(p) {
-            out.canon_paths.push(canon);
-        }
-    }
-    if let Ok(smeta) = std::fs::symlink_metadata(p) {
-        let id = (smeta.dev(), smeta.ino());
-        if !out.dev_inos.contains(&id) {
-            out.dev_inos.push(id);
-        }
-    }
-    if let (Some(parent), Some(name)) = (p.parent(), p.file_name())
-        && let Ok(canon_parent) = std::fs::canonicalize(parent)
-    {
-        let joined = canon_parent.join(name);
-        if !out.canon_paths.contains(&joined) {
-            out.canon_paths.push(joined);
-        }
-    }
-    out
-}
-
-/// 絞り込んだ候補群（`candidates`）のうち、いずれかが対象ファイルの実体 `(dev, ino)` または正規化パスと一致するか。
-/// 必ず DB 書込ロック外で呼び出すこと。
-pub(crate) fn candidates_match_target(
-    candidates: &[String],
-    root: &Path,
-    rel_path: &str,
-    target_dev_ino: Option<(u64, u64)>,
-    stat_cache: &mut HashMap<String, CandidateStat>,
-    is_canceled: &dyn Fn() -> bool,
-) -> Result<bool> {
-    for (idx, cand) in candidates.iter().enumerate() {
-        if idx % 64 == 0 && is_canceled() {
-            return Err(CoreError::Canceled);
-        }
-        let st = stat_cache
-            .entry(cand.clone())
-            .or_insert_with(|| stat_candidate_path(cand));
-        if st.matches(root, rel_path, target_dev_ino) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-/// 4,096 件規模の再同期バッチ全体で使い回す取り込み元保護ガード（必ず DB 書込ロック外で使う）。
-/// - ① 純インメモリ文字列照合（`ImportSourcePathIndex`、FS syscall ゼロ）を O(1) で判定し、
-/// - ② `(dev, ino)` / シンボリックリンク別名照合が必要な場合のみ `size_bytes` / `item_id` で SQL 絞り込みして
-///   該当数行だけを `stat`（＋キャッシュ）する。
-/// - バッチ途中の並行取り込みは O(log N) の `FastItemsWatermark` で検知して差分反映する。
-pub(crate) struct BatchImportSourceGuard {
-    root: PathBuf,
-    watermark: FastItemsWatermark,
-    path_index: ImportSourcePathIndex,
-    size_candidates: HashMap<i64, Vec<String>>,
-    item_candidates: HashMap<i64, Option<String>>,
-    stat_cache: HashMap<String, CandidateStat>,
-}
-
-impl BatchImportSourceGuard {
-    pub(crate) fn load(db: &Db, root: &Path) -> Result<Self> {
-        let root_buf = clean_abs_path(root);
-        let root_for_read = root_buf.clone();
-        let (watermark, path_index) = db.read(move |conn| {
-            let wm = load_fast_items_watermark(conn)?;
-            let idx = ImportSourcePathIndex::load_for_root(conn, &root_for_read)?;
-            Ok((wm, idx))
-        })?;
-        Ok(Self {
-            root: root_buf,
-            watermark,
-            path_index,
-            size_candidates: HashMap::new(),
-            item_candidates: HashMap::new(),
-            stat_cache: HashMap::new(),
-        })
-    }
-
-    fn refresh_if_changed(&mut self, db: &Db) -> Result<()> {
-        let now_wm = db.read(load_fast_items_watermark)?;
-        if now_wm == self.watermark {
-            return Ok(());
-        }
-        if now_wm.max_id > self.watermark.max_id
-            && now_wm.max_imported_at >= self.watermark.max_imported_at
-        {
-            let prev_max = self.watermark.max_id;
-            let new_paths = db.read(move |conn| {
-                let mut stmt = conn.prepare_cached(
-                    "SELECT original_path
-                       FROM items
-                      WHERE id > ?1
-                        AND original_path IS NOT NULL
-                        AND original_path != ''",
-                )?;
-                let rows = stmt.query_map([prev_max], |r| r.get::<_, String>(0))?;
-                let mut out = Vec::new();
-                for row in rows {
-                    out.push(row?);
-                }
-                Ok(out)
-            })?;
-            for p in &new_paths {
-                self.path_index.insert_if_relevant(p);
-            }
-            self.size_candidates.clear();
-            self.item_candidates.clear();
-            self.watermark = now_wm;
-        } else {
-            let root_for_read = self.root.clone();
-            let idx =
-                db.read(move |conn| ImportSourcePathIndex::load_for_root(conn, &root_for_read))?;
-            self.path_index = idx;
-            self.size_candidates.clear();
-            self.item_candidates.clear();
-            self.stat_cache.clear();
-            self.watermark = now_wm;
-        }
-        Ok(())
-    }
-
-    /// 対象 1 件が取り込み元（`items.original_path` の文字列一致または `(dev, ino)`・symlink 別名）に該当するか判定する。
-    /// `fresh_stat = true` のときは絞り込んだ少数候補の `stat` 結果だけを再計測し、置換直前のオンディスク差し替えも捉える。
-    pub(crate) fn matches_target(
-        &mut self,
-        db: &Db,
-        rel_path: &str,
-        item_id: i64,
-        target_disk: Option<((u64, u64), u64)>,
-        extra_size_hint: Option<u64>,
-        fresh_stat: bool,
-    ) -> Result<bool> {
-        self.refresh_if_changed(db)?;
-        if self.path_index.matches_rel(rel_path) {
-            return Ok(true);
-        }
-
-        let mut needed_sizes = Vec::new();
-        if let Some((_, sz)) = target_disk {
-            let sz_i = i64::try_from(sz).unwrap_or(i64::MAX);
-            if !self.size_candidates.contains_key(&sz_i) {
-                needed_sizes.push(sz_i);
-            }
-        }
-        if let Some(hint) = extra_size_hint {
-            let hint_i = i64::try_from(hint).unwrap_or(i64::MAX);
-            if !self.size_candidates.contains_key(&hint_i) && !needed_sizes.contains(&hint_i) {
-                needed_sizes.push(hint_i);
-            }
-        }
-        let need_item = !self.item_candidates.contains_key(&item_id);
-
-        if !needed_sizes.is_empty() || need_item {
-            let sizes_q = needed_sizes.clone();
-            let (fetched_sizes, fetched_item) = db.read(move |conn| {
-                let mut by_size = Vec::with_capacity(sizes_q.len());
-                if !sizes_q.is_empty() {
-                    let mut stmt = conn.prepare_cached(
-                        "SELECT DISTINCT original_path
-                           FROM items
-                          WHERE size_bytes = ?1
-                            AND original_path IS NOT NULL
-                            AND original_path != ''",
-                    )?;
-                    for s in sizes_q {
-                        let rows = stmt.query_map([s], |r| r.get::<_, String>(0))?;
-                        let mut paths = Vec::new();
-                        for r in rows {
-                            paths.push(r?);
-                        }
-                        by_size.push((s, paths));
-                    }
-                }
-                let item_orig = if need_item {
-                    conn.prepare_cached(
-                        "SELECT original_path
-                           FROM items
-                          WHERE id = ?1
-                            AND original_path IS NOT NULL
-                            AND original_path != ''",
-                    )?
-                    .query_row([item_id], |r| r.get::<_, String>(0))
-                    .optional()?
-                } else {
-                    None
-                };
-                Ok((by_size, item_orig))
-            })?;
-            for (s, paths) in fetched_sizes {
-                self.size_candidates.insert(s, paths);
-            }
-            if need_item {
-                self.item_candidates.insert(item_id, fetched_item);
-            }
-        }
-
-        let mut candidates: Vec<String> = Vec::new();
-        let mut seen = HashSet::new();
-        if let Some(Some(p)) = self.item_candidates.get(&item_id)
-            && seen.insert(p.clone())
-        {
-            candidates.push(p.clone());
-        }
-        if let Some((_, sz)) = target_disk {
-            let sz_i = i64::try_from(sz).unwrap_or(i64::MAX);
-            if let Some(paths) = self.size_candidates.get(&sz_i) {
-                for p in paths {
-                    if seen.insert(p.clone()) {
-                        candidates.push(p.clone());
-                    }
-                }
-            }
-        }
-        if let Some(hint) = extra_size_hint {
-            let hint_i = i64::try_from(hint).unwrap_or(i64::MAX);
-            if let Some(paths) = self.size_candidates.get(&hint_i) {
-                for p in paths {
-                    if seen.insert(p.clone()) {
-                        candidates.push(p.clone());
-                    }
-                }
-            }
-        }
-
-        let target_dev_ino = target_disk.map(|(di, _)| di);
-        for cand in &candidates {
-            let matched = if fresh_stat {
-                let s = stat_candidate_path(cand);
-                let hit = s.matches(&self.root, rel_path, target_dev_ino);
-                self.stat_cache.insert(cand.clone(), s);
-                hit
-            } else {
-                self.stat_cache
-                    .entry(cand.clone())
-                    .or_insert_with(|| stat_candidate_path(cand))
-                    .matches(&self.root, rel_path, target_dev_ino)
-            };
-            if matched {
-                return Ok(true);
-            }
-        }
-
-        Ok(false)
-    }
 }
 
 /// プロジェクト行が `(id, root, created_at)` のすべてで同一か確認する（`project/scan.rs::alive` と統一）。
@@ -1757,6 +1111,7 @@ fn write_adopted_link(
     target_size: i64,
     pre_watermark: ItemsWatermark,
     checked_candidates: &HashSet<String>,
+    case_insensitive: bool,
     now: i64,
 ) -> Result<AdoptWrite> {
     if !project_alive(conn, project_id, expected_root, expected_created_at)? {
@@ -1767,7 +1122,11 @@ fn write_adopted_link(
     // 取り込み元保護（CLAUDE.md 絶対規約）：書込トランザクション内は FS syscall ゼロの純 SQL のみで再確認
     let current_watermark = load_items_watermark(conn)?;
     if current_watermark != pre_watermark {
-        let path_idx = ImportSourcePathIndex::load_for_root(conn, Path::new(expected_root))?;
+        let path_idx = ImportSourcePathIndex::load_for_root_with_case(
+            conn,
+            Path::new(expected_root),
+            case_insensitive,
+        )?;
         if path_idx.matches_rel(rel_path) {
             return Err(CoreError::Conflict(format!(
                 "取り込み元ファイルは同期対象に採用できません（元ファイル保護）: {rel_path}"
@@ -1876,7 +1235,9 @@ pub fn adopt_sync_link_at(
         hash_adopted_target(root_path, rel_path)?;
 
     let watermark = load_items_watermark(conn)?;
-    let path_idx = ImportSourcePathIndex::load_for_root(conn, root_path)?;
+    let case_insensitive = is_case_insensitive_path(root_path);
+    let path_idx =
+        ImportSourcePathIndex::load_for_root_with_case(conn, root_path, case_insensitive)?;
     if path_idx.matches_rel(rel_path) {
         return Err(CoreError::Conflict(format!(
             "取り込み元ファイルは同期対象に採用できません（元ファイル保護）: {rel_path}"
@@ -1908,6 +1269,7 @@ pub fn adopt_sync_link_at(
         target_size,
         watermark,
         &checked_set,
+        case_insensitive,
         now,
     )? {
         AdoptWrite::Written(link) => Ok(*link),
@@ -1930,12 +1292,17 @@ pub fn adopt_sync_link_db(
         hash_adopted_target(Path::new(&project.root), rel_path)?;
 
     const MAX_ATTEMPTS: usize = 3;
+    let case_insensitive = is_case_insensitive_path(Path::new(&project.root));
     let mut stat_cache = HashMap::new();
     for _ in 0..MAX_ATTEMPTS {
         let root_for_read = project.root.clone();
         let (watermark, path_idx, candidates) = db.read(move |conn| {
             let wm = load_items_watermark(conn)?;
-            let idx = ImportSourcePathIndex::load_for_root(conn, Path::new(&root_for_read))?;
+            let idx = ImportSourcePathIndex::load_for_root_with_case(
+                conn,
+                Path::new(&root_for_read),
+                case_insensitive,
+            )?;
             let cands = load_alias_candidates(conn, &[target_size], &[item_id])?;
             Ok((wm, idx, cands))
         })?;
@@ -1973,6 +1340,7 @@ pub fn adopt_sync_link_db(
                 target_size,
                 watermark,
                 &checked_set,
+                case_insensitive,
                 now,
             )
         })? {
@@ -2382,7 +1750,8 @@ mod tests {
                 0,
                 wm,
                 &empty_checked,
-                301
+                is_case_insensitive_path(&root_b),
+                301,
             ),
             Err(CoreError::Conflict(_))
         ));

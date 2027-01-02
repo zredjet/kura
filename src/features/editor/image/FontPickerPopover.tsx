@@ -11,7 +11,7 @@ import {
 import { createPortal } from 'react-dom';
 
 import { ChevronDownIcon } from '../../../components/icons/ChevronDownIcon';
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
 import type { LibraryFontDto, SystemFontDto } from '../../../ipc/fonts';
 import { isImeKey } from '../../../lib/ime';
 import { notify } from '../../../stores/noticeStore';
@@ -28,7 +28,7 @@ import {
 } from './fontCatalog';
 import { findMatchingLibraryFont, libraryFontDisplayName, libraryFontSubtitle } from './textParams';
 
-const t = ja.editor;
+const t = editor;
 
 const EDGE_GAP = 8;
 const POPOVER_GAP = 8;

@@ -52,8 +52,9 @@ use super::{
     register_fixed_external, settle, sync_ml_pins,
 };
 use kura_core::edit::anchors;
-use kura_core::edit::ml_assets::{self, MlAssetFormat, MlAssetHit, NewMlAsset, UniqueParamsLookup};
+use kura_core::edit::ml_assets::{MlAssetFormat, MlAssetHit, NewMlAsset, UniqueParamsLookup};
 use kura_core::edit::services::{EngineServices, MlArbiter, MlPriority};
+use kura_core::edit::storage::EditorStorage;
 use kura_core::library::BlobPin;
 use kura_core::ml_models::{MlModelId, manifest};
 use kura_core::ml_worker::{
@@ -773,8 +774,7 @@ where
     }
 
     // 1. キャッシュ照合（ingest_guard → BlobPin → Db::write。State ロック・Arbiter・ML 予算は非保持。実ファイル整合性も検証）
-    if let Some(hit) = ml_assets::lookup_cached_verified(
-        &editor.library,
+    if let Some(hit) = editor.storage.lookup_ml_cached_verified(
         &prepared.input_digest,
         generator.as_str(),
         &prepared.params_json,
@@ -790,8 +790,7 @@ where
             u64::from(prepared.canvas_w).saturating_mul(u64::from(prepared.canvas_h));
         drop(prepared.image);
         let path = editor
-            .library
-            .layout()
+            .storage
             .content_path(&hit.record.hash, &hit.record.ext);
         let png_len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         let lease = match acquire_ml_budget(editor, canvas_bytes.saturating_add(png_len)) {
@@ -895,7 +894,7 @@ where
         width: prepared.target_w,
         height: prepared.target_h,
         rgba_premultiplied: rgba_buf,
-        staging_dir: editor.library.layout().staging_dir(),
+        staging_dir: editor.storage.staging_dir(),
     };
     let generated_res = provider.generate_mask(req, mon);
     // 推論完了直後に Arbiter 枠を解放し、埋込・復号・台帳登録を跨いで排他枠を保持しない
@@ -953,8 +952,7 @@ where
     }
 
     // 台帳登録（Pin-before-commit：State ロック非保持下）
-    let hit = ml_assets::register_png(
-        &editor.library,
+    let hit = editor.storage.register_ml_png(
         &final_png,
         &NewMlAsset {
             generator: generator.as_str(),
@@ -979,9 +977,9 @@ where
 
 /// Phase 4 の失敗・競合時に `State` ロックを解放した**外**で `BlobPin` を drop し、
 /// 未参照となった新規登録 ML 素材を即座に回収する。
-fn discard_unused_pin(library: &kura_core::library::Library, pin: BlobPin) {
+fn discard_unused_pin(storage: &EditorStorage, pin: BlobPin) {
     drop(pin);
-    if let Err(err) = ml_assets::sweep_unreferenced(library) {
+    if let Err(err) = storage.sweep_unreferenced_ml() {
         tracing::warn!(%err, "未適用 ML 固定素材の回収に失敗しました");
     }
 }
@@ -1342,9 +1340,9 @@ pub fn ml_select_with_op(
     };
     drop(redundant_pins);
     if let Some(pin) = unused_pin {
-        discard_unused_pin(&editor.library, pin);
+        discard_unused_pin(&editor.storage, pin);
     }
-    drop_ml_pins_outside_lock(&editor.library, evicted_pins);
+    drop_ml_pins_outside_lock(&editor.storage, evicted_pins);
     outcome
 }
 
@@ -1918,9 +1916,9 @@ pub fn ml_remove_background_with_generator_op(
     };
     drop(redundant_pins);
     if let Some(pin) = unused_pin {
-        discard_unused_pin(&editor.library, pin);
+        discard_unused_pin(&editor.storage, pin);
     }
-    drop_ml_pins_outside_lock(&editor.library, evicted_pins);
+    drop_ml_pins_outside_lock(&editor.storage, evicted_pins);
     outcome
 }
 
@@ -2217,9 +2215,11 @@ pub fn ml_regenerate_mask_with_op(
             .get(&layer_id)
             .or_else(|| st.ml_remembered_hash_generators.get(&root.hash))
             .cloned();
-        let resolved_gen = match editor.library.db().read(|c| {
-            ml_assets::resolve_generator_by_hash(c, &root.hash.0, &input_key, remembered.as_deref())
-        }) {
+        let resolved_gen = match editor.storage.resolve_ml_generator_by_hash(
+            &root.hash.0,
+            &input_key,
+            remembered.as_deref(),
+        ) {
             Ok(Some((g_str, _))) => g_str,
             Ok(None) => {
                 return Ok(MlStepOutcome::Failed(
@@ -2312,9 +2312,10 @@ pub fn ml_regenerate_mask_with_op(
                     .problem(),
                 ));
             }
-            let saved_params = match editor.library.db().read(|c| {
-                ml_assets::unique_params_json_by_hash(c, &root.hash.0, MlGenerator::Sam2.as_str())
-            }) {
+            let saved_params = match editor
+                .storage
+                .unique_ml_params_by_hash(&root.hash.0, MlGenerator::Sam2.as_str())
+            {
                 Ok(UniqueParamsLookup::Unique(p)) => p,
                 Ok(UniqueParamsLookup::Missing) => {
                     return Ok(MlStepOutcome::Failed(
@@ -2589,9 +2590,9 @@ pub fn ml_regenerate_mask_with_op(
     };
     drop(redundant_pins);
     if let Some(pin) = unused_pin {
-        discard_unused_pin(&editor.library, pin);
+        discard_unused_pin(&editor.storage, pin);
     }
-    drop_ml_pins_outside_lock(&editor.library, evicted_pins);
+    drop_ml_pins_outside_lock(&editor.storage, evicted_pins);
     outcome
 }
 
@@ -2854,17 +2855,16 @@ fn finalize_cached_patch_hit(
     mon: &CombinedCancel,
 ) -> Result<ResolvedPatch, EditorError> {
     if mon.canceled() {
-        discard_unused_pin(&editor.library, hit.pin);
+        discard_unused_pin(&editor.storage, hit.pin);
         return Ok(ResolvedPatch::Canceled);
     }
     let path = editor
-        .library
-        .layout()
+        .storage
         .content_path(&hit.record.hash, &hit.record.ext);
     let png_len = match std::fs::metadata(&path) {
         Ok(m) => m.len(),
         Err(err) => {
-            discard_unused_pin(&editor.library, hit.pin);
+            discard_unused_pin(&editor.storage, hit.pin);
             return Err(EditorError::Failed(format!(
                 "キャッシュ済み修復パッチの情報を読めません: {err}"
             )));
@@ -2877,7 +2877,7 @@ fn finalize_cached_patch_hit(
     let lease = match acquire_ml_budget(editor, hit_budget) {
         Ok(l) => l,
         Err(err) => {
-            discard_unused_pin(&editor.library, hit.pin);
+            discard_unused_pin(&editor.storage, hit.pin);
             return Err(err);
         }
     };
@@ -2885,7 +2885,7 @@ fn finalize_cached_patch_hit(
         Ok(b) => b,
         Err(err) => {
             drop(lease);
-            discard_unused_pin(&editor.library, hit.pin);
+            discard_unused_pin(&editor.storage, hit.pin);
             return Err(EditorError::Failed(format!(
                 "キャッシュ済み修復パッチを読み込めません: {err}"
             )));
@@ -2895,7 +2895,7 @@ fn finalize_cached_patch_hit(
         Ok(pair) => pair,
         Err(err) => {
             drop(lease);
-            discard_unused_pin(&editor.library, hit.pin);
+            discard_unused_pin(&editor.storage, hit.pin);
             if matches!(err, EditorError::Canceled) || mon.canceled() {
                 return Ok(ResolvedPatch::Canceled);
             }
@@ -2936,8 +2936,7 @@ where
     }
 
     // 1. キャッシュ照合（ヒット時は元画像・マスクを即解放してから予算取得・復号し、Arbiter もスキップ）
-    if let Some(hit) = ml_assets::lookup_cached_verified_format(
-        &editor.library,
+    if let Some(hit) = editor.storage.lookup_ml_cached_verified_format(
         &key.input_digest,
         MlGenerator::Lama.as_str(),
         &key.params_json,
@@ -3006,7 +3005,7 @@ where
         height: key.height,
         rgba_straight,
         mask_gray8,
-        staging_dir: editor.library.layout().staging_dir(),
+        staging_dir: editor.storage.staging_dir(),
     };
     let generated_res = provider.generate_patch(req, mon);
     // 推論完了直後に Arbiter 枠を解放
@@ -3049,8 +3048,7 @@ where
         return Ok(ResolvedPatch::Superseded);
     }
 
-    let hit = ml_assets::register_png_with_dims(
-        &editor.library,
+    let hit = editor.storage.register_ml_png_with_dims(
         &generated.png_bytes,
         &NewMlAsset {
             generator: MlGenerator::Lama.as_str(),
@@ -3395,9 +3393,9 @@ pub fn ml_inpaint_with_op(
     };
     drop(redundant_pins);
     if let Some(pin) = unused_pin {
-        discard_unused_pin(&editor.library, pin);
+        discard_unused_pin(&editor.storage, pin);
     }
-    drop_ml_pins_outside_lock(&editor.library, evicted_pins);
+    drop_ml_pins_outside_lock(&editor.storage, evicted_pins);
     outcome
 }
 
@@ -3669,14 +3667,11 @@ pub fn ml_regenerate_patch_with_op(
             ));
         };
         let lookup_input_key = compute_ml_input_key(base_fp, old_offset, (bw64, bh64));
-        let resolved_gen = match editor.library.db().read(|c| {
-            ml_assets::resolve_generator_by_hash(
-                c,
-                &origin.hash.0,
-                &lookup_input_key,
-                Some(MlGenerator::Lama.as_str()),
-            )
-        }) {
+        let resolved_gen = match editor.storage.resolve_ml_generator_by_hash(
+            &origin.hash.0,
+            &lookup_input_key,
+            Some(MlGenerator::Lama.as_str()),
+        ) {
             Ok(Some((g_str, _))) => g_str,
             Ok(None) => {
                 return Ok(MlStepOutcome::Failed(
@@ -3953,9 +3948,9 @@ pub fn ml_regenerate_patch_with_op(
     };
     drop(redundant_pins);
     if let Some(pin) = unused_pin {
-        discard_unused_pin(&editor.library, pin);
+        discard_unused_pin(&editor.storage, pin);
     }
-    drop_ml_pins_outside_lock(&editor.library, evicted_pins);
+    drop_ml_pins_outside_lock(&editor.storage, evicted_pins);
     outcome
 }
 
@@ -4047,8 +4042,7 @@ where
     }
 
     // 1. `edit_ml_assets` キャッシュ照合（同一画像・同一モデル・同一点列は Arbiter もワーカーも起動しない）
-    if let Some(hit) = ml_assets::lookup_cached_verified_format(
-        &editor.library,
+    if let Some(hit) = editor.storage.lookup_ml_cached_verified_format(
         &prepared.input_digest,
         MlGenerator::Sam2.as_str(),
         &prepared.params_json,
@@ -4057,20 +4051,19 @@ where
         MlAssetFormat::Gray8,
     )? {
         if mon.canceled() {
-            discard_unused_pin(&editor.library, hit.pin);
+            discard_unused_pin(&editor.storage, hit.pin);
             return Ok(ResolvedMask::Canceled);
         }
         let canvas_bytes =
             u64::from(prepared.canvas_w).saturating_mul(u64::from(prepared.canvas_h));
         drop(prepared.image.take());
         let path = editor
-            .library
-            .layout()
+            .storage
             .content_path(&hit.record.hash, &hit.record.ext);
         let png_len = match std::fs::metadata(&path) {
             Ok(m) => m.len(),
             Err(err) => {
-                discard_unused_pin(&editor.library, hit.pin);
+                discard_unused_pin(&editor.storage, hit.pin);
                 return Err(EditorError::Failed(format!(
                     "キャッシュ済みクリック選択マスクを読み込めません: {err}"
                 )));
@@ -4081,7 +4074,7 @@ where
         let lease = match acquire_ml_budget(editor, cache_peak) {
             Ok(l) => l,
             Err(err) => {
-                discard_unused_pin(&editor.library, hit.pin);
+                discard_unused_pin(&editor.storage, hit.pin);
                 return Err(err);
             }
         };
@@ -4089,7 +4082,7 @@ where
             Ok(b) => b,
             Err(err) => {
                 drop(lease);
-                discard_unused_pin(&editor.library, hit.pin);
+                discard_unused_pin(&editor.storage, hit.pin);
                 return Err(EditorError::Failed(format!(
                     "キャッシュ済みクリック選択マスクを読み込めません: {err}"
                 )));
@@ -4099,7 +4092,7 @@ where
             Ok(pair) => pair,
             Err(err) => {
                 drop(lease);
-                discard_unused_pin(&editor.library, hit.pin);
+                discard_unused_pin(&editor.storage, hit.pin);
                 if matches!(err, EditorError::Canceled) || mon.canceled() {
                     return Ok(ResolvedMask::Canceled);
                 }
@@ -4133,7 +4126,7 @@ where
         return Ok(ResolvedMask::Superseded);
     }
 
-    let staging_dir = editor.library.layout().staging_dir();
+    let staging_dir = editor.storage.staging_dir();
     // H3: 埋め込みキャッシュ検証・エンコード・デコード中は他セッション終了によるキャッシュ掃除を抑止する
     let sam2_cache_guard = services.acquire_sam2_cache_use(staging_dir.clone());
 
@@ -4292,8 +4285,7 @@ where
         return Ok(ResolvedMask::Superseded);
     }
 
-    let hit = ml_assets::register_png_with_dims(
-        &editor.library,
+    let hit = editor.storage.register_ml_png_with_dims(
         &final_png,
         &NewMlAsset {
             generator: MlGenerator::Sam2.as_str(),
@@ -4699,9 +4691,9 @@ pub fn ml_sam_select_with_op(
     };
     drop(redundant_pins);
     if let Some(pin) = unused_pin {
-        discard_unused_pin(&editor.library, pin);
+        discard_unused_pin(&editor.storage, pin);
     }
-    drop_ml_pins_outside_lock(&editor.library, evicted_pins);
+    drop_ml_pins_outside_lock(&editor.storage, evicted_pins);
     outcome
 }
 
@@ -4743,6 +4735,6 @@ pub fn ml_sam_end(
         let evicted = sync_ml_pins(st);
         (Ok(summary), evicted)
     };
-    drop_ml_pins_outside_lock(&editor.library, evicted_pins);
+    drop_ml_pins_outside_lock(&editor.storage, evicted_pins);
     res
 }

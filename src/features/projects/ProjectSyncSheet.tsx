@@ -1,12 +1,13 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react';
-
 import { Button } from '../../components/Button/Button';
 import { Dialog } from '../../components/Dialog/Dialog';
 import { askConfirm } from '../../components/Overlay/overlayStore';
 import { Segmented } from '../../components/Segmented/Segmented';
 import { WarningIcon } from '../../components/icons/WarningIcon';
-import { ja } from '../../i18n/ja';
+import { jaApp as jaA } from '../../i18n/ja/app';
+import { jaLibrary as jaL } from '../../i18n/ja/library';
+import { projectSync } from '../../i18n/ja/workflows/projects';
 import { revealPath } from '../../ipc/library';
 import type {
   ProjectSyncApplySummaryDto,
@@ -32,8 +33,7 @@ import {
   type SyncJobProgressState,
   useProjectSyncStore,
 } from './projectSyncStore';
-
-const t = ja.projectSync;
+const t = projectSync;
 
 const VIRTUAL_ROW_GAP = 8;
 const VIRTUAL_MAX_HEIGHT = 320;
@@ -81,7 +81,7 @@ function joinProjectPath(root: string, relPath: string): string {
 function revealProjectFile(root: string, relPath: string): void {
   if (!root || !isValidProjectRelPath(relPath)) return;
   revealPath(joinProjectPath(root, relPath)).catch((error: unknown) => {
-    notify(ja.common.failed(error instanceof Error ? error.message : String(error)));
+    notify(jaA.common.failed(error instanceof Error ? error.message : String(error)));
   });
 }
 
@@ -240,7 +240,7 @@ function SheetContent({ projectId }: { projectId: number }) {
   const [batchConfirm, setBatchConfirm] = useState<BatchConfirmState | null>(null);
   const [conflictConfirm, setConflictConfirm] = useState<ConflictConfirmState | null>(null);
 
-  const projectName = project?.name ?? ja.library.projectTitle;
+  const projectName = project?.name ?? jaL.library.projectTitle;
   const projectRoot = syncStatus?.projectRoot ?? project?.root ?? '';
   const mutationBusy = busyPath !== null || syncApplying;
 
@@ -612,7 +612,7 @@ function SyncStatusTab({
           <WarningIcon size={16} strokeWidth={2} />
         </span>
         <div className={styles.alertBody}>
-          <span className={styles.alertTitle}>{ja.common.failed(error)}</span>
+          <span className={styles.alertTitle}>{jaA.common.failed(error)}</span>
         </div>
       </div>
     );
@@ -975,7 +975,7 @@ function UnusedScanTab({
           <WarningIcon size={16} strokeWidth={2} />
         </span>
         <div className={styles.alertBody}>
-          <span className={styles.alertTitle}>{ja.common.failed(error)}</span>
+          <span className={styles.alertTitle}>{jaA.common.failed(error)}</span>
         </div>
       </div>
     );

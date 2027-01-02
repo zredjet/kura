@@ -10,7 +10,7 @@ import { FolderIcon } from '../../../components/icons/FolderIcon';
 import { Waveform } from '../../../components/icons/Waveform';
 import { KindArt } from '../../../components/KindArt/KindArt';
 import { MediaImage } from '../../../components/MediaImage/MediaImage';
-import { ja } from '../../../i18n/ja';
+import { jaLibrary } from '../../../i18n/ja/library';
 import { selectionInfo, unitEntry } from '../../../ipc/items';
 import { isPlayable } from '../../../ipc/kinds';
 import { tagLabel } from '../../../ipc/tags';
@@ -37,7 +37,7 @@ import { NoteField } from './NoteField';
 import { useLoaded } from './useLoaded';
 import { isImeKey } from '../../../lib/ime';
 
-const t = ja.unitInspector;
+const t = jaLibrary.unitInspector;
 
 /** 画像の既定の表示時間（設定画面は M9。docs/playlists.md §5.3）。 */
 const DEFAULT_IMAGE_SECONDS = 8;
@@ -111,7 +111,7 @@ export function UnitInspector({ unitId, opened }: { unitId: number; opened: bool
             <button
               type="button"
               className={styles.titleButton}
-              aria-label={ja.inspector.editTitle(unit.name)}
+              aria-label={jaLibrary.inspector.editTitle(unit.name)}
               onClick={() => setEditingName(true)}
             >
               {unit.name}
@@ -123,8 +123,8 @@ export function UnitInspector({ unitId, opened }: { unitId: number; opened: bool
         </p>
         <RatingInput
           value={unit.ownRating}
-          label={ja.inspector.ratingGroup}
-          starLabel={ja.inspector.setRating}
+          label={jaLibrary.inspector.ratingGroup}
+          starLabel={jaLibrary.inspector.setRating}
           onChange={(rating) => void setRating([entry], rating)}
         />
       </div>
@@ -187,7 +187,7 @@ export function UnitInspector({ unitId, opened }: { unitId: number; opened: bool
 
       <section className={styles.section}>
         <div className={styles.sectionHead}>
-          <h3 className={styles.label}>{ja.inspector.tags}</h3>
+          <h3 className={styles.label}>{jaLibrary.inspector.tags}</h3>
           <kbd className={styles.kbd}>T</kbd>
         </div>
         {tags && (
@@ -200,8 +200,8 @@ export function UnitInspector({ unitId, opened }: { unitId: number; opened: bool
           />
         )}
         <TagField
-          placeholder={ja.inspector.addTag}
-          label={ja.inspector.addTagLabel}
+          placeholder={jaLibrary.inspector.addTag}
+          label={jaLibrary.inspector.addTagLabel}
           exclude={tagIds}
           focusKey={TAG_FOCUS_KEY}
           onAdd={(name) => void changeTags([entry], [name], [])}
@@ -263,7 +263,7 @@ export function UnitInspector({ unitId, opened }: { unitId: number; opened: bool
       <NoteField
         key={`${unitId}-${detail.note ?? ''}`}
         initial={detail.note ?? ''}
-        placeholder={ja.inspector.notePlaceholder}
+        placeholder={jaLibrary.inspector.notePlaceholder}
         onSave={(note) => void setNote([entry], note)}
       />
 

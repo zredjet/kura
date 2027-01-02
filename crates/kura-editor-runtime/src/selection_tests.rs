@@ -61,7 +61,7 @@ impl SelEnv {
 
     fn env(&self) -> EditorEnv<'_> {
         EditorEnv {
-            library: &self.lib,
+            storage: self.lib.editor_storage(),
             jobs: &self.jobs,
             engine: &self.engine,
         }
@@ -1960,7 +1960,7 @@ fn c3_confirmed_selection_op_never_superseded_while_preview_and_view_are_superse
             let jobs_sink: EventSink = Arc::new(|_| {});
             let jobs = JobManager::new(lib.clone(), vec![], jobs_sink).unwrap();
             let eenv = EditorEnv {
-                library: &lib,
+                storage: lib.editor_storage(),
                 jobs: &jobs,
                 engine: &eng,
             };
@@ -2009,7 +2009,7 @@ fn c3_confirmed_selection_op_never_superseded_while_preview_and_view_are_superse
             let jobs_sink: EventSink = Arc::new(|_| {});
             let jobs = JobManager::new(lib.clone(), vec![], jobs_sink).unwrap();
             let eenv = EditorEnv {
-                library: &lib,
+                storage: lib.editor_storage(),
                 jobs: &jobs,
                 engine: &eng,
             };
@@ -2058,7 +2058,7 @@ fn c3_confirmed_selection_op_never_superseded_while_preview_and_view_are_superse
             let jobs_sink: EventSink = Arc::new(|_| {});
             let jobs = JobManager::new(lib.clone(), vec![], jobs_sink).unwrap();
             let eenv = EditorEnv {
-                library: &lib,
+                storage: lib.editor_storage(),
                 jobs: &jobs,
                 engine: &eng,
             };

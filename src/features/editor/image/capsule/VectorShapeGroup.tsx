@@ -1,5 +1,5 @@
 import { useId, useMemo, useState } from 'react';
-import { ja } from '../../../../i18n/ja';
+import { editor } from '../../../../i18n/ja/editor';
 import editorStyles from '../../Editor.module.css';
 import styles from '../ToolCapsule.module.css';
 import { useEditorStore } from '../../editorStore';
@@ -30,7 +30,7 @@ import { primaryFillColor } from '../textParams';
 import { SHAPE_TOOLS, type ShapeTool, useToolStore } from '../toolStore';
 import { NumberField } from './CapsulePrimitives';
 
-const t = ja.editor;
+const t = editor;
 
 /** 図形 7 種（U / ⇧U）の下部ガラスカプセル（M25 段 6：形選択・塗り・線・線幅・［詳細 ▾］、選択オーバーレイ併用時も ≤ 540px）。 */
 export function VectorShapeGroup({

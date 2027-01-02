@@ -4,8 +4,10 @@
 //! 形式のファイルの内容をアイテムの今・元・過去のバージョンと持ち出した出力（`item_outputs`）と照合する。使った記録は「今プロジェクトに
 //! あるもの」（ADR-202 (4)）。フォルダが見つからなければ記録を残して `missing` にする（段 2 の決定 4）。
 
+mod import_guard;
 pub mod scan;
 pub mod sync_apply;
+mod sync_apply_types;
 pub mod sync_status;
 pub mod unused;
 pub mod walk;

@@ -5,7 +5,7 @@ import { ChevronDownIcon } from '../../../components/icons/ChevronDownIcon';
 import { CloseIcon } from '../../../components/icons/CloseIcon';
 import { Segmented } from '../../../components/Segmented/Segmented';
 import { Switch } from '../../../components/Switch/Switch';
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
 import type { EditColorSpaceDto } from '../../../ipc/edit';
 import { isImeKey } from '../../../lib/ime';
 import editorStyles from '../Editor.module.css';
@@ -46,7 +46,7 @@ import {
 import { TextRangeSlider } from './TextRangeSlider';
 import { useToolStore } from './toolStore';
 
-const t = ja.editor;
+const t = editor;
 
 const EDGE_GAP = 8;
 const POPOVER_GAP = 8;

@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-import { ja } from '../../i18n/ja';
+import { batch, saveRecipe } from '../../i18n/ja/workflows/recipes';
 import { boundText, codeLabel, lossText, shapeText, stateLabel } from './batchParts';
 
-const t = ja.batch;
+const t = batch;
 
 describe('batchParts', () => {
   it('理由の見出しは表の言葉、未知の code は Rust の言葉か code', () => {
@@ -63,7 +63,7 @@ describe('batchParts', () => {
     expect(lines).toHaveLength(2);
     expect(lines[0]).toContain('16');
     expect(lines[0]).toContain('24');
-    expect(lines[1]).toContain(ja.saveRecipe.rangeStart);
+    expect(lines[1]).toContain(saveRecipe.rangeStart);
     expect(lines[1]).toContain('44,100');
     expect(boundText('not json')).toEqual([]);
     expect(boundText('{}')).toEqual([]);

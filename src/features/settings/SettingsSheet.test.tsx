@@ -1,7 +1,8 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
+import { jaLibrary } from '../../i18n/ja/library';
 import { libraryCacheUsage } from '../../ipc/library';
 import { useLibraryStore } from '../../stores/libraryStore';
 import { useSettingsStore } from '../../stores/settingsStore';
@@ -58,7 +59,7 @@ vi.mock('../../ipc/library', () => ({
 }));
 vi.mock('@tauri-apps/api/path', () => ({ homeDir: async () => '/Users/me' }));
 
-const t = ja.settings;
+const t = jaApp.settings;
 
 describe('SettingsSheet', () => {
   beforeEach(() => {
@@ -91,23 +92,23 @@ describe('SettingsSheet', () => {
     expect(updatePlayerPrefs).toHaveBeenCalledWith({ imageDurationMs: 10_000 });
     fireEvent.change(select, { target: { value: '120' } });
     expect(updatePlayerPrefs).toHaveBeenCalledWith({ imageDurationMs: 120_000 });
-    fireEvent.click(screen.getByRole('switch', { name: ja.library.collapseUnits }));
+    fireEvent.click(screen.getByRole('switch', { name: jaLibrary.library.collapseUnits }));
     expect(useViewStore.getState().collapseUnits).toBe(true);
   });
 
   it('一般：選んだ短い音声をすぐ鳴らす（既定でオン。切ると sfxAudition を保存する。M11）', () => {
     usePlayerStore.setState({ prefs: DEFAULT_PREFS });
     render(<SettingsSheet />);
-    const sfx = screen.getByRole('switch', { name: ja.asset.sfx });
+    const sfx = screen.getByRole('switch', { name: jaLibrary.asset.sfx });
     expect(sfx).toBeChecked();
-    expect(screen.getByText(ja.asset.sfxHint)).toBeInTheDocument();
+    expect(screen.getByText(jaLibrary.asset.sfxHint)).toBeInTheDocument();
     fireEvent.click(sfx);
     expect(updatePlayerPrefs).toHaveBeenCalledWith({ sfxAudition: false });
   });
 
   it('一般：外観セクションでテーマ（システム／ダーク／ライト）と 7 種キャンバス背景を切り替えられる（M28-2）', () => {
     render(<SettingsSheet />);
-    const ap = ja.appearance;
+    const ap = jaApp.appearance;
     expect(screen.getByRole('heading', { name: ap.section })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: ap.themes.light }));
@@ -165,7 +166,7 @@ describe('SettingsSheet', () => {
         }),
     );
     render(<SettingsSheet />);
-    const m = ja.mediaView;
+    const m = jaLibrary.mediaView;
     const row = (label: string) => screen.getByText(label).nextElementSibling?.textContent;
     expect(row(m.cacheThumbs)).toBe(m.cacheCounting);
     expect(row(m.cachePeaks)).toBe(m.cacheCounting);
@@ -190,7 +191,7 @@ describe('SettingsSheet', () => {
     useSettingsStore.setState({ open: true, tab: 'library' });
     vi.mocked(libraryCacheUsage).mockRejectedValueOnce(new Error('読めません'));
     render(<SettingsSheet />);
-    const label = screen.getByText(ja.mediaView.cacheAnim);
+    const label = screen.getByText(jaLibrary.mediaView.cacheAnim);
     await vi.waitFor(() => expect(label.nextElementSibling?.textContent).toBe('—'));
   });
 

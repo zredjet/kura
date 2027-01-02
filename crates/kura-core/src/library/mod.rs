@@ -29,22 +29,33 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Instant;
 
+use crate::db::trace::{SideEffectEvent, SideEffectRecorder};
 use crate::db::{Db, MigrationReport};
 use crate::{CoreError, Result};
 
 /// 開中セッション・選択範囲が保持する台帳ブロブのインメモリ参照カウンタ表。
 /// 単方向ロック順 `ingest_* → BlobPin ロック → Db::write()` を守るため、このロックを持ったまま
 /// `ingest_*` や `Db::write()` を決して呼ばない。
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct BlobPinTable {
     counts: Mutex<BTreeMap<[u8; 32], usize>>,
+    trace: Arc<SideEffectRecorder>,
 }
 
 impl BlobPinTable {
+    fn new(trace: Arc<SideEffectRecorder>) -> Self {
+        Self {
+            counts: Mutex::new(BTreeMap::new()),
+            trace,
+        }
+    }
+
     fn acquire(&self, hash: [u8; 32]) {
         let mut guard = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
         let entry = guard.entry(hash).or_insert(0);
         *entry = entry.saturating_add(1);
+        drop(guard);
+        self.trace.record(SideEffectEvent::BlobPinAcquire(hash));
     }
 
     fn release(&self, hash: &[u8; 32]) {
@@ -56,6 +67,8 @@ impl BlobPinTable {
                 *count -= 1;
             }
         }
+        drop(guard);
+        self.trace.record(SideEffectEvent::BlobPinRelease(*hash));
     }
 
     fn is_pinned(&self, hash: &[u8; 32]) -> bool {
@@ -123,6 +136,30 @@ pub fn needs_upgrade(path: &Path) -> Result<bool> {
     Ok(version > 0 && version < crate::db::MIGRATIONS.len())
 }
 
+/// `Library::ingest_guard` が返す共有ロックガード（ドロップ時にトレース解放を記録）。
+pub struct IngestReadGuard<'a> {
+    _guard: RwLockReadGuard<'a, ()>,
+    trace: &'a SideEffectRecorder,
+}
+
+impl Drop for IngestReadGuard<'_> {
+    fn drop(&mut self) {
+        self.trace.record(SideEffectEvent::IngestReadRelease);
+    }
+}
+
+/// `Library::ingest_exclusive` が返す排他ロックガード（ドロップ時にトレース解放を記録）。
+pub struct IngestExclusiveGuard<'a> {
+    _guard: RwLockWriteGuard<'a, ()>,
+    trace: &'a SideEffectRecorder,
+}
+
+impl Drop for IngestExclusiveGuard<'_> {
+    fn drop(&mut self) {
+        self.trace.record(SideEffectEvent::IngestExclusiveRelease);
+    }
+}
+
 /// 開いているライブラリ。フォルダ構成と DB とライブラリのロックを持つ。
 pub struct Library {
     layout: Layout,
@@ -135,6 +172,8 @@ pub struct Library {
     ingest: RwLock<()>,
     /// 開中セッション・選択範囲が保持する台帳ブロブの RAII ピン表（M26 段 2）。
     pins: Arc<BlobPinTable>,
+    /// テスト検証用の順序付き副作用・ロック順序トレース（無効時は単一アトミック判定のみ）。
+    trace: Arc<SideEffectRecorder>,
     /// ライブラリのロック（`library.lock`。ほかのアプリが同じライブラリを開くのを拒否する）。閉じるときに DB を閉じてから放す
     /// （[`Library::close`]）。
     lock: LibraryLock,
@@ -228,12 +267,14 @@ impl Library {
             }
         }
         let (db, migration) = opened?;
+        let trace = db.trace_recorder();
         Ok(Self {
             layout,
             db,
             migration,
             ingest: RwLock::new(()),
-            pins: Arc::new(BlobPinTable::default()),
+            pins: Arc::new(BlobPinTable::new(Arc::clone(&trace))),
+            trace,
             lock,
         })
     }
@@ -253,16 +294,51 @@ impl Library {
     /// 取り込みのロック：files/ にファイルを置いてから DB に書き終えるまで持つ（取り込み・ダウンロード・キャプチャ）。
     /// 持っている間はゴミ箱を空にする処理が待つので、同じ内容を置いたファイルを消されない（docs/data-model.md §4）。
     /// 同じスレッドで重ねて取らないこと。
-    pub fn ingest_guard(&self) -> RwLockReadGuard<'_, ()> {
-        self.ingest.read().unwrap_or_else(PoisonError::into_inner)
+    pub fn ingest_guard(&self) -> IngestReadGuard<'_> {
+        let guard = self.ingest.read().unwrap_or_else(PoisonError::into_inner);
+        self.trace.record(SideEffectEvent::IngestReadAcquire);
+        IngestReadGuard {
+            _guard: guard,
+            trace: &self.trace,
+        }
     }
 
     /// 台帳のゲート（取り込みのロックの書き込みの側）：保存の「予告 → 配置 → コミット → 後始末」・ゴミ箱を空にする処理・段 3 の GC が
     /// 持つ（M12。docs/data-model.md §4「保存とバージョン（M12）」）。持っている間は取り込み・ダウンロード・キャプチャの「置いてから
     /// DB に書く」が待つので、取り込みが「もう置いてある」と判断した同じ内容のファイルを、台帳に載せる前に消されない。
     /// 描く・エンコードする間は持たない。同じスレッドで重ねて取らないこと（読み取りの側とも）。
-    pub fn ingest_exclusive(&self) -> RwLockWriteGuard<'_, ()> {
-        self.ingest.write().unwrap_or_else(PoisonError::into_inner)
+    pub fn ingest_exclusive(&self) -> IngestExclusiveGuard<'_> {
+        let guard = self.ingest.write().unwrap_or_else(PoisonError::into_inner);
+        self.trace.record(SideEffectEvent::IngestExclusiveAcquire);
+        IngestExclusiveGuard {
+            _guard: guard,
+            trace: &self.trace,
+        }
+    }
+
+    /// テスト検証用の順序付き副作用・ロック順序トレースを開始する。
+    pub fn enable_side_effect_trace(&self) {
+        self.trace.enable();
+    }
+
+    /// テスト検証用の順序付き副作用・ロック順序トレースを停止して取り出す。
+    pub fn take_side_effect_trace(&self) -> Vec<SideEffectEvent> {
+        self.trace.disable_and_take()
+    }
+
+    /// 内部モジュールから順序付き副作用イベントを記録する（無効時は単一アトミック判定のみ）。
+    #[inline]
+    pub(crate) fn record_side_effect(&self, event: SideEffectEvent) {
+        self.trace.record(event);
+    }
+
+    pub(crate) fn side_effect_recorder(&self) -> Arc<SideEffectRecorder> {
+        Arc::clone(&self.trace)
+    }
+
+    /// `kura-editor-runtime` 向けの不透明ストレージ境界ハンドルを返す（ADR-305）。
+    pub fn editor_storage(self: &Arc<Self>) -> crate::edit::storage::EditorStorage {
+        crate::edit::storage::EditorStorage::from_library(Arc::clone(self))
     }
 
     /// 台帳ブロブ `hash` を RAII ピンで保護する（M26 段 2。Pin-before-commit 用）。

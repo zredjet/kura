@@ -4,7 +4,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../../i18n/ja';
+import { editorAudio } from '../../../i18n/ja/editor/audio';
 import {
   type EditAudioView,
   type EditStatusDto,
@@ -858,7 +858,7 @@ describe('編集中の試聴と排他', () => {
     await flush();
     expect(audioPlayer()?.playing).toBe(false);
     expect(useAudioStore.getState().play.status).toBe('idle');
-    expect(useNoticeStore.getState().message).toBe(ja.editor.audio.rateUnsupported('2205'));
+    expect(useNoticeStore.getState().message).toBe(editorAudio.rateUnsupported('2205'));
     expect(c.viewport().spans).toEqual([]);
     // Space で鳴らし始められる（止まった状態から）
     vi.mocked(stepEdit).mockResolvedValueOnce(result(view({ rev: 3, changed: { type: 'all' } })));
@@ -967,7 +967,7 @@ describe('編集中の試聴と排他', () => {
     toggleAB();
     expect(useAudioStore.getState().ab).toBe('source');
     expect(audioPlayer()?.source).toBe('source');
-    expect(useNoticeStore.getState().message).toBe(ja.editor.audio.abUnavailable);
+    expect(useNoticeStore.getState().message).toBe(editorAudio.abUnavailable);
     // 元の終わりまで鳴ったら、元の位置は出力へ写像できないのでカーソルは動かさない
     ctx.currentTime += 2;
     audioPlayer()?.tick();
@@ -993,7 +993,7 @@ describe('編集中の試聴と排他', () => {
     expect(audioPlayer()?.playing).toBe(false);
     expect(useAudioStore.getState().play.status).toBe('idle');
     expect(useNoticeStore.getState().message).toBe(
-      ja.editor.audio.playFailed(ja.editor.audio.pcmUnavailable),
+      editorAudio.playFailed(editorAudio.pcmUnavailable),
     );
     expect(audioController()?.viewport().spans).toEqual([]);
   });
@@ -1383,7 +1383,7 @@ describe('スペクトルの面の点の編集操作（M17 段 5）', () => {
     expect(useAudioStore.getState().bypass).toBe(6);
     await flush(WAVE_IDLE_MS + 200);
     expect(useAudioStore.getState().bypass).toBeNull();
-    expect(useNoticeStore.getState().message).toBe(ja.editor.audio.bypassUnavailable);
+    expect(useNoticeStore.getState().message).toBe(editorAudio.bypassUnavailable);
   });
 
   it('ソロ（M17 段 6）：押してある・Q の間、選んだバンドの帯域を再生に渡す（手元の値に付いて行く）。チルト・選びを外す・面を替えると切る', async () => {
@@ -1453,10 +1453,10 @@ describe('スペクトルの面の点の編集操作（M17 段 5）', () => {
     const c = await openSpectrum(eqDoc([band]));
     expect(SPECTRUM_POINTER.contextMenu(10, 10, c.xOfFreq(1_000), c.yOfEqDb(0))).toBe(true);
     const menu = useMenuStore.getState().menu;
-    expect(menu?.label).toBe(ja.editor.audio.spectrum.bandMenu);
+    expect(menu?.label).toBe(editorAudio.spectrum.bandMenu);
     const types = menu?.entries[0];
     if (!types || types === 'separator' || !('submenu' in types)) throw new Error('型の項目がない');
-    types.submenu.find((e) => e.label === ja.editor.audio.spectrum.bandTypes.notch)?.onSelect();
+    types.submenu.find((e) => e.label === editorAudio.spectrum.bandTypes.notch)?.onSelect();
     expect(useAudioStore.getState().eqLocal?.bands[0]?.type).toBe('notch');
     useMenuStore.getState().close();
     expect(SPECTRUM_POINTER.contextMenu(10, 10, 5, 5)).toBe(false);
@@ -1645,8 +1645,8 @@ describe('サイドチェーンをスペクトルで直す（M18 段 5）', () =
     const labels = (useMenuStore.getState().menu?.entries ?? []).map((e) =>
       e === 'separator' ? '-' : e.label,
     );
-    expect(labels).not.toContain(ja.editor.audio.spectrum.bandChannel);
-    expect(labels).toContain(ja.editor.audio.spectrum.bandType);
+    expect(labels).not.toContain(editorAudio.spectrum.bandChannel);
+    expect(labels).toContain(editorAudio.spectrum.bandType);
     useMenuStore.getState().close();
     toggleBypass();
     expect(useAudioStore.getState().bypass).toBeNull();

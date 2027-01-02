@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../../i18n/ja';
+import { jaLibrary } from '../../../i18n/ja/library';
 import { modelOrbitUrl } from '../../../ipc/media';
 import { notifyLibraryReset } from '../../../stores/libraryReset';
 import { useThemeStore } from '../../../stores/themeStore';
@@ -233,9 +233,15 @@ describe('ModelViewer', () => {
     expect(mockGl!.colorMask.mock.invocationCallOrder[0]!).toBeLessThan(clearOrder);
 
     // A11y: role="region"（ランドマーク）＋内側の操作面 role="application"（role="img" ではない）
-    expect(screen.getByRole('region', { name: ja.asset.modelViewerLabel('Cube') })).toBeTruthy();
-    const stage = screen.getByRole('application', { name: ja.asset.modelViewerLabel('Cube') });
-    expect(screen.queryByRole('img', { name: ja.asset.modelViewerLabel('Cube') })).toBeNull();
+    expect(
+      screen.getByRole('region', { name: jaLibrary.asset.modelViewerLabel('Cube') }),
+    ).toBeTruthy();
+    const stage = screen.getByRole('application', {
+      name: jaLibrary.asset.modelViewerLabel('Cube'),
+    });
+    expect(
+      screen.queryByRole('img', { name: jaLibrary.asset.modelViewerLabel('Cube') }),
+    ).toBeNull();
 
     // 背景切替でワイヤーフレーム色が明色→暗色へ追従
     const wireCalls = () =>
@@ -253,12 +259,12 @@ describe('ModelViewer', () => {
     expect(wireCalls().at(-1)![1]).toBeLessThan(0.3);
 
     // ワイヤーフレーム・矢印キー・ドラッグ・リセット
-    fireEvent.click(screen.getByRole('button', { name: ja.asset.modelPresetFront }));
-    fireEvent.click(screen.getByRole('button', { name: ja.asset.modelWireframe }));
+    fireEvent.click(screen.getByRole('button', { name: jaLibrary.asset.modelPresetFront }));
+    fireEvent.click(screen.getByRole('button', { name: jaLibrary.asset.modelWireframe }));
     expect(mockGl!.blendFunc).toHaveBeenCalledWith(mockGl!.ONE, mockGl!.ONE_MINUS_SRC_ALPHA);
     expect(mockGl!.drawElements).toHaveBeenCalledWith(mockGl!.LINES, 6, mockGl!.UNSIGNED_INT, 0);
     fireEvent.keyDown(stage, { key: 'ArrowLeft' });
-    fireEvent.click(screen.getByRole('button', { name: ja.asset.modelReset }));
+    fireEvent.click(screen.getByRole('button', { name: jaLibrary.asset.modelReset }));
 
     // wheel deltaY === 0（横スクロール）は無視
     const wheelZero = new WheelEvent('wheel', { deltaY: 0, deltaX: 40, cancelable: true });
@@ -355,7 +361,7 @@ describe('ModelViewer', () => {
       <ModelViewer hash={HASH} title="Draco" unsupported={['KHR_draco_mesh_compression']} />,
     );
     expect(screen.getByTestId('model-unsupported-view')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: ja.asset.modelPresetFront })).toBeNull();
+    expect(screen.queryByRole('button', { name: jaLibrary.asset.modelPresetFront })).toBeNull();
     expect(fetch).not.toHaveBeenCalled();
 
     vi.stubGlobal(
@@ -367,7 +373,7 @@ describe('ModelViewer', () => {
       expect(screen.getByTestId('model-unsupported-view')).toBeInTheDocument();
     });
     expect(screen.queryByTestId('model-orbit-image')).toBeNull();
-    expect(screen.queryByRole('button', { name: ja.asset.modelReset })).toBeNull();
+    expect(screen.queryByRole('button', { name: jaLibrary.asset.modelReset })).toBeNull();
   });
 
   it('503 Busy は短い有界バックオフで最大 2 回再試行してからソフトウェア描画へ切り替える', async () => {
@@ -386,7 +392,7 @@ describe('ModelViewer', () => {
     expect(fetch).toHaveBeenCalledTimes(3);
     expect(screen.getByTestId('model-software-badge')).toHaveAttribute(
       'title',
-      ja.asset.modelFallbackReasons.busy,
+      jaLibrary.asset.modelFallbackReasons.busy,
     );
   });
 
@@ -398,7 +404,7 @@ describe('ModelViewer', () => {
     });
     expect(screen.getByTestId('model-software-badge')).toHaveAttribute(
       'title',
-      ja.asset.modelFallbackReasons.webgl_unavailable,
+      jaLibrary.asset.modelFallbackReasons.webgl_unavailable,
     );
     expect(screen.getByTestId('model-orbit-image')).toHaveAttribute(
       'src',
@@ -425,10 +431,12 @@ describe('ModelViewer', () => {
     });
     expect(screen.getByTestId('model-software-badge')).toHaveAttribute(
       'title',
-      ja.asset.modelFallbackReasons.payload_too_large,
+      jaLibrary.asset.modelFallbackReasons.payload_too_large,
     );
 
-    const stage = screen.getByRole('application', { name: ja.asset.modelViewerLabel('Huge') });
+    const stage = screen.getByRole('application', {
+      name: jaLibrary.asset.modelViewerLabel('Huge'),
+    });
     fireEvent.pointerDown(stage, { button: 0, pointerId: 1, clientX: 100, clientY: 100 });
     fireEvent.pointerMove(stage, { pointerId: 1, clientX: 200, clientY: 100 });
     fireEvent.pointerUp(stage, { pointerId: 1 });
@@ -439,14 +447,14 @@ describe('ModelViewer', () => {
     );
 
     // 新しいプリセットへ切替 → 古い preload は破棄・置換され新 URL の onLoad のみ反映
-    fireEvent.click(screen.getByRole('button', { name: ja.asset.modelPresetSide }));
+    fireEvent.click(screen.getByRole('button', { name: jaLibrary.asset.modelPresetSide }));
     const sidePreload = screen.getByTestId('model-orbit-preload');
     expect(sidePreload).toHaveAttribute('src', modelOrbitUrl(HASH, 90, 0, 384));
     fireEvent.error(sidePreload);
     expect(screen.getByTestId('model-orbit-error')).toBeInTheDocument();
 
     // 再試行ボタンで再読込し、成功時にエラーが解除される
-    fireEvent.click(screen.getByRole('button', { name: ja.asset.modelRetry }));
+    fireEvent.click(screen.getByRole('button', { name: jaLibrary.asset.modelRetry }));
     const retryPreload = screen.getByTestId('model-orbit-preload');
     expect(retryPreload).toHaveAttribute('src', modelOrbitUrl(HASH, 90, 0, 384));
     fireEvent.load(retryPreload);
@@ -462,7 +470,9 @@ describe('ModelViewer', () => {
     await waitFor(() => {
       expect(container.querySelector('[data-mode="webgl"]')).not.toBeNull();
     });
-    const stage = screen.getByRole('application', { name: ja.asset.modelViewerLabel('Keys') });
+    const stage = screen.getByRole('application', {
+      name: jaLibrary.asset.modelViewerLabel('Keys'),
+    });
 
     for (const mod of [
       { metaKey: true },

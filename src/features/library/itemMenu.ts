@@ -1,5 +1,6 @@
 import type { MenuEntry } from '../../components/Menu/menuStore';
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
+import { credit } from '../../i18n/ja/workflows/credits';
 import { isUnitEntry, unitIdOf } from '../../ipc/items';
 import { getCached, getCachedUnit } from '../../stores/itemCache';
 import { useViewStore } from '../../stores/viewStore';
@@ -51,94 +52,102 @@ export function itemMenu(entries: readonly number[]): MenuEntry[] {
       ...(only !== undefined && items.length === 1
         ? [
             {
-              label: ja.itemMenu.quickLook,
+              label: jaLibrary.itemMenu.quickLook,
               shortcut: 'Space',
               onSelect: () => state.setQuickLook(true),
             },
             'separator' as const,
           ]
         : []),
-      { label: ja.itemMenu.restore, shortcut: '⌘⌫', onSelect: () => void restoreEntries(entries) },
+      {
+        label: jaLibrary.itemMenu.restore,
+        shortcut: '⌘⌫',
+        onSelect: () => void restoreEntries(entries),
+      },
     ];
   }
 
   const setUnit = viewedSetUnit();
   const out: MenuEntry[] = [
-    { label: ja.itemMenu.play, shortcut: '⌘↩', onSelect: () => playSelection(entries) },
+    { label: jaLibrary.itemMenu.play, shortcut: '⌘↩', onSelect: () => playSelection(entries) },
   ];
   if (only !== undefined && items.length === 1) {
     out.push({
-      label: ja.itemMenu.quickLook,
+      label: jaLibrary.itemMenu.quickLook,
       shortcut: 'Space',
       onSelect: () => state.setQuickLook(true),
     });
     // 画像エディタ（M12）：画像 1 件のときだけ
     const item = getCached(only);
     if (item && canEdit(item)) {
-      out.push({ label: ja.itemMenu.edit, shortcut: '⌘E', onSelect: () => void openEditor(item) });
+      out.push({
+        label: jaLibrary.itemMenu.edit,
+        shortcut: '⌘E',
+        onSelect: () => void openEditor(item),
+      });
     }
   }
   if (only !== undefined && units.length === 1) {
     out.push({
-      label: ja.itemMenu.openUnit,
+      label: jaLibrary.itemMenu.openUnit,
       shortcut: '↩',
       onSelect: () => state.openUnit(unitIdOf(only)),
     });
   }
   if (inspectFontSelection(entries).canCompareSelection) {
     out.push({
-      label: ja.fontCompare.entryLabel,
+      label: jaLibrary.fontCompare.entryLabel,
       onSelect: () => void useFontCompareStore.getState().openCompare(entries),
     });
   }
   out.push('separator');
   out.push({
-    label: ja.itemMenu.addToFolder,
+    label: jaLibrary.itemMenu.addToFolder,
     shortcut: 'F',
     onSelect: () => void pickFolderFor(entries),
   });
   out.push({
-    label: ja.itemMenu.addToPlaylist,
+    label: jaLibrary.itemMenu.addToPlaylist,
     shortcut: 'P',
     onSelect: () => void pickPlaylistFor(entries),
   });
   if (kind === 'folder') {
     out.push({
-      label: ja.itemMenu.removeFromFolder,
+      label: jaLibrary.itemMenu.removeFromFolder,
       shortcut: '⌫',
       onSelect: () => void removeFromViewedFolder(entries),
     });
   }
   out.push('separator');
   out.push({
-    label: ja.itemMenu.group,
+    label: jaLibrary.itemMenu.group,
     shortcut: '⌘G',
     onSelect: () => void groupEntries(entries),
   });
-  out.push({ label: ja.itemMenu.addToUnit, onSelect: () => void pickUnitFor(entries) });
+  out.push({ label: jaLibrary.itemMenu.addToUnit, onSelect: () => void pickUnitFor(entries) });
   if (setUnit !== null && items.length > 0) {
     out.push({
-      label: ja.itemMenu.removeFromUnit,
+      label: jaLibrary.itemMenu.removeFromUnit,
       shortcut: '⌫',
       onSelect: () => void removeFromViewedUnit(entries),
     });
     if (only !== undefined && items.length === 1) {
-      out.push({ label: ja.itemMenu.makeCover, onSelect: () => void makeCover(only) });
+      out.push({ label: jaLibrary.itemMenu.makeCover, onSelect: () => void makeCover(only) });
     }
     out.push({
-      label: ja.itemMenu.moveEarlier,
+      label: jaLibrary.itemMenu.moveEarlier,
       shortcut: '⌥⌘←',
       onSelect: () => void moveWithinUnit(entries, -1),
     });
     out.push({
-      label: ja.itemMenu.moveLater,
+      label: jaLibrary.itemMenu.moveLater,
       shortcut: '⌥⌘→',
       onSelect: () => void moveWithinUnit(entries, 1),
     });
   }
   if (units.length > 0) {
     out.push({
-      label: ja.itemMenu.dissolve,
+      label: jaLibrary.itemMenu.dissolve,
       shortcut: '⌘⇧G',
       onSelect: () => void dissolveUnits(entries),
     });
@@ -159,7 +168,7 @@ export function itemMenu(entries: readonly number[]): MenuEntry[] {
   }
   out.push('separator');
   out.push({
-    label: ja.itemMenu.export,
+    label: jaLibrary.itemMenu.export,
     shortcut: '⌘⇧E',
     onSelect: () => void exportEntries(entries),
   });
@@ -167,13 +176,13 @@ export function itemMenu(entries: readonly number[]): MenuEntry[] {
     const single = getCached(only);
     if (single && single.kind === 'image' && single.animated) {
       out.push({
-        label: ja.itemMenu.exportPngSequence,
+        label: jaLibrary.itemMenu.exportPngSequence,
         onSelect: () => openPngSequenceDialog(single.id),
       });
     }
   }
   out.push({
-    label: ja.credit.creditsList,
+    label: credit.creditsList,
     onSelect: () =>
       openCreditsSheet({
         type: 'items',
@@ -182,7 +191,7 @@ export function itemMenu(entries: readonly number[]): MenuEntry[] {
       }),
   });
   out.push({
-    label: ja.itemMenu.trash,
+    label: jaLibrary.itemMenu.trash,
     shortcut: '⌘⌫',
     danger: true,
     onSelect: () => void trashEntries(entries),

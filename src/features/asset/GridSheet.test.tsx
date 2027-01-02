@@ -1,14 +1,15 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
+import { jaLibrary } from '../../i18n/ja/library';
 import { setAssetSettings } from '../../ipc/asset';
 import { checkGrid, formOf, GridSheet, parseGridForm, withEstimate } from './GridSheet';
 import { imageAsset } from './testAssets';
 
 vi.mock('../../ipc/asset', () => ({ setAssetSettings: vi.fn(async () => 1) }));
 
-const t = ja.asset;
+const t = jaLibrary.asset;
 const GRID = { cellW: 16, cellH: 16, offsetX: 0, offsetY: 0, gapX: 0, gapY: 0, count: null };
 
 describe('格子のシート', () => {
@@ -55,7 +56,7 @@ describe('格子のシート', () => {
     expect(screen.getByText(t.gridCells('8'))).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText(t.count), { target: { value: '6' } });
     fireEvent.change(screen.getByLabelText(t.frameMs), { target: { value: '120' } });
-    fireEvent.click(screen.getByRole('button', { name: ja.common.save }));
+    fireEvent.click(screen.getByRole('button', { name: jaApp.common.save }));
     expect(setAssetSettings).toHaveBeenCalledWith(
       [1],
       {
@@ -105,7 +106,7 @@ describe('格子のシート', () => {
     // 埋めるだけで保存しない（閉じない）
     expect(setAssetSettings).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: ja.common.save }));
+    fireEvent.click(screen.getByRole('button', { name: jaApp.common.save }));
     expect(setAssetSettings).toHaveBeenCalledWith(
       [1],
       {
@@ -131,7 +132,7 @@ describe('格子のシート', () => {
     // プレビューのアニメの操作のほかは「キャンセル」「保存」だけ（格子もないので「格子を外す」もない）
     const preview = screen.getByRole('group', { name: t.gridPreview });
     const buttons = screen.getAllByRole('button').filter((b) => !preview.contains(b));
-    expect(buttons.map((b) => b.textContent)).toEqual([ja.common.cancel, ja.common.save]);
+    expect(buttons.map((b) => b.textContent)).toEqual([jaApp.common.cancel, jaApp.common.save]);
     const form = { ...formOf(imageAsset()), count: '3', frameMs: '80' };
     expect(withEstimate(form, { ...GRID, cellW: 32, count: null })).toEqual({
       ...form,
@@ -158,7 +159,7 @@ describe('格子のシート', () => {
     );
     fireEvent.change(screen.getByLabelText(t.count), { target: { value: '9' } });
     expect(screen.getByRole('alert')).toHaveTextContent(t.gridTooMany('8'));
-    expect(screen.getByRole('button', { name: ja.common.save })).toBeDisabled();
+    expect(screen.getByRole('button', { name: jaApp.common.save })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: t.gridClear }));
     expect(setAssetSettings).toHaveBeenCalledWith([1], { grid: 'clear' }, null);
   });

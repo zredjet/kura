@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { ja } from '../../i18n/ja';
+import { batch } from '../../i18n/ja/workflows/recipes';
 import type { BatchResultDto } from '../../ipc/batch';
 import type { BatchJob } from './batchJobsStore';
 import { batchCounts, batchProgressView, keepsCapsule } from './batchView';
 
-const t = ja.batch;
+const t = batch;
 
 function result(over: Partial<BatchResultDto> = {}): BatchResultDto {
   return {

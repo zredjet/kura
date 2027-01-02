@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { Notice } from '../../components/Notice/Notice';
-import { ja } from '../../i18n/ja';
+import { jaLibrary as ja } from '../../i18n/ja/library';
 import {
   type ItemDetailDto,
   type ItemSummaryDto,

@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
+import { jaLibrary as jaL } from '../../../i18n/ja/library';
 import type { EditNodeDto } from '../../../ipc/edit';
 import { EQ_LIMITS } from '../../../ipc/editConstants';
 import type { ItemSummaryDto } from '../../../ipc/items';
@@ -20,9 +21,8 @@ vi.mock('../../../ipc/items', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../ipc/items')>()),
   getItemDetail: vi.fn(async () => ({ originalName: 'loop.wav' })),
 }));
-
-const t = ja.editor;
-const a = ja.editor.audio;
+const t = editor;
+const a = editor.audio;
 const TOTAL = 96_000;
 
 const ITEM = {
@@ -264,7 +264,7 @@ describe('音声エディタの画面', () => {
         loudnessFresh: true,
       });
       render(<Editor />);
-      const text = ja.asset.loudnessReasons[reason];
+      const text = jaL.asset.loudnessReasons[reason];
       expect(text).toBeDefined();
       expect(screen.getByText(text ?? '')).toBeInTheDocument();
       expect(screen.getByRole('button', { name: a.alignToTarget })).toBeDisabled();
@@ -337,7 +337,7 @@ describe('引数の時刻の欄', () => {
     useEditorStore.setState({ selected: 5 });
     const time = { rate: () => 48_000, frames: () => TOTAL };
     const { rerender } = render(<OpsPanel time={time} />);
-    expect(screen.getByLabelText(ja.editor.ops['audio.trim']?.params.start ?? '')).toHaveValue(
+    expect(screen.getByLabelText(editor.ops['audio.trim']?.params.start ?? '')).toHaveValue(
       '0:01.000',
     );
     expect(screen.getByText(a.samples('48,000'))).toBeInTheDocument();

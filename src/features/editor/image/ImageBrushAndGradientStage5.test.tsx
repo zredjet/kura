@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
 import {
   type EditImageView,
   type EditLayerSummaryDto,
@@ -69,7 +69,7 @@ vi.mock('./tiles', async (importOriginal) => ({
     ({ data, width: w, height: h }) as unknown as ImageData,
 }));
 
-const t = ja.editor;
+const t = editor;
 
 function makeItem(id: number, overrides: Partial<ItemSummaryDto> = {}): ItemSummaryDto {
   return {

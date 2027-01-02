@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../i18n/ja';
+import { recipeMenu as ja_recipeMenu } from '../../i18n/ja/workflows/recipes';
 import type { RecipeSummaryDto } from '../../ipc/recipes';
 import { isImagePresetRecipe } from '../editor/image/PresetPopover';
 import { recipeMenu } from '../sidebar/RecipeList';
@@ -62,7 +62,7 @@ describe('M32a recipe guards', () => {
         typeof e === 'object' &&
         e !== null &&
         'label' in e &&
-        e.label === ja.recipeMenu.editWithSample,
+        e.label === ja_recipeMenu.editWithSample,
     );
     expect(
       plainEdit && typeof plainEdit === 'object' && 'disabled' in plainEdit && plainEdit.disabled,
@@ -86,7 +86,7 @@ describe('M32a recipe guards', () => {
         typeof e === 'object' &&
         e !== null &&
         'label' in e &&
-        e.label === ja.recipeMenu.editWithSample,
+        e.label === ja_recipeMenu.editWithSample,
     );
     expect(mlEdit && typeof mlEdit === 'object' && 'disabled' in mlEdit && mlEdit.disabled).toBe(
       true,

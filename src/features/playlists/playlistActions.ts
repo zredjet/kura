@@ -5,7 +5,7 @@ import {
   askNewPlaylist,
   askPick,
 } from '../../components/Overlay/overlayStore';
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import { getCached } from '../../stores/itemCache';
 import { isUnitEntry, unitIdOf } from '../../ipc/items';
 import {
@@ -86,7 +86,7 @@ export async function movePlaylist(
 /** 新しいプレイリストを作って開く。 */
 export async function createPlaylistInteractive(): Promise<void> {
   const value = await askNewPlaylist({
-    name: ja.newPlaylist.defaultName,
+    name: jaLibrary.newPlaylist.defaultName,
     kind: 'manual',
     granularity: 'file',
   });
@@ -113,7 +113,7 @@ export async function renamePlaylist(id: number, name: string): Promise<void> {
 
 /** 確認してから削除する。開いていればライブラリに戻り、再生していれば止める。 */
 export async function deletePlaylistWithConfirm(playlist: PlaylistSummaryDto): Promise<void> {
-  const t = ja.playlistMenu;
+  const t = jaLibrary.playlistMenu;
   const ok = await askConfirm({
     title: t.deleteTitle,
     message: t.deleteMessage(playlist.name),
@@ -240,7 +240,7 @@ export async function addEntriesToPlaylist(
       saveAddMode(choice);
     }
     if (choice.mode === 'group') {
-      groupName = choice.name || ja.newPlaylist.defaultName;
+      groupName = choice.name || jaLibrary.newPlaylist.defaultName;
     }
   }
   await addSources(playlist, sources, invert, groupName);
@@ -263,7 +263,7 @@ async function addSources(
 ): Promise<void> {
   try {
     const added = await addToPlaylist(playlist.id, sources, { invert, groupName });
-    notify(ja.playlist.added(formatCount(added.entryIds.length), playlist.name));
+    notify(jaLibrary.playlist.added(formatCount(added.entryIds.length), playlist.name));
     refreshPlaylists();
   } catch (error) {
     fail(error);
@@ -275,7 +275,7 @@ export async function pickPlaylistFor(entries: readonly number[]): Promise<void>
   if (entries.length === 0) {
     return;
   }
-  const t = ja.playlist;
+  const t = jaLibrary.playlist;
   const manual = useSidebarStore.getState().playlists.filter((p) => p.kind === 'manual');
   const picked = await askPick<PlaylistSummaryDto>({
     title: t.addTitle,
@@ -288,7 +288,7 @@ export async function pickPlaylistFor(entries: readonly number[]): Promise<void>
           .map((p) => ({
             key: String(p.id),
             label: p.name,
-            detail: `${p.granularity === 'unit' ? ja.playlist.unit : ja.playlist.file} · ${t.items(formatCount(p.itemCount))}`,
+            detail: `${p.granularity === 'unit' ? jaLibrary.playlist.unit : jaLibrary.playlist.file} · ${t.items(formatCount(p.itemCount))}`,
             value: p,
           })),
       ),
@@ -305,7 +305,7 @@ export async function removeFromPlaylist(id: number, entryIds: number[]): Promis
   }
   try {
     await removeEntries(id, entryIds);
-    notify(ja.playlist.removed(formatCount(entryIds.length)));
+    notify(jaLibrary.playlist.removed(formatCount(entryIds.length)));
     refreshPlaylists();
   } catch (error) {
     fail(error);
@@ -317,8 +317,8 @@ export async function snapshotPlaylist(id: number, entryIds: number[] | null): P
   try {
     const previous = await snapshotToFiles(id, entryIds);
     refreshPlaylists();
-    notify(ja.playlist.snapshotDone, {
-      label: ja.playlist.undo,
+    notify(jaLibrary.playlist.snapshotDone, {
+      label: jaLibrary.playlist.undo,
       run: () => {
         restoreEntries(id, previous).then(refreshPlaylists).catch(fail);
       },

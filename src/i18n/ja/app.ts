@@ -77,6 +77,8 @@ export const jaApp = {
     cancel: 'キャンセル',
     close: '閉じる',
     save: '保存',
+    openFailed: '開けませんでした',
+    retry: 'もう一度',
     failed: (message: string) => `操作できませんでした：${message}`,
   },
   colors: {

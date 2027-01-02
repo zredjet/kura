@@ -5,7 +5,8 @@
 
 import { create } from 'zustand';
 
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
+import { merge } from '../../i18n/ja/workflows/recipes';
 import {
   type Anchor,
   type BatchPrecheckDto,
@@ -219,7 +220,7 @@ export async function openMerge(entries: readonly number[]): Promise<void> {
     if (mine !== opened) return;
     if (items.length === 0) {
       useMergeStore.setState({ ...CLOSED });
-      notify(ja.merge.nothing);
+      notify(merge.nothing);
       return;
     }
     useMergeStore.setState({ selected: items, origins });
@@ -227,7 +228,7 @@ export async function openMerge(entries: readonly number[]): Promise<void> {
   } catch (error) {
     if (mine !== opened) return;
     useMergeStore.setState({ ...CLOSED });
-    notify(ja.common.failed(error instanceof Error ? error.message : String(error)));
+    notify(jaApp.common.failed(error instanceof Error ? error.message : String(error)));
   }
 }
 
@@ -242,7 +243,7 @@ export async function setMergeOrder(order: MergeOrder): Promise<void> {
       if (mine !== opened) return;
       byName = sorted;
     } catch (error) {
-      notify(ja.common.failed(error instanceof Error ? error.message : String(error)));
+      notify(jaApp.common.failed(error instanceof Error ? error.message : String(error)));
       return;
     }
   }
@@ -294,7 +295,7 @@ export async function startMergeJob(): Promise<void> {
   useMergeStore.setState({ starting: true, error: null });
   try {
     await startMerge(requestOf(s));
-    notify(ja.merge.started);
+    notify(merge.started);
     closeMerge();
   } catch (error) {
     useMergeStore.setState({

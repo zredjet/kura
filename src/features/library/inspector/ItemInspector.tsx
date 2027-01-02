@@ -9,7 +9,7 @@ import { FolderIcon } from '../../../components/icons/FolderIcon';
 import { LinkIcon } from '../../../components/icons/LinkIcon';
 import { MoreIcon } from '../../../components/icons/MoreIcon';
 import { UnitIcon } from '../../../components/icons/UnitIcon';
-import { ja } from '../../../i18n/ja';
+import { jaLibrary } from '../../../i18n/ja/library';
 import { getItemDetail } from '../../../ipc/items';
 import { dateTimeLabel } from '../../../lib/dates';
 import { shortHash } from '../../../lib/format';
@@ -37,7 +37,7 @@ import { ItemPreview } from './ItemPreview';
 import { NoteField } from './NoteField';
 import { useLoaded } from './useLoaded';
 
-const t = ja.inspector;
+const t = jaLibrary.inspector;
 
 /** T キーで移るタグの入力欄を見分ける属性。 */
 export const TAG_FOCUS_KEY = 'inspector-tags';
@@ -114,7 +114,7 @@ export function ItemInspector({
         )}
         {editable && !trashed && canEdit(item) && (
           <Button size="sm" className={styles.editButton} onClick={() => void openEditor(item)}>
-            {ja.itemMenu.edit}
+            {jaLibrary.itemMenu.edit}
           </Button>
         )}
       </div>
@@ -234,7 +234,9 @@ export function ItemInspector({
             className={styles.moreButton}
             aria-label={t.more}
             aria-haspopup="menu"
-            onClick={(e) => openMenuBelow(e.currentTarget, ja.itemMenu.label, itemMenu([id]))}
+            onClick={(e) =>
+              openMenuBelow(e.currentTarget, jaLibrary.itemMenu.label, itemMenu([id]))
+            }
           >
             <MoreIcon size={16} />
           </button>

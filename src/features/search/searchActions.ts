@@ -1,7 +1,8 @@
 /** 検索とスマートフォルダの操作（保存・上書き・改名・削除）。 */
 
 import { askConfirm, askText } from '../../components/Overlay/overlayStore';
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
+import { jaLibrary } from '../../i18n/ja/library';
 import {
   deleteSmartFolder,
   saveSmartFolder,
@@ -19,20 +20,20 @@ export async function saveAsSmartFolder(query: string): Promise<boolean> {
   let saved = false;
   await attempt(async () => {
     if (!query.trim()) {
-      notify(ja.search.needQuery);
+      notify(jaApp.search.needQuery);
       return;
     }
     const name = await askText({
-      title: ja.search.saveTitle,
-      label: ja.search.saveLabel,
+      title: jaApp.search.saveTitle,
+      label: jaApp.search.saveLabel,
       initial: '',
-      confirm: ja.search.saveConfirm,
+      confirm: jaApp.search.saveConfirm,
     });
     if (!name) {
       return;
     }
     const id = await saveSmartFolder(name, query);
-    notify(ja.search.saved(name));
+    notify(jaApp.search.saved(name));
     await useSidebarStore.getState().load();
     useViewStore.getState().setView({ kind: 'smart', id });
     saved = true;
@@ -45,11 +46,11 @@ export async function updateSmartQuery(id: number, name: string, query: string):
   let saved = false;
   await attempt(async () => {
     if (!query.trim()) {
-      notify(ja.search.needQuery);
+      notify(jaApp.search.needQuery);
       return;
     }
     await updateSmartFolder(id, { query });
-    notify(ja.search.updated(name));
+    notify(jaApp.search.updated(name));
     await useSidebarStore.getState().load();
     const view = useViewStore.getState().view;
     if (view.kind === 'smart' && view.id === id) {
@@ -74,9 +75,9 @@ export function renameSmartFolder(id: number, name: string): Promise<void> {
 export function deleteSmartWithConfirm(folder: SmartFolderDto): Promise<void> {
   return attempt(async () => {
     const ok = await askConfirm({
-      title: ja.smartMenu.deleteTitle,
-      message: ja.smartMenu.deleteMessage(folder.name),
-      confirm: ja.smartMenu.deleteConfirm,
+      title: jaLibrary.smartMenu.deleteTitle,
+      message: jaLibrary.smartMenu.deleteMessage(folder.name),
+      confirm: jaLibrary.smartMenu.deleteConfirm,
     });
     if (!ok) {
       return;

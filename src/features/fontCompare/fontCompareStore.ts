@@ -10,8 +10,8 @@
  */
 
 import { create } from 'zustand';
-
-import { ja } from '../../i18n/ja';
+import { jaApp as jaA } from '../../i18n/ja/app';
+import { jaLibrary as jaL } from '../../i18n/ja/library';
 import {
   getItemDetail,
   getItems,
@@ -152,7 +152,7 @@ export interface FontCompareState {
 }
 
 const INITIAL_TYPOGRAPHY = {
-  sampleText: ja.fontCompare.presets.dialogue.text,
+  sampleText: jaL.fontCompare.presets.dialogue.text,
   activePresetId: 'dialogue' as FontPresetId | null,
   fontSize: 32,
   fontWeight: 400,
@@ -517,7 +517,7 @@ async function runRatingUndo(
       return;
     }
     if (latest.item.rating !== opts.expectedRating) {
-      notify(ja.fontCompare.noticeUndoSkipped);
+      notify(jaL.fontCompare.noticeUndoSkipped);
       return;
     }
     await updateItems([opts.itemId], { rating: opts.prevRating }, opts.sessionId);
@@ -527,10 +527,10 @@ async function runRatingUndo(
     ratingVersions.set(opts.itemId, (ratingVersions.get(opts.itemId) ?? 0) + 1);
     applyCommittedRating(get, set, opts.sessionSeq, opts.itemId, opts.prevRating);
     syncAfterRating(opts.itemId, !get().open);
-    notify(ja.fontCompare.noticeRated(opts.prevRating));
+    notify(jaL.fontCompare.noticeRated(opts.prevRating));
   } catch (error: unknown) {
     if (useLibraryStore.getState().sessionSeq === opts.sessionSeq) {
-      notify(ja.common.failed(messageOf(error)));
+      notify(jaA.common.failed(messageOf(error)));
     }
   } finally {
     if (activeUndoToken === myUndoToken) {
@@ -720,7 +720,7 @@ export const useFontCompareStore = create<FontCompareState>((set, get) => ({
   setSampleText: (sampleText) => set({ sampleText, activePresetId: null }),
   applyPreset: (presetId) =>
     set({
-      sampleText: ja.fontCompare.presets[presetId].text,
+      sampleText: jaL.fontCompare.presets[presetId].text,
       activePresetId: presetId,
     }),
   setFontSize: (fontSize) => set({ fontSize: clamp(Math.round(fontSize), 12, 96) }),
@@ -766,8 +766,8 @@ export const useFontCompareStore = create<FontCompareState>((set, get) => ({
       ratingVersions.set(itemId, (ratingVersions.get(itemId) ?? 0) + 1);
       applyCommittedRating(get, set, sessionSeq, itemId, rating);
       syncAfterRating(itemId, !get().open);
-      notify(ja.fontCompare.noticeRated(rating), {
-        label: ja.fontCompare.undo,
+      notify(jaL.fontCompare.noticeRated(rating), {
+        label: jaL.fontCompare.undo,
         run: () => {
           void runRatingUndo(get, set, {
             sessionSeq,
@@ -780,7 +780,7 @@ export const useFontCompareStore = create<FontCompareState>((set, get) => ({
       });
     } catch (error: unknown) {
       if (useLibraryStore.getState().sessionSeq === sessionSeq) {
-        notify(ja.common.failed(messageOf(error)));
+        notify(jaA.common.failed(messageOf(error)));
       }
     } finally {
       releaseItemLock(itemId, lockToken, set);

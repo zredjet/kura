@@ -7,7 +7,7 @@ paths:
 
 # データベースのルール
 
-- スキーマの正は `docs/data-model.md`。変更するときは同じ作業で docs も更新する。
+- スキーマの基準正本は `docs/data-model.md`（R9 追記禁止）、新規スキーマ変更の追記先は `docs/current/data-model-addendum.md`。変更するときは同じ作業で `docs/current/data-model-addendum.md` を更新する。
 - スキーマ変更は `crates/kura-core/migrations/NNNN_説明.sql` を新規追加する。適用済みのファイルは絶対に編集しない。
 - 接続時の PRAGMA：`journal_mode=WAL`、`synchronous=NORMAL`、`foreign_keys=ON`、`temp_store=MEMORY`、`mmap_size=268435456`、`cache_size=-65536`。
 - 書き込みは単一ライタースレッドに集約する。読み取りは読み取り専用接続のプールから。

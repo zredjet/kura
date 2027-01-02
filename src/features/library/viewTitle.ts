@@ -1,4 +1,4 @@
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import type { FolderNodeDto } from '../../ipc/folders';
 import type { ListView } from '../../ipc/items';
 import type { ProjectDto } from '../../ipc/projects';
@@ -14,24 +14,24 @@ export function viewTitle(
 ): string {
   switch (view.kind) {
     case 'all':
-      return ja.sidebar.all;
+      return jaLibrary.sidebar.all;
     case 'recent':
-      return ja.sidebar.recent;
+      return jaLibrary.sidebar.recent;
     case 'unsorted':
-      return ja.sidebar.unsorted;
+      return jaLibrary.sidebar.unsorted;
     case 'untagged':
-      return ja.sidebar.untagged;
+      return jaLibrary.sidebar.untagged;
     case 'random':
-      return ja.sidebar.random;
+      return jaLibrary.sidebar.random;
     case 'trash':
-      return ja.sidebar.trash;
+      return jaLibrary.sidebar.trash;
     case 'folder':
-      return folders.find((f) => f.id === view.id)?.name ?? ja.sidebar.folders;
+      return folders.find((f) => f.id === view.id)?.name ?? jaLibrary.sidebar.folders;
     case 'unit':
-      return getCachedUnit(view.id)?.name ?? ja.library.unitTitle;
+      return getCachedUnit(view.id)?.name ?? jaLibrary.library.unitTitle;
     case 'smart':
-      return smart.find((s) => s.id === view.id)?.name ?? ja.library.smartTitle;
+      return smart.find((s) => s.id === view.id)?.name ?? jaLibrary.library.smartTitle;
     case 'project':
-      return projects.find((p) => p.id === view.id)?.name ?? ja.library.projectTitle;
+      return projects.find((p) => p.id === view.id)?.name ?? jaLibrary.library.projectTitle;
   }
 }

@@ -1,7 +1,8 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
+import { jaLibrary } from '../../i18n/ja/library';
 import type { TagListEntryDto } from '../../ipc/tags';
 import { useViewStore } from '../../stores/viewStore';
 import { TagsView, usageText } from './TagsView';
@@ -23,12 +24,12 @@ vi.mock('../../ipc/tags', () => ({
   ]),
 }));
 
-const t = ja.tagsView;
+const t = jaApp.tagsView;
 
 describe('usageText', () => {
   it('件数と自動・手動、ユニット。どこにも付いていなければそう言う', () => {
     expect(usageText(entry({ name: 'a', items: 128, auto: 120, units: 2 }))).toBe(
-      `${ja.library.itemCount('128')} · ${t.sources('120', '8')} · ${t.units('2')}`,
+      `${jaLibrary.library.itemCount('128')} · ${t.sources('120', '8')} · ${t.units('2')}`,
     );
     expect(usageText(entry({ name: 'a', units: 1 }))).toBe(t.units('1'));
     expect(usageText(entry({ name: 'a' }))).toBe(t.unused);

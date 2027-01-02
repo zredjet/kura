@@ -12,7 +12,8 @@ import { useEditorStore } from '../editor/editorStore';
 import { closePngSequenceDialog, openPngSequenceDialog } from '../export/pngSequenceStore';
 import { updatePlayerPrefs } from '../player/playerActions';
 import { usePlayerStore } from '../player/playerStore';
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
+import { jaLibrary } from '../../i18n/ja/library';
 import { audioAsset, imageAsset, summary, withAuditionLoop } from '../asset/testAssets';
 import { type AssetData, useAssetData } from '../asset/useAssetData';
 import { selectOne } from './selection';
@@ -181,20 +182,20 @@ describe('QuickLook の再生の操作', () => {
     expect(video).not.toBeNull();
     expect(video).not.toHaveAttribute('controls');
     expect(video?.volume).toBeCloseTo(0.4, 6);
-    const group = screen.getByRole('group', { name: ja.quickLook.controls });
+    const group = screen.getByRole('group', { name: jaLibrary.quickLook.controls });
     expect(group).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: ja.quickLook.back })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: ja.quickLook.forward })).toBeInTheDocument();
-    expect(screen.getByRole('slider', { name: ja.seek.label })).toBeInTheDocument();
-    expect(screen.getByRole('slider', { name: ja.quickLook.volume })).toHaveValue('40');
+    expect(screen.getByRole('button', { name: jaLibrary.quickLook.back })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: jaLibrary.quickLook.forward })).toBeInTheDocument();
+    expect(screen.getByRole('slider', { name: jaLibrary.seek.label })).toBeInTheDocument();
+    expect(screen.getByRole('slider', { name: jaLibrary.quickLook.volume })).toHaveValue('40');
   });
 
   it('再生ボタンで鳴らし、音量はプレーヤーの設定を変える', () => {
     show(summary({ kind: 'video' }));
     // jsdom の要素は止まったまま（paused）なので、押すと鳴らす
-    fireEvent.click(screen.getByRole('button', { name: ja.quickLook.play }));
+    fireEvent.click(screen.getByRole('button', { name: jaLibrary.quickLook.play }));
     expect(play).toHaveBeenCalled();
-    fireEvent.change(screen.getByRole('slider', { name: ja.quickLook.volume }), {
+    fireEvent.change(screen.getByRole('slider', { name: jaLibrary.quickLook.volume }), {
       target: { value: '75' },
     });
     expect(updatePlayerPrefs).toHaveBeenCalledWith({ volume: 75 });
@@ -206,7 +207,7 @@ describe('QuickLook の再生の操作', () => {
     });
     const audio = container.querySelector('audio');
     expect(audio).not.toHaveAttribute('controls');
-    expect(screen.getByRole('group', { name: ja.quickLook.controls })).toBeInTheDocument();
+    expect(screen.getByRole('group', { name: jaLibrary.quickLook.controls })).toBeInTheDocument();
     const wave = screen.getByTestId('waveform');
     expect(wave).toHaveAttribute('data-seekable', 'true');
     fireEvent.click(wave);
@@ -215,7 +216,7 @@ describe('QuickLook の再生の操作', () => {
 
   it('画像・フォントではカプセルを出さない', () => {
     show(summary());
-    expect(screen.queryByRole('group', { name: ja.quickLook.controls })).toBeNull();
+    expect(screen.queryByRole('group', { name: jaLibrary.quickLook.controls })).toBeNull();
   });
 
   it('画像では 7 種キャンバス背景ピッカーとキャンバス背景ステージを出し、展開中は QuickLook の Escape/Space を遮断する（M28-2）', () => {
@@ -245,12 +246,12 @@ describe('QuickLook の再生の操作', () => {
     expect(trigger).not.toBeNull();
 
     fireEvent.click(trigger);
-    const pop = screen.getByRole('dialog', { name: ja.appearance.canvasBg });
+    const pop = screen.getByRole('dialog', { name: jaApp.appearance.canvasBg });
     expect(pop).toHaveAttribute('data-surface', 'dark');
     fireEvent.keyDown(window, { key: ' ', cancelable: true });
     expect(useViewStore.getState().quickLook).toBe(true);
     fireEvent.keyDown(window, { key: 'Escape', cancelable: true });
-    expect(screen.queryByRole('dialog', { name: ja.appearance.canvasBg })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: jaApp.appearance.canvasBg })).toBeNull();
     expect(useViewStore.getState().quickLook).toBe(true);
     imgView.unmount();
 

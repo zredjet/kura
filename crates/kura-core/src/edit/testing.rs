@@ -103,3 +103,56 @@ pub(crate) fn insert_version_with(
     }
     id
 }
+
+/// テスト用に事前コンパイル済み BiRefNet のダミー導入先（公開 API のみ使用）を配置する。
+pub(crate) fn install_fake_ready_birefnet(
+    mgr: &crate::ml_models::MlModelManager,
+) -> crate::ml_models::InstalledReceipt {
+    use crate::ml_models::{
+        CompiledArtifactReceipt, InstallSource, InstalledReceipt, MlModelId, manifest,
+    };
+    let m = manifest(MlModelId::BiRefNet);
+    let target = mgr
+        .models_dir()
+        .join(m.id.slug())
+        .join(m.manifest_digest_short());
+    let _ = std::fs::remove_dir_all(&target);
+    std::fs::create_dir_all(&target).unwrap();
+    for f in m.files {
+        let fp = target.join(f.rel_path);
+        std::fs::create_dir_all(fp.parent().unwrap()).unwrap();
+        let file = std::fs::File::create(&fp).unwrap();
+        file.set_len(f.size_bytes).unwrap();
+    }
+    let mut compiled_artifacts = Vec::new();
+    let mut total_size = 0u64;
+    for b in m.bundles {
+        let bdir = target.join(b.compiled_name);
+        let mut bundle_size = 0u64;
+        for entry in walkdir::WalkDir::new(&bdir).follow_links(false) {
+            let entry = entry.unwrap();
+            if entry.file_type().is_file() {
+                bundle_size = bundle_size.saturating_add(entry.metadata().unwrap().len());
+            }
+        }
+        total_size = total_size.saturating_add(bundle_size);
+        compiled_artifacts.push(CompiledArtifactReceipt {
+            name: b.compiled_name.to_string(),
+            sha256: "0".repeat(64),
+        });
+    }
+    let receipt = InstalledReceipt {
+        model_id: m.id.id().to_string(),
+        manifest_digest: m.manifest_digest(),
+        installed_at: crate::time::now_ms(),
+        size_bytes: total_size,
+        source: InstallSource::LocalImport,
+        compiled_artifacts,
+    };
+    std::fs::write(
+        target.join("installed.json"),
+        serde_json::to_vec(&receipt).unwrap(),
+    )
+    .unwrap();
+    receipt
+}

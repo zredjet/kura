@@ -8,7 +8,7 @@
  * - 文言は `ja.editor.ops[id]`（名前・引数・列挙の値）。
  */
 
-import { ja } from '../../i18n/ja';
+import { editor } from '../../i18n/ja/editor';
 import type { EditNodeDto, JsonValue, OpDescriptor, ParamSpec } from '../../ipc/edit';
 import { EDIT_CATALOG } from '../../ipc/editConstants';
 import { formatCount } from '../../lib/format';
@@ -17,7 +17,7 @@ import { toHex } from './image/color';
 import { type EditorKind, opInputsOf } from './kindTraits';
 import { registerOpsCatalog } from './opsCatalogBridge';
 
-const t = ja.editor;
+const t = editor;
 
 /** 引数の値のコンテナ（ノードの `params`）。 */
 export type ParamValues = Record<string, JsonValue>;
@@ -55,7 +55,7 @@ export type ParamControl =
 export const SEGMENTED_MAX = 4;
 
 /** 「操作を追加」の分類。 */
-export type OpCategory = keyof typeof ja.editor.opCategories;
+export type OpCategory = keyof typeof editor.opCategories;
 
 const CATEGORY_ORDER: readonly OpCategory[] = [
   'geometry',

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { syncAppearance } from '../app/appearance';
-import { ja } from '../i18n/ja';
+import { jaApp } from '../i18n/ja/app';
 import { useNoticeStore } from './noticeStore';
 import {
   CANVAS_BG_OPTIONS,
@@ -177,7 +177,7 @@ describe('useThemeStore.setTheme とシステムテーマ監視・競合防御',
     });
     expect(root.dataset.theme).toBe('dark');
     expect(root.dataset.themePref).toBe('dark');
-    expect(useNoticeStore.getState().message).toBe(ja.common.failed('disk error'));
+    expect(useNoticeStore.getState().message).toBe(jaApp.common.failed('disk error'));
     expect(warn).toHaveBeenCalledOnce();
     warn.mockRestore();
   });
@@ -225,7 +225,7 @@ describe('useThemeStore.setTheme とシステムテーマ監視・競合防御',
       });
       expect(root.dataset.theme).toBe('light');
       expect(root.dataset.themePref).toBe('light');
-      expect(useNoticeStore.getState().message).toBe(ja.common.failed('second failed'));
+      expect(useNoticeStore.getState().message).toBe(jaApp.common.failed('second failed'));
     } finally {
       mm.restore();
       warn.mockRestore();

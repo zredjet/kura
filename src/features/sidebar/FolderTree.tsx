@@ -6,7 +6,8 @@ import { ChevronRightIcon } from '../../components/icons/ChevronRightIcon';
 import { FolderIcon } from '../../components/icons/FolderIcon';
 import { PlusIcon } from '../../components/icons/PlusIcon';
 import { UnitIcon } from '../../components/icons/UnitIcon';
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
+import { jaLibrary } from '../../i18n/ja/library';
 import type { FolderNodeDto } from '../../ipc/folders';
 import type { ListView } from '../../ipc/items';
 import { formatCount } from '../../lib/format';
@@ -68,51 +69,51 @@ export function FolderTree({ current }: { current: ListView | null }) {
 
   const menuFor = (folder: FolderNodeDto): MenuEntry[] => [
     {
-      label: ja.folderMenu.newSubfolder,
+      label: jaLibrary.folderMenu.newSubfolder,
       shortcut: '⌘⇧N',
       onSelect: () => setEditing({ kind: 'create', parentId: folder.id }),
     },
     {
-      label: ja.folderMenu.rename,
+      label: jaLibrary.folderMenu.rename,
       shortcut: '↩',
       onSelect: () => setEditing({ kind: 'rename', id: folder.id }),
     },
     'separator',
     {
-      label: ja.colors.none,
+      label: jaApp.colors.none,
       icon: <span className={styles.swatch} />,
       disabled: folder.color === null,
       onSelect: () => void setFolderColor(folder.id, null),
     },
     ...COLORS.map((color) => ({
-      label: ja.colors[color],
+      label: jaApp.colors[color],
       icon: <span className={styles.swatch} data-color={color} />,
       disabled: folder.color === color,
       onSelect: () => void setFolderColor(folder.id, color),
     })),
     'separator',
-    { label: ja.folderMenu.move, onSelect: () => void pickFolderDestination(folder) },
+    { label: jaLibrary.folderMenu.move, onSelect: () => void pickFolderDestination(folder) },
     ...(folder.unitId === null
       ? [
           {
-            label: ja.folderMenu.useAsUnit,
+            label: jaLibrary.folderMenu.useAsUnit,
             shortcut: '⌘G',
             onSelect: () => void makeFolderUnit(folder),
           },
         ]
       : [
           {
-            label: ja.folderMenu.openUnit,
+            label: jaLibrary.folderMenu.openUnit,
             onSelect: () => openUnit(folder.unitId as number),
           },
           {
-            label: ja.folderMenu.stopUnit,
+            label: jaLibrary.folderMenu.stopUnit,
             onSelect: () => void stopUnit(folder.unitId as number),
           },
         ]),
     'separator',
     {
-      label: ja.folderMenu.delete,
+      label: jaLibrary.folderMenu.delete,
       shortcut: '⌘⌫',
       danger: true,
       onSelect: () => void deleteFolderWithConfirm(folder),
@@ -132,7 +133,7 @@ export function FolderTree({ current }: { current: ListView | null }) {
     if (e.key === 'Enter' && plain) {
       setEditing({ kind: 'rename', id: folder.id });
     } else if (e.key === 'Enter' && e.ctrlKey) {
-      openMenuBelow(e.currentTarget, ja.folderMenu.label(folder.name), menuFor(folder));
+      openMenuBelow(e.currentTarget, jaLibrary.folderMenu.label(folder.name), menuFor(folder));
     } else if (e.key === 'ArrowRight' && plain && hasChildren) {
       setExpanded(folder.id, true);
     } else if (e.key === 'ArrowLeft' && plain && hasChildren) {
@@ -165,22 +166,22 @@ export function FolderTree({ current }: { current: ListView | null }) {
 
   const onContextMenu = (e: MouseEvent, folder: FolderNodeDto) => {
     e.preventDefault();
-    openMenuAt(e.clientX, e.clientY, ja.folderMenu.label(folder.name), menuFor(folder));
+    openMenuAt(e.clientX, e.clientY, jaLibrary.folderMenu.label(folder.name), menuFor(folder));
   };
 
   return (
-    <section className={styles.section} aria-label={ja.sidebar.folders}>
+    <section className={styles.section} aria-label={jaLibrary.sidebar.folders}>
       {/* いちばん上へ移すときは見出しに落とす */}
       <div
         className={styles.sectionHeader}
         data-drop-folders-root=""
         data-drop={dropTarget?.kind === 'root' ? 'inside' : undefined}
       >
-        <h2 className={styles.sectionTitle}>{ja.sidebar.folders}</h2>
+        <h2 className={styles.sectionTitle}>{jaLibrary.sidebar.folders}</h2>
         <button
           type="button"
           className={styles.addButton}
-          aria-label={ja.sidebar.addFolder}
+          aria-label={jaLibrary.sidebar.addFolder}
           onClick={() => setEditing({ kind: 'create', parentId: null })}
         >
           <PlusIcon size={14} strokeWidth={2} />
@@ -212,7 +213,9 @@ export function FolderTree({ current }: { current: ListView | null }) {
                 className={styles.disclosure}
                 tabIndex={-1}
                 aria-label={
-                  row.expanded ? ja.sidebar.collapse(folder.name) : ja.sidebar.expand(folder.name)
+                  row.expanded
+                    ? jaLibrary.sidebar.collapse(folder.name)
+                    : jaLibrary.sidebar.expand(folder.name)
                 }
                 aria-hidden={!row.hasChildren}
                 disabled={!row.hasChildren}
@@ -228,7 +231,7 @@ export function FolderTree({ current }: { current: ListView | null }) {
                   </span>
                   <InlineName
                     initial={folder.name}
-                    label={ja.sidebar.folderName}
+                    label={jaLibrary.sidebar.folderName}
                     onCommit={(name) => {
                       setEditing(null);
                       void renameFolder(folder.id, name);
@@ -264,7 +267,7 @@ export function FolderTree({ current }: { current: ListView | null }) {
                   </span>
                   <span className={styles.rowLabel}>{folder.name}</span>
                   {folder.unitId !== null && (
-                    <span className={styles.unitMark} title={ja.sidebar.usedAsUnit}>
+                    <span className={styles.unitMark} title={jaLibrary.sidebar.usedAsUnit}>
                       <UnitIcon size={12} strokeWidth={2} />
                     </span>
                   )}
@@ -305,7 +308,7 @@ function NewFolderRow({ depth, parentId }: { depth: number; parentId: number | n
         </span>
         <InlineName
           initial=""
-          label={ja.sidebar.folderName}
+          label={jaLibrary.sidebar.folderName}
           onCommit={(name) => {
             setEditing(null);
             void createFolderNamed(parentId, name);

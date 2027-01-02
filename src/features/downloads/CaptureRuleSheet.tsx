@@ -4,7 +4,7 @@ import { Button } from '../../components/Button/Button';
 import { Dialog } from '../../components/Dialog/Dialog';
 import { askConfirm } from '../../components/Overlay/overlayStore';
 import { Switch } from '../../components/Switch/Switch';
-import { ja } from '../../i18n/ja';
+import { downloads } from '../../i18n/ja/workflows/downloads';
 import {
   type CaptureModeDto,
   type CaptureRuleDto,
@@ -16,7 +16,7 @@ import { notify } from '../../stores/noticeStore';
 import { destLabel, fail, pickDestFolder } from './downloadActions';
 import styles from './Downloads.module.css';
 
-const t = ja.downloads.capture;
+const t = downloads.capture;
 const s = t.sheet;
 
 const MODES: CaptureModeDto[] = ['element', 'fullPage', 'viewport'];
@@ -238,7 +238,7 @@ export function CaptureRuleSheet({
                   className={styles.smallButton}
                   onClick={() => change({ destFolderId: null })}
                 >
-                  {ja.downloads.destClear}
+                  {downloads.destClear}
                 </button>
               )}
             </span>

@@ -5,7 +5,8 @@ import { ChevronDownIcon } from '../../components/icons/ChevronDownIcon';
 import { ChevronLeftIcon } from '../../components/icons/ChevronLeftIcon';
 import { InfoIcon } from '../../components/icons/InfoIcon';
 import { type MenuEntry, openMenuBelow } from '../../components/Menu/menuStore';
-import { ja } from '../../i18n/ja';
+import { editor } from '../../i18n/ja/editor';
+import { recipeEditor, saveRecipe } from '../../i18n/ja/workflows/recipes';
 import { ItemInspector } from '../library/inspector/ItemInspector';
 import styles from './Editor.module.css';
 import { useEditorKeys } from './editorKeys';
@@ -33,7 +34,7 @@ import {
   useEditorStore,
 } from './editorStore';
 
-const t = ja.editor;
+const t = editor;
 
 /**
  * エディタのシェル（design.md §3.1「画像エディタ」。M12 の段 5、M13 の段 6a で種類ごとの部品と分けた）：main の窓いっぱいの層
@@ -177,7 +178,7 @@ function saveMenu(
     { label: t.revert, disabled: busy, onSelect: openRevert },
     { label: t.versions, onSelect: openVersions },
     'separator',
-    { label: ja.saveRecipe.menu, onSelect: openSaveRecipe },
+    { label: saveRecipe.menu, onSelect: openSaveRecipe },
   ];
 }
 
@@ -197,7 +198,7 @@ function RecipeSaveControls() {
           disabled={!ready}
           onClick={() => requestSave()}
         >
-          <span className={styles.saveLabel}>{ja.recipeEditor.save}</span>
+          <span className={styles.saveLabel}>{recipeEditor.save}</span>
         </button>
       </div>
     </div>
@@ -294,7 +295,7 @@ function TopBar({ ui }: { ui: EditorKindUi }) {
       <div className={styles.heading} data-tauri-drag-region>
         <div className={styles.nameRow} data-tauri-drag-region>
           <span className={styles.title}>
-            {recipe ? ja.recipeEditor.banner(recipe.name, item?.title ?? '') : (item?.title ?? '')}
+            {recipe ? recipeEditor.banner(recipe.name, item?.title ?? '') : (item?.title ?? '')}
           </span>
           {dirty && <span className={styles.unsaved}>{t.unsaved}</span>}
         </div>

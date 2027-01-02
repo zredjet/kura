@@ -2,7 +2,8 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useScrub } from '../../components/SeekBar/useScrub';
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
+import { jaLibrary } from '../../i18n/ja/library';
 import { imageAsset, summary } from '../asset/testAssets';
 import type { Queue } from './engine/types';
 import { toggleFullscreen } from './playerActions';
@@ -80,7 +81,7 @@ vi.mock('../library/inspector/ItemInspector', () => ({
   TAG_FOCUS_KEY: 'tag-input',
   ItemInspector: () => (
     <div data-testid="info-panel">
-      <input data-focus-key="tag-input" aria-label={ja.inspector.addTagLabel} />
+      <input data-focus-key="tag-input" aria-label={jaLibrary.inspector.addTagLabel} />
     </div>
   ),
 }));
@@ -116,7 +117,7 @@ vi.mock('./SidePanel', () => ({
   SidePanel: ({ panel }: { panel: 'queue' | 'info' }) => (
     <aside data-testid={`side-panel-${panel}`} aria-label={panel}>
       {panel === 'info' && (
-        <input data-focus-key="tag-input" aria-label={ja.inspector.addTagLabel} />
+        <input data-focus-key="tag-input" aria-label={jaLibrary.inspector.addTagLabel} />
       )}
     </aside>
   ),
@@ -197,7 +198,7 @@ describe('Theater 操作非表示（純粋な全画面）モード（ADR-274）'
     const { container } = render(<Theater />);
     const theater = container.querySelector('[data-theater]') as HTMLElement;
     const stage = container.querySelector('section') as HTMLElement;
-    const hideBtn = screen.getByRole('button', { name: ja.player.hideControls });
+    const hideBtn = screen.getByRole('button', { name: jaLibrary.player.hideControls });
 
     expect(screen.getByTestId('side-panel-queue')).toBeInTheDocument();
     expect(theater).not.toHaveAttribute('data-chrome-hidden');
@@ -295,7 +296,7 @@ describe('Theater 操作非表示（純粋な全画面）モード（ADR-274）'
       },
     });
     render(<Theater />);
-    const playAgain = screen.getByRole('button', { name: ja.player.playAgain });
+    const playAgain = screen.getByRole('button', { name: jaLibrary.player.playAgain });
     fireEvent.click(playAgain, { button: 0 });
     expect(controller.play).toHaveBeenCalledOnce();
   });
@@ -420,7 +421,7 @@ describe('Theater 操作非表示（純粋な全画面）モード（ADR-274）'
     expect(controller.endScrub).toHaveBeenCalledTimes(2);
 
     // 2. PlayBar シークバーのスクラブ中に H → 同様に endScrub で安全解除され、復帰後も再スクラブできる
-    const seekBar = screen.getByRole('slider', { name: ja.seek.label })
+    const seekBar = screen.getByRole('slider', { name: jaLibrary.seek.label })
       .parentElement as HTMLElement;
     fireEvent.pointerDown(seekBar, { button: 0, pointerId: 3, clientX: 250 });
     expect(seekBar).toHaveAttribute('data-scrubbing', 'true');
@@ -444,12 +445,12 @@ describe('Theater 操作非表示（純粋な全画面）モード（ADR-274）'
     const { container } = render(
       <>
         <button type="button" onClick={behindClick}>
-          {ja.player.openTheater}
+          {jaLibrary.player.openTheater}
         </button>
         <Theater />
       </>,
     );
-    const behind = screen.getByRole('button', { name: ja.player.openTheater });
+    const behind = screen.getByRole('button', { name: jaLibrary.player.openTheater });
     const stage = container.querySelector('section') as HTMLElement;
     behind.focus();
     expect(document.activeElement).toBe(behind);
@@ -470,7 +471,7 @@ describe('Theater 操作非表示（純粋な全画面）モード（ADR-274）'
 
     // ピッカーを展開するとポータルも data-surface="dark" になり、H/Space/ArrowRight/Escape がシアターへ漏れない
     fireEvent.click(trigger);
-    const pop = screen.getByRole('dialog', { name: ja.appearance.canvasBg });
+    const pop = screen.getByRole('dialog', { name: jaApp.appearance.canvasBg });
     expect(pop).toHaveAttribute('data-surface', 'dark');
     fireEvent.keyDown(window, { key: 'h', code: 'KeyH', cancelable: true });
     fireEvent.keyDown(window, { key: ' ', cancelable: true });
@@ -480,7 +481,7 @@ describe('Theater 操作非表示（純粋な全画面）モード（ADR-274）'
     expect(controller.next).not.toHaveBeenCalled();
 
     fireEvent.keyDown(window, { key: 'Escape', cancelable: true });
-    expect(screen.queryByRole('dialog', { name: ja.appearance.canvasBg })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: jaApp.appearance.canvasBg })).toBeNull();
     expect(usePlayerStore.getState().mode).toBe('theater');
     unmount();
 

@@ -7,7 +7,7 @@ import { ShuffleIcon } from '../../components/icons/ShuffleIcon';
 import { SkipBackIcon } from '../../components/icons/SkipBackIcon';
 import { SkipForwardIcon } from '../../components/icons/SkipForwardIcon';
 import { VolumeIcon } from '../../components/icons/VolumeIcon';
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import { getItemDetail } from '../../ipc/items';
 import { kindLabel } from '../../ipc/kinds';
 import { useLoaded } from '../library/inspector/useLoaded';
@@ -15,7 +15,7 @@ import { cycleRepeat, playerController, toggleShuffle, updatePlayerPrefs } from 
 import { usePlayerStore } from './playerStore';
 import styles from './PlayBar.module.css';
 
-const t = ja.player;
+const t = jaLibrary.player;
 
 /** 画像の表示時間を変える幅（[ / ] と −／＋）。 */
 export const IMAGE_STEP_MS = 1000;

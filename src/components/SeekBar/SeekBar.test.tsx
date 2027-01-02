@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import { END_GUARD_MS } from '../../lib/seek';
 import { SeekBar } from './SeekBar';
 
@@ -10,7 +10,7 @@ const LENGTH = 60_000; // 1px = 100ms
 
 /** バーの外側の要素（ポインタを受ける）。 */
 function barOf(): HTMLElement {
-  const input = screen.getByRole('slider', { name: ja.seek.label });
+  const input = screen.getByRole('slider', { name: jaLibrary.seek.label });
   const bar = input.parentElement;
   if (!bar) throw new Error('バーがない');
   return bar;
@@ -46,7 +46,7 @@ function setup(props: Partial<Parameters<typeof SeekBar>[0]> = {}) {
   const onScrubEnd = vi.fn();
   const view = render(
     <SeekBar
-      label={ja.seek.label}
+      label={jaLibrary.seek.label}
       positionMs={12_000}
       durationMs={LENGTH}
       onSeek={onSeek}
@@ -61,8 +61,8 @@ function setup(props: Partial<Parameters<typeof SeekBar>[0]> = {}) {
 describe('SeekBar', () => {
   it('スライダーの名前と「今 / 長さ」の読み上げ', () => {
     setup();
-    const input = screen.getByRole('slider', { name: ja.seek.label });
-    expect(input).toHaveAttribute('aria-valuetext', ja.seek.valueText('0:12', '1:00'));
+    const input = screen.getByRole('slider', { name: jaLibrary.seek.label });
+    expect(input).toHaveAttribute('aria-valuetext', jaLibrary.seek.valueText('0:12', '1:00'));
   });
 
   it('長さがなければ押せない', () => {
@@ -174,7 +174,7 @@ describe('SeekBar', () => {
     onSeek.mockClear();
     rerender(
       <SeekBar
-        label={ja.seek.label}
+        label={jaLibrary.seek.label}
         positionMs={0}
         durationMs={LENGTH}
         onSeek={onSeek}
@@ -206,7 +206,7 @@ describe('SeekBar', () => {
 
     rerender(
       <SeekBar
-        label={ja.seek.label}
+        label={jaLibrary.seek.label}
         positionMs={30_000}
         durationMs={LENGTH}
         onSeek={onSeek}
@@ -221,7 +221,7 @@ describe('SeekBar', () => {
     // 再度有効になったら新しいドラッグを問題なく始められる
     rerender(
       <SeekBar
-        label={ja.seek.label}
+        label={jaLibrary.seek.label}
         positionMs={30_000}
         durationMs={LENGTH}
         onSeek={onSeek}

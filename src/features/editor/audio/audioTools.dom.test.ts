@@ -4,7 +4,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../../i18n/ja';
+import { editorAudio } from '../../../i18n/ja/editor/audio';
 import {
   type EditAudioView,
   type EditNodeDto,
@@ -58,7 +58,7 @@ vi.mock('../../../ipc/edit', async (importOriginal) => ({
 }));
 vi.mock('../../player/playerActions', () => ({ playerController: vi.fn() }));
 
-const t = ja.editor.audio;
+const t = editorAudio;
 const S = 'ab01';
 const TOTAL = 10_000;
 

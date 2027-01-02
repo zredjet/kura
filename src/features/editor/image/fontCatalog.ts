@@ -9,7 +9,7 @@
 
 import { create } from 'zustand';
 
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
 import {
   type ImportedFontDto,
   importSystemFont,
@@ -31,7 +31,7 @@ export function fontErrorMessage(err: unknown): string {
   ) {
     return (err as { message: string }).message;
   }
-  return typeof err === 'string' && err ? err : ja.editor.text.fontUnknownError;
+  return typeof err === 'string' && err ? err : editor.text.fontUnknownError;
 }
 
 interface FontCatalogState {

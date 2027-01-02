@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
 import {
   type EditImageView,
   type EditLayerSummaryDto,
@@ -77,7 +77,7 @@ vi.mock('./tiles', async (importOriginal) => ({
   loadTile: vi.fn(async () => ({ close: vi.fn() })),
 }));
 
-const t = ja.editor;
+const t = editor;
 const TEST_SESSION = '0123456789abcdef';
 
 function makeItem(id = 1, overrides: Partial<ItemSummaryDto> = {}): ItemSummaryDto {

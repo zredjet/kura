@@ -3,7 +3,8 @@ import { useEffect, useId, useState } from 'react';
 import { Button } from '../../components/Button/Button';
 import { Dialog } from '../../components/Dialog/Dialog';
 import { Segmented } from '../../components/Segmented/Segmented';
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
+import { jaLibrary } from '../../i18n/ja/library';
 import { type AssetDto, type AssetSettingsPatchDto, setAssetSettings } from '../../ipc/asset';
 import { useLibraryStore } from '../../stores/libraryStore';
 import { TimeField } from '../editor/audio/TimeField';
@@ -13,7 +14,7 @@ import { probeFrames } from './audioRuntime';
 import { clockText } from './describe';
 import { fileLoopOf, type LoopRange, settingLoopOf } from './useLoopRange';
 
-const t = ja.asset;
+const t = jaLibrary.asset;
 
 /** 回す区間の選び方：ファイルのループ点（なければ全体）か、区間を指定（素材の設定）。 */
 type Mode = 'file' | 'range';
@@ -182,10 +183,10 @@ export function AuditionLoopSheet({
       <div className={styles.sheetActions}>
         <span className={styles.spacer} />
         <Button size="sm" onClick={onClose}>
-          {ja.common.cancel}
+          {jaApp.common.cancel}
         </Button>
         <Button size="sm" variant="primary" disabled={saving || error !== null} onClick={submit}>
-          {ja.common.save}
+          {jaApp.common.save}
         </Button>
       </div>
     </Dialog>

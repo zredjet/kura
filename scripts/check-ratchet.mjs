@@ -17,6 +17,7 @@
  *   R6: テスト支援クレート／ハーネスの本番混入禁止（kura-engine/src/・本番 Cargo.toml 依存境界）
  *   R7: docs/decisions.md 凍結（SHA-256 ハッシュ一致＋ADR-297 以降の行禁止。凍結記録の欠落も違反）
  *   R8: kura-editor-runtime 本番コード内の DB / Library 結合参照数ラチェット（純減のみ許可）
+ *   R9: レガシー巨大文書 5 本（data-model/editing/architecture/roadmap/design.md）の追記禁止（行数＋UTF-8 バイト数ともに純増禁止）
  */
 
 import { execFileSync } from 'node:child_process';
@@ -38,8 +39,19 @@ export const CAPS = {
   docsNew: 300,
 };
 
-export const VALID_RULES = new Set(['R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R8']);
+export const VALID_RULES = new Set(['R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R8', 'R9']);
 export const MAX_WAIVER_DAYS = 30;
+export const LEGACY_FROZEN_DOCS = [
+  'docs/architecture.md',
+  'docs/data-model.md',
+  'docs/design.md',
+  'docs/editing.md',
+  'docs/roadmap.md',
+];
+
+export function countUtf8Bytes(text) {
+  return Buffer.byteLength(normalizeLf(text), 'utf8');
+}
 
 const RUST_ITEM_KEYWORDS = new Set([
   'mod',
@@ -738,18 +750,18 @@ export function countEditorCoreCoupling(source) {
     }
     const ch = text[cur.i];
 
-    // `.db(...)` メソッド呼び出しをカウント
+    // `.db(...)` / `.library(...)` メソッド呼び出しをカウント（生の Db / Library 露出防止）
     if (ch === '.') {
       lx.advance(1);
       const savedI = cur.i;
       const savedLine = cur.line;
       lx.skipWhitespaceAndComments();
       const field = lx.readIdent();
-      if (field === 'db') {
+      if (field === 'db' || field === 'library') {
         lx.skipWhitespaceAndComments();
         if (text[cur.i] === '(') {
           count++;
-          prevIdent = 'db';
+          prevIdent = field;
           continue;
         }
       }
@@ -900,10 +912,10 @@ function parseTomlStringValue(rhs) {
   return null;
 }
 
-/** TOML インラインテーブル `{ ... }` のトップレベル `package = "..."` を抽出する。 */
-function extractInlinePackage(rhs) {
+/** TOML インラインテーブル `{ ... }` のトップレベル `package = "..."` および `workspace = true` を抽出する。 */
+function extractInlineDepInfo(rhs) {
   const s = rhs.trim();
-  if (!s.startsWith('{')) return null;
+  if (!s.startsWith('{')) return { pkg: null, workspace: false };
   let depth = 0;
   let inDouble = false;
   let inSingle = false;
@@ -931,27 +943,138 @@ function extractInlinePackage(rhs) {
       }
     }
   }
+  let pkg = null;
+  let workspace = false;
   for (const entry of entries) {
     const eq = entry.indexOf('=');
     if (eq < 0) continue;
     const key = unquoteTomlKey(entry.slice(0, eq));
+    const val = entry.slice(eq + 1).trim();
     if (key === 'package') {
-      return parseTomlStringValue(entry.slice(eq + 1));
+      pkg = parseTomlStringValue(val);
+    } else if (key === 'workspace' && val === 'true') {
+      workspace = true;
     }
   }
-  return null;
+  return { pkg, workspace };
+}
+
+function findTomlAssignmentEq(trimmed) {
+  let inDouble = false;
+  let inSingle = false;
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (ch === '"' && !inSingle) {
+      let bs = 0;
+      for (let j = i - 1; j >= 0 && trimmed[j] === '\\'; j--) bs++;
+      if (bs % 2 === 0) inDouble = !inDouble;
+    } else if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+    } else if (ch === '=' && !inDouble && !inSingle) {
+      return i;
+    }
+  }
+  return -1;
 }
 
 /**
- * Cargo.toml から `[dependencies]` / `[build-dependencies]` / `[dev-dependencies]` および
- * `[target.<cfg>.*dependencies]` の実パッケージ名（`package = "..."` リネーム解決済み）を抽出する（R6）。
+ * ルート `Cargo.toml` の `[workspace.dependencies]` から `alias -> package` リネーム表を抽出する（R6）。
+ */
+export function parseWorkspaceDepAliases(source) {
+  const aliases = new Map();
+  if (!source) return aliases;
+  let inRoot = true;
+  let section = 'other';
+  let activeAlias = null;
+
+  for (const rawLine of normalizeLf(source).split('\n')) {
+    const trimmed = stripTomlComment(rawLine).trim();
+    if (!trimmed) continue;
+
+    if (trimmed.startsWith('[[') && trimmed.endsWith(']]')) {
+      inRoot = false;
+      section = 'other';
+      activeAlias = null;
+      continue;
+    }
+    if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+      inRoot = false;
+      const segs = splitTomlKeyPath(trimmed.slice(1, -1).trim());
+      if (segs[0] === 'workspace' && segs[1] === 'dependencies') {
+        if (segs.length === 2) {
+          section = 'ws-deps';
+          activeAlias = null;
+        } else if (segs.length === 3) {
+          section = 'ws-dep-sub';
+          activeAlias = segs[2];
+        } else {
+          section = 'other';
+          activeAlias = null;
+        }
+      } else {
+        section = 'other';
+        activeAlias = null;
+      }
+      continue;
+    }
+
+    const eqIdx = findTomlAssignmentEq(trimmed);
+    if (eqIdx < 0) continue;
+    const keyPath = splitTomlKeyPath(trimmed.slice(0, eqIdx).trim());
+    const rhs = trimmed.slice(eqIdx + 1).trim();
+    if (keyPath.length === 0) continue;
+
+    if (
+      inRoot &&
+      keyPath[0] === 'workspace' &&
+      keyPath[1] === 'dependencies' &&
+      keyPath.length >= 3
+    ) {
+      const alias = keyPath[2];
+      if (keyPath.length === 3) {
+        const { pkg } = extractInlineDepInfo(rhs);
+        if (pkg) aliases.set(alias, pkg);
+      } else if (keyPath.length === 4 && keyPath[3] === 'package') {
+        const pkg = parseTomlStringValue(rhs);
+        if (pkg) aliases.set(alias, pkg);
+      }
+      continue;
+    }
+
+    if (section === 'ws-dep-sub' && activeAlias) {
+      if (keyPath.length === 1 && keyPath[0] === 'package') {
+        const pkg = parseTomlStringValue(rhs);
+        if (pkg) aliases.set(activeAlias, pkg);
+      }
+      continue;
+    }
+
+    if (section === 'ws-deps') {
+      const alias = keyPath[0];
+      if (keyPath.length === 1) {
+        const { pkg } = extractInlineDepInfo(rhs);
+        if (pkg) aliases.set(alias, pkg);
+      } else if (keyPath.length === 2 && keyPath[1] === 'package') {
+        const pkg = parseTomlStringValue(rhs);
+        if (pkg) aliases.set(alias, pkg);
+      }
+    }
+  }
+  return aliases;
+}
+
+/**
+ * Cargo.toml から `[dependencies]` / `[build-dependencies]` / `[dev-dependencies]`、
+ * ルートレベルのドット記法（`dependencies.serde.workspace = true` 等）、および
+ * `[target.<cfg>.*dependencies]` の実パッケージ名（`package = "..."`・workspace リネーム解決済み）を抽出する（R6）。
  * `[package.metadata.*.dependencies]` や `[workspace.dependencies]` は除外する。
  */
-export function parseCargoTomlDeps(source) {
+export function parseCargoTomlDeps(source, workspaceAliases = null) {
   const prodAliases = new Map();
   const devAliases = new Map();
+  let inRoot = true;
   let section = 'other';
-  let activeSub = null; // { kind: 'prod' | 'dev', key: string }
+  let activeSub = null; // { kind: 'prod' | 'dev', scopeKey: string, alias: string }
   let sectionCounter = 0;
 
   const classifyTable = (header) => {
@@ -980,14 +1103,29 @@ export function parseCargoTomlDeps(source) {
     return { section: 'other', sub: null };
   };
 
-  const recordAlias = (kind, scopeKey, alias, pkg) => {
+  const recordAlias = (kind, scopeKey, alias, pkg, workspace = false) => {
     const target = kind === 'prod' ? prodAliases : devAliases;
     const mapKey = `${scopeKey}\0${alias}`;
     const prev = target.get(mapKey);
     if (prev == null) {
-      target.set(mapKey, { alias, pkg: pkg ?? null });
-    } else if (pkg) {
-      prev.pkg = pkg;
+      target.set(mapKey, { alias, pkg: pkg ?? null, workspace: Boolean(workspace) });
+    } else {
+      if (pkg) prev.pkg = pkg;
+      if (workspace) prev.workspace = true;
+    }
+  };
+
+  const recordDottedDep = (kind, scopeKey, alias, tail, rhs) => {
+    if (tail.length === 0) {
+      const info = extractInlineDepInfo(rhs);
+      recordAlias(kind, scopeKey, alias, info.pkg, info.workspace);
+    } else if (tail.length === 1 && tail[0] === 'package') {
+      const pkg = parseTomlStringValue(rhs);
+      recordAlias(kind, scopeKey, alias, pkg, false);
+    } else if (tail.length === 1 && tail[0] === 'workspace' && rhs === 'true') {
+      recordAlias(kind, scopeKey, alias, null, true);
+    } else {
+      recordAlias(kind, scopeKey, alias, null, false);
     }
   };
 
@@ -996,44 +1134,30 @@ export function parseCargoTomlDeps(source) {
     if (!trimmed) continue;
 
     if (trimmed.startsWith('[[') && trimmed.endsWith(']]')) {
+      inRoot = false;
       section = 'other';
       activeSub = null;
       continue;
     }
     if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+      inRoot = false;
       sectionCounter++;
       const header = trimmed.slice(1, -1).trim();
       const cls = classifyTable(header);
       section = cls.section;
       if (cls.section === 'prod-sub' && cls.sub) {
         activeSub = { kind: 'prod', scopeKey: `sub-${sectionCounter}`, alias: cls.sub };
-        recordAlias('prod', activeSub.scopeKey, cls.sub, null);
+        recordAlias('prod', activeSub.scopeKey, cls.sub, null, false);
       } else if (cls.section === 'dev-sub' && cls.sub) {
         activeSub = { kind: 'dev', scopeKey: `sub-${sectionCounter}`, alias: cls.sub };
-        recordAlias('dev', activeSub.scopeKey, cls.sub, null);
+        recordAlias('dev', activeSub.scopeKey, cls.sub, null, false);
       } else {
         activeSub = null;
       }
       continue;
     }
 
-    // `=` の位置を引用符外で探索
-    let eqIdx = -1;
-    let inDouble = false;
-    let inSingle = false;
-    for (let i = 0; i < trimmed.length; i++) {
-      const ch = trimmed[i];
-      if (ch === '"' && !inSingle) {
-        let bs = 0;
-        for (let j = i - 1; j >= 0 && trimmed[j] === '\\'; j--) bs++;
-        if (bs % 2 === 0) inDouble = !inDouble;
-      } else if (ch === "'" && !inDouble) {
-        inSingle = !inSingle;
-      } else if (ch === '=' && !inDouble && !inSingle) {
-        eqIdx = i;
-        break;
-      }
-    }
+    const eqIdx = findTomlAssignmentEq(trimmed);
     if (eqIdx < 0) continue;
 
     const lhs = trimmed.slice(0, eqIdx).trim();
@@ -1041,46 +1165,85 @@ export function parseCargoTomlDeps(source) {
     const keyPath = splitTomlKeyPath(lhs);
     if (keyPath.length === 0) continue;
 
+    if (inRoot) {
+      if (
+        (keyPath[0] === 'dependencies' || keyPath[0] === 'build-dependencies') &&
+        keyPath.length >= 2
+      ) {
+        recordDottedDep('prod', `root-${keyPath[0]}`, keyPath[1], keyPath.slice(2), rhs);
+      } else if (keyPath[0] === 'dev-dependencies' && keyPath.length >= 2) {
+        recordDottedDep('dev', 'root-dev-dependencies', keyPath[1], keyPath.slice(2), rhs);
+      } else if (keyPath[0] === 'target' && keyPath.length >= 4) {
+        const kindSeg = keyPath[2];
+        if (kindSeg === 'dependencies' || kindSeg === 'build-dependencies') {
+          recordDottedDep(
+            'prod',
+            `root-target-${keyPath[1]}-${kindSeg}`,
+            keyPath[3],
+            keyPath.slice(4),
+            rhs,
+          );
+        } else if (kindSeg === 'dev-dependencies') {
+          recordDottedDep(
+            'dev',
+            `root-target-${keyPath[1]}-${kindSeg}`,
+            keyPath[3],
+            keyPath.slice(4),
+            rhs,
+          );
+        }
+      }
+      continue;
+    }
+
     if (activeSub) {
       if (keyPath.length === 1 && keyPath[0] === 'package') {
         const pkg = parseTomlStringValue(rhs);
-        if (pkg) recordAlias(activeSub.kind, activeSub.scopeKey, activeSub.alias, pkg);
+        if (pkg) recordAlias(activeSub.kind, activeSub.scopeKey, activeSub.alias, pkg, false);
+      } else if (keyPath.length === 1 && keyPath[0] === 'workspace' && rhs === 'true') {
+        recordAlias(activeSub.kind, activeSub.scopeKey, activeSub.alias, null, true);
       }
       continue;
     }
 
     if (section === 'prod' || section === 'dev') {
-      const alias = keyPath[0];
-      const scopeKey = `sec-${sectionCounter}`;
-      if (keyPath.length === 1) {
-        const inlinePkg = extractInlinePackage(rhs);
-        recordAlias(section, scopeKey, alias, inlinePkg);
-      } else if (keyPath.length === 2 && keyPath[1] === 'package') {
-        const pkg = parseTomlStringValue(rhs);
-        recordAlias(section, scopeKey, alias, pkg);
-      } else {
-        recordAlias(section, scopeKey, alias, null);
-      }
+      recordDottedDep(section, `sec-${sectionCounter}`, keyPath[0], keyPath.slice(1), rhs);
     }
   }
 
+  const resolvePkg = (entry) =>
+    entry.pkg ?? (entry.workspace && workspaceAliases?.get(entry.alias)) ?? entry.alias;
+
   const prod = new Set();
-  for (const { alias, pkg } of prodAliases.values()) {
-    prod.add(pkg ?? alias);
+  for (const entry of prodAliases.values()) {
+    prod.add(resolvePkg(entry));
   }
   const dev = new Set();
-  for (const { alias, pkg } of devAliases.values()) {
-    dev.add(pkg ?? alias);
+  for (const entry of devAliases.values()) {
+    dev.add(resolvePkg(entry));
   }
   return { prod, dev };
 }
 
-/**
- * 1 パスの Rust 字句解析でコメント・通常文字列・生文字列・文字リテラルを正しく飛ばしつつ、
- * `#[cfg(...)]` / `#[cfg_attr(...)]` / `cfg!(...)` / `cfg![...]` / `cfg!{...}` 内の
- * `target_os = "macos"`（生文字列含む）の出現行番号をすべて返す（R5）。
- */
-export function findMacosCfgHits(source) {
+/** `cfg(...)` 本体からコメントと文字列リテラルの中身を空文字へ置換する（識別子検査時の文字列内誤検出防止）。 */
+function stripCfgCommentsAndStrings(body) {
+  const lx = createRustCursor(body);
+  const { cur, len } = lx;
+  let out = '';
+  while (cur.i < len) {
+    const start = cur.i;
+    if (lx.skipTriviaToken()) {
+      const slice = body.slice(start, cur.i);
+      out += slice.replace(/[^\n]/g, ' ');
+      continue;
+    }
+    out += body[cur.i];
+    lx.advance(1);
+  }
+  return out;
+}
+
+function scanCfgPredicates(source, matchFn) {
   const text = normalizeLf(source);
   const lx = createRustCursor(text);
   const { cur, len } = lx;
@@ -1113,13 +1276,8 @@ export function findMacosCfgHits(source) {
           const bodyStart = cur.i + 1;
           const startLine = cur.line;
           lx.skipBalanced(openCh, closeCh);
-          const body = stripRustComments(text.slice(bodyStart, cur.i - 1));
-          const re = /\btarget_os\s*=\s*(?:"macos"|r(#*)"macos"\1)/g;
-          let m;
-          while ((m = re.exec(body)) !== null) {
-            const extraLines = body.slice(0, m.index).split('\n').length - 1;
-            hits.push(startLine + extraLines);
-          }
+          const rawBody = text.slice(bodyStart, cur.i - 1);
+          matchFn(rawBody, startLine, hits);
           continue;
         }
         cur.i = savedI;
@@ -1129,6 +1287,39 @@ export function findMacosCfgHits(source) {
     lx.advance(1);
   }
   return hits;
+}
+
+/**
+ * 1 パスの Rust 字句解析でコメント・通常文字列・生文字列・文字リテラルを正しく飛ばしつつ、
+ * `#[cfg(...)]` / `#[cfg_attr(...)]` / `cfg!(...)` / `cfg![...]` / `cfg!{...}` 内の
+ * `target_os = "macos"`（生文字列含む）の出現行番号をすべて返す（R5 互換ヘルパ）。
+ */
+export function findMacosCfgHits(source) {
+  return scanCfgPredicates(source, (rawBody, startLine, hits) => {
+    const body = stripRustComments(rawBody);
+    const re = /\btarget_os\s*=\s*(?:"macos"|r(#*)"macos"\1)/g;
+    let m;
+    while ((m = re.exec(body)) !== null) {
+      const extraLines = body.slice(0, m.index).split('\n').length - 1;
+      hits.push(startLine + extraLines);
+    }
+  });
+}
+
+/**
+ * OS 非依存クレート向け R5 検査：`#[cfg(...)]` / `#[cfg_attr(...)]` / `cfg!(...)` 内の
+ * あらゆる `target_os` / `target_vendor` 述語（値・否定・エスケープ不問）の出現行番号を返す。
+ */
+export function findTargetOsCfgHits(source) {
+  return scanCfgPredicates(source, (rawBody, startLine, hits) => {
+    const body = stripCfgCommentsAndStrings(rawBody);
+    const re = /\b(?:target_os|target_vendor)\b/g;
+    let m;
+    while ((m = re.exec(body)) !== null) {
+      const extraLines = body.slice(0, m.index).split('\n').length - 1;
+      hits.push(startLine + extraLines);
+    }
+  });
 }
 
 const SRC_BINDINGS_RE = /^src\/ipc\/(?:bindings(?:\.[cm]?[jt]s)?|generated(?:\/.*)?)$/;
@@ -1322,6 +1513,30 @@ export function validateWaivers(waiverDoc, todayIso) {
         valid = false;
       }
     }
+    if (w.rule === 'R9') {
+      if (
+        typeof w.maxLines !== 'number' ||
+        !Number.isFinite(w.maxLines) ||
+        w.maxLines < 0 ||
+        typeof w.maxBytes !== 'number' ||
+        !Number.isFinite(w.maxBytes) ||
+        w.maxBytes < 0
+      ) {
+        errors.push(
+          `${tag}: R9 waiver には 0 以上の有限数値 maxLines と maxBytes の両方が必須です`,
+        );
+        valid = false;
+      }
+    } else {
+      for (const boundKey of ['maxLines', 'maxBytes']) {
+        if (w[boundKey] !== undefined) {
+          if (typeof w[boundKey] !== 'number' || !Number.isFinite(w[boundKey]) || w[boundKey] < 0) {
+            errors.push(`${tag}: ${boundKey} は 0 以上の有限数値にしてください`);
+            valid = false;
+          }
+        }
+      }
+    }
     const expMs = parseStrictIsoDate(w.expiresAt);
     if (expMs === null) {
       errors.push(
@@ -1389,69 +1604,164 @@ export function isTestHelpersProperlyGated(libSource) {
 }
 
 /**
- * `crates/kura-editor-runtime/src/` の親モジュール（`lib.rs` / `mod.rs` 等）から、
- * 実際に `#[cfg(test)]` でゲートされている子ファイル集合を解析する（R8 ファイル名回避防止）。
+ * `crates/kura-editor-runtime/src/` のモジュール木を `lib.rs` から走査し、
+ * `#[cfg(test)]`・`#[path = "..."]`・インライン `mod a { mod b; }` を含めて
+ * 「`#[cfg(test)]` 経由でのみ到達可能なファイル集合（`testOnly`）」を返す（R8 共有ヘルパ・フェイルクローズ）。
+ *
+ * 到達不能／判定不能なファイルは `testOnly` に含めないため、R8 とアーキテクチャ監査の両方で必ず検査対象になる。
  */
-function collectEditorRuntimeTestOnlyFiles(fileMap) {
+export function classifyEditorRuntimeFiles(fileMap) {
   const prefix = 'crates/kura-editor-runtime/src/';
-  const hasRoot = typeof fileMap[`${prefix}lib.rs`] === 'string';
-  if (!hasRoot) return null;
+  const rootFile = `${prefix}lib.rs`;
+  if (typeof fileMap[rootFile] !== 'string') return null;
 
-  const prodReachable = new Set([`${prefix}lib.rs`]);
-  const queue = [`${prefix}lib.rs`];
+  const prodReachable = new Set([rootFile]);
+  const testReachable = new Set();
+  const visited = new Set();
+  const queue = [{ file: rootFile, inTest: false }];
 
-  const extractProdChildMods = (source) => {
-    const text = normalizeLf(source);
-    const { excludedSpans } = collectRustTestSpans(text);
+  const extractPathAttr = (attrBody) => {
+    const clean = stripRustComments(attrBody).trim();
+    const m = /^path\s*=\s*("[^"]*"|r#*"[^"]*"#*)$/.exec(clean);
+    if (!m) return null;
+    const raw = m[1];
+    if (raw.startsWith('"')) return parseTomlStringValue(raw);
+    const firstQ = raw.indexOf('"');
+    const lastQ = raw.lastIndexOf('"');
+    return firstQ >= 0 && lastQ > firstQ ? raw.slice(firstQ + 1, lastQ) : null;
+  };
+
+  const isCfgTestAttr = (attrBody) => {
+    const clean = stripRustComments(attrBody).trim();
+    return /^cfg\s*\(\s*test\s*,?\s*\)$/.test(clean);
+  };
+
+  const scanModDecls = (text, startPos, endPos, baseDir, parentDir, inheritedTest, out) => {
     const lx = createRustCursor(text);
-    const { cur, len } = lx;
-    const mods = [];
-    while (cur.i < len) {
+    const { cur } = lx;
+    cur.i = startPos;
+    let pendingCfgTest = false;
+    let pendingPath = null;
+    let braceDepth = 0;
+
+    while (cur.i < endPos) {
       if (lx.skipTriviaToken()) continue;
-      if (isOffsetInSpans(cur.i, excludedSpans)) {
-        lx.advance(1);
+      if (cur.i >= endPos) break;
+      const ch = text[cur.i];
+
+      if (braceDepth === 0 && ch === '#' && text[cur.i + 1] === '[') {
+        const attrStart = cur.i + 2;
+        lx.advance(1); // '[' へ
+        lx.skipBalanced('[', ']');
+        const attrBody = text.slice(attrStart, cur.i - 1);
+        if (isCfgTestAttr(attrBody)) pendingCfgTest = true;
+        const p = extractPathAttr(attrBody);
+        if (p) pendingPath = p;
         continue;
       }
-      if (/[A-Za-z_]/.test(text[cur.i])) {
+
+      if (braceDepth === 0 && /[A-Za-z_]/.test(ch)) {
         const ident = lx.readIdent();
+        if (ident === 'pub') {
+          lx.skipWhitespaceAndComments();
+          if (text[cur.i] === '(') lx.skipBalanced('(', ')');
+          continue;
+        }
+        if (ident === 'unsafe') {
+          continue;
+        }
         if (ident === 'mod') {
           lx.skipWhitespaceAndComments();
           const name = lx.readIdent();
           lx.skipWhitespaceAndComments();
+          const isTestMod = inheritedTest || pendingCfgTest;
+          const customPath = pendingPath;
+          pendingCfgTest = false;
+          pendingPath = null;
           if (name && text[cur.i] === ';') {
-            mods.push(name);
             lx.advance(1);
+            out.push({ name, customPath, baseDir, parentDir, inTest: isTestMod });
+          } else if (name && text[cur.i] === '{') {
+            const innerStart = cur.i + 1;
+            lx.skipBalanced('{', '}');
+            const innerEnd = cur.i - 1;
+            const nextBase = customPath
+              ? posix.normalize(posix.join(baseDir, customPath))
+              : posix.join(baseDir, name);
+            scanModDecls(text, innerStart, innerEnd, nextBase, nextBase, isTestMod, out);
           }
+          continue;
         }
+        // mod 以外のアイテムが来たら保留属性をリセット
+        pendingCfgTest = false;
+        pendingPath = null;
+        continue;
+      }
+
+      if (ch === '{') {
+        braceDepth++;
+        pendingCfgTest = false;
+        pendingPath = null;
+        lx.advance(1);
+        continue;
+      }
+      if (ch === '}') {
+        braceDepth = Math.max(0, braceDepth - 1);
+        lx.advance(1);
+        continue;
+      }
+      if (ch === ';') {
+        pendingCfgTest = false;
+        pendingPath = null;
+        lx.advance(1);
         continue;
       }
       lx.advance(1);
     }
-    return mods;
   };
 
   while (queue.length > 0) {
-    const file = queue.pop();
+    const { file, inTest } = queue.pop();
+    const visitKey = `${file}\0${inTest ? '1' : '0'}`;
+    if (visited.has(visitKey)) continue;
+    visited.add(visitKey);
     const content = fileMap[file];
     if (typeof content !== 'string') continue;
+
     const base = basename(file);
-    let childDir;
-    if (base === 'lib.rs' || base === 'mod.rs') {
-      childDir = dirname(file);
-    } else {
-      childDir = join(dirname(file), base.slice(0, -'.rs'.length));
-    }
-    for (const modName of extractProdChildMods(content)) {
-      const candidates = [`${childDir}/${modName}.rs`, `${childDir}/${modName}/mod.rs`];
+    const fileDir = dirname(file);
+    const childDir =
+      base === 'lib.rs' || base === 'mod.rs'
+        ? fileDir
+        : posix.join(fileDir, base.slice(0, -'.rs'.length));
+    const text = normalizeLf(content);
+    const decls = [];
+    scanModDecls(text, 0, text.length, childDir, fileDir, inTest, decls);
+
+    for (const d of decls) {
+      const candidates = d.customPath
+        ? [
+            posix.normalize(posix.join(d.baseDir, d.customPath)),
+            posix.normalize(posix.join(d.parentDir, d.customPath)),
+          ]
+        : [`${d.baseDir}/${d.name}.rs`, `${d.baseDir}/${d.name}/mod.rs`];
       for (const c of candidates) {
-        if (typeof fileMap[c] === 'string' && !prodReachable.has(c)) {
+        if (typeof fileMap[c] !== 'string') continue;
+        if (d.inTest) {
+          testReachable.add(c);
+        } else {
           prodReachable.add(c);
-          queue.push(c);
         }
+        queue.push({ file: c, inTest: d.inTest });
       }
     }
   }
-  return prodReachable;
+
+  const testOnly = new Set();
+  for (const rel of testReachable) {
+    if (!prodReachable.has(rel)) testOnly.add(rel);
+  }
+  return { prodReachable, testOnly };
 }
 
 /**
@@ -1465,8 +1775,10 @@ export function evaluateRatchet(fileMap, baselines, waiverDoc, todayIso, options
     legacyMilestoneTests: [],
     coreMacosCfg: {},
     editorRuntimeCoreCoupling: {},
+    legacyDocLimits: {},
   };
-  const editorProdFiles = collectEditorRuntimeTestOnlyFiles(fileMap);
+  const editorFileClass = classifyEditorRuntimeFiles(fileMap);
+  const workspaceDepAliases = parseWorkspaceDepAliases(fileMap['Cargo.toml'] ?? '');
 
   const { active: activeWaivers, errors: waiverErrors } = validateWaivers(waiverDoc, todayIso);
   for (const e of waiverErrors) {
@@ -1479,6 +1791,11 @@ export function evaluateRatchet(fileMap, baselines, waiverDoc, todayIso, options
         w.rule === rule &&
         w.path === path &&
         (w.maxValue == null || (typeof value === 'number' && value <= w.maxValue)),
+    );
+
+  const hasR9Waiver = (path, lines, bytes) =>
+    activeWaivers.some(
+      (w) => w.rule === 'R9' && w.path === path && lines <= w.maxLines && bytes <= w.maxBytes,
     );
 
   const paths = Object.keys(fileMap).sort();
@@ -1573,7 +1890,7 @@ export function evaluateRatchet(fileMap, baselines, waiverDoc, todayIso, options
       }
     }
 
-    // R5: OS 非依存（target_os = "macos"）
+    // R5: OS 非依存（target_os / target_vendor 述語全般を禁止）
     if (rel.endsWith('.rs')) {
       const isEngineFamily =
         rel.startsWith('crates/kura-engine/') ||
@@ -1581,18 +1898,19 @@ export function evaluateRatchet(fileMap, baselines, waiverDoc, todayIso, options
         rel.startsWith('crates/kura-engine-tests/') ||
         rel.startsWith('crates/kura-edit-contract/') ||
         rel.startsWith('crates/kura-editor-runtime/') ||
-        rel.startsWith('crates/kura-core-test-support/');
+        rel.startsWith('crates/kura-core-test-support/') ||
+        rel.startsWith('crates/kura-ml-models/');
       const isCore =
         rel.startsWith('crates/kura-core/src/') || rel.startsWith('crates/kura-core/tests/');
       if (isEngineFamily || isCore) {
-        const hits = findMacosCfgHits(content);
+        const hits = findTargetOsCfgHits(content);
         if (hits.length > 0) {
           if (isEngineFamily) {
             if (!hasWaiver('R5', rel, hits.length)) {
               violations.push({
                 rule: 'R5',
                 path: rel,
-                message: `OS 非依存クレートに target_os = "macos" が含まれています（行: ${hits.join(', ')}）`,
+                message: `OS 非依存クレートに target_os / target_vendor 述語が含まれています（行: ${hits.join(', ')}）`,
               });
             }
           } else {
@@ -1602,7 +1920,7 @@ export function evaluateRatchet(fileMap, baselines, waiverDoc, todayIso, options
               violations.push({
                 rule: 'R5',
                 path: rel,
-                message: `kura-core の target_os = "macos" が基準を超過（${hits.length} 件 > 基準 ${allowed} 件、行: ${hits.join(', ')}）`,
+                message: `kura-core の target_os / target_vendor 述語が基準を超過（${hits.length} 件 > 基準 ${allowed} 件、行: ${hits.join(', ')}）`,
               });
             }
           }
@@ -1639,7 +1957,7 @@ export function evaluateRatchet(fileMap, baselines, waiverDoc, todayIso, options
         'fuzz/Cargo.toml',
       ]);
       if (!nonProdCrates.has(rel)) {
-        const { prod, dev } = parseCargoTomlDeps(content);
+        const { prod, dev } = parseCargoTomlDeps(content, workspaceDepAliases);
         for (const forbidden of ['kura-test-support', 'kura-core-test-support']) {
           if (prod.has(forbidden) && !hasWaiver('R6', rel)) {
             violations.push({
@@ -1676,14 +1994,49 @@ export function evaluateRatchet(fileMap, baselines, waiverDoc, todayIso, options
             }
           }
         }
+        if (rel === 'crates/kura-editor-runtime/Cargo.toml') {
+          if (prod.has('rusqlite') && !hasWaiver('R6', rel)) {
+            violations.push({
+              rule: 'R6',
+              path: rel,
+              message:
+                'kura-editor-runtime 本番 [dependencies] への rusqlite 直接依存は禁止です（EditorStorage 境界を使用してください）',
+            });
+          }
+        }
+        if (rel === 'crates/kura-ml-models/Cargo.toml') {
+          for (const forbidden of [
+            'kura-core',
+            'kura-editor-runtime',
+            'kura-core-test-support',
+            'rusqlite',
+          ]) {
+            if ((prod.has(forbidden) || dev.has(forbidden)) && !hasWaiver('R6', rel)) {
+              violations.push({
+                rule: 'R6',
+                path: rel,
+                message: `kura-ml-models は独立リーフクレートです（${forbidden} 依存禁止）`,
+              });
+            }
+          }
+        }
+        if (rel === 'crates/kura-fs-os/Cargo.toml') {
+          if (prod.size > 0 && !hasWaiver('R6', rel)) {
+            violations.push({
+              rule: 'R6',
+              path: rel,
+              message: `kura-fs-os は std 専用・外部依存ゼロ契約です（[dependencies] 追加禁止: ${[...prod].join(', ')}）`,
+            });
+          }
+        }
       }
     }
 
-    // R8: kura-editor-runtime 本番コード内の DB / Library 結合参照数ラチェット
+    // R8: kura-editor-runtime 本番コード内の DB / Library 結合参照数ラチェット（フェイルクローズ）
     if (
       rel.startsWith('crates/kura-editor-runtime/src/') &&
       rel.endsWith('.rs') &&
-      (editorProdFiles ? editorProdFiles.has(rel) : cat === 'rustProd')
+      (editorFileClass ? !editorFileClass.testOnly.has(rel) : cat === 'rustProd')
     ) {
       const hits = countEditorCoreCoupling(content);
       if (hits > 0) {
@@ -1708,6 +2061,26 @@ export function evaluateRatchet(fileMap, baselines, waiverDoc, todayIso, options
         rule: 'R6',
         path: 'crates/kura-engine/src/lib.rs',
         message: '`mod test_helpers;` は必ず `#[cfg(test)]` でゲートしてください',
+      });
+    }
+  }
+
+  // R6 補足: OS 非依存ライブラリ 3 クレート（kura-core / kura-ml-models / kura-editor-runtime）の `#![forbid(unsafe_code)]` を必須化
+  for (const libPath of [
+    'crates/kura-core/src/lib.rs',
+    'crates/kura-ml-models/src/lib.rs',
+    'crates/kura-editor-runtime/src/lib.rs',
+  ]) {
+    const src = fileMap[libPath];
+    if (
+      typeof src === 'string' &&
+      !/#!\[forbid\(\s*unsafe_code\s*\)\]/.test(stripRustComments(src)) &&
+      !hasWaiver('R6', libPath)
+    ) {
+      violations.push({
+        rule: 'R6',
+        path: libPath,
+        message: `${libPath} に \`#![forbid(unsafe_code)]\` を宣言してください（ADR-305）`,
       });
     }
   }
@@ -1753,6 +2126,55 @@ export function evaluateRatchet(fileMap, baselines, waiverDoc, todayIso, options
     }
   }
 
+  // R9: レガシー巨大文書 5 本の追記禁止ラチェット（行数＋UTF-8 バイト数ともに純増禁止）
+  const baseLegacyDocs = baselines?.legacyDocLimits ?? null;
+  const anyLegacyDocInMap = LEGACY_FROZEN_DOCS.some((p) => typeof fileMap[p] === 'string');
+  if (anyLegacyDocInMap || baseLegacyDocs !== null) {
+    if (requireFreeze && (!baseLegacyDocs || typeof baseLegacyDocs !== 'object')) {
+      violations.push({
+        rule: 'R9',
+        path: 'scripts/ratchet-baselines.json',
+        message: 'legacyDocLimits が未設定です（R9 レガシー文書追記禁止を無効化できません）',
+      });
+    }
+    for (const rel of LEGACY_FROZEN_DOCS) {
+      const content = fileMap[rel];
+      const limit = baseLegacyDocs?.[rel];
+      const limitValid =
+        limit && typeof limit.lines === 'number' && typeof limit.bytes === 'number';
+      if (requireFreeze && baseLegacyDocs && !limitValid) {
+        violations.push({
+          rule: 'R9',
+          path: rel,
+          message: 'R9 のベースライン（lines / bytes）が未設定です',
+        });
+      }
+      if (typeof content !== 'string') {
+        if (requireFreeze && limitValid) {
+          violations.push({
+            rule: 'R9',
+            path: rel,
+            message: 'R9 監視対象のレガシー文書が見つかりません',
+          });
+        }
+        continue;
+      }
+      const lines = countLines(content);
+      const bytes = countUtf8Bytes(content);
+      measured.legacyDocLimits[rel] = { lines, bytes };
+      if (!limitValid) {
+        continue;
+      }
+      if ((lines > limit.lines || bytes > limit.bytes) && !hasR9Waiver(rel, lines, bytes)) {
+        violations.push({
+          rule: 'R9',
+          path: rel,
+          message: `レガシー巨大文書への追記は禁止です（現在 ${lines} 行 / ${bytes} B > 基準 ${limit.lines} 行 / ${limit.bytes} B）。新規仕様・計画は docs/current/ に書いてください`,
+        });
+      }
+    }
+  }
+
   return { violations, measured, activeWaivers };
 }
 
@@ -1787,6 +2209,20 @@ export function computeRatchetDown(baselines, measured) {
     }
   }
 
+  const nextLegacyDocLimits = {};
+  for (const rel of LEGACY_FROZEN_DOCS) {
+    const prev = baselines.legacyDocLimits?.[rel];
+    const cur = measured.legacyDocLimits?.[rel];
+    if (prev && cur) {
+      nextLegacyDocLimits[rel] = {
+        lines: Math.min(prev.lines, cur.lines),
+        bytes: Math.min(prev.bytes, cur.bytes),
+      };
+    } else if (prev) {
+      nextLegacyDocLimits[rel] = { lines: prev.lines, bytes: prev.bytes };
+    }
+  }
+
   return {
     version: 1,
     caps: CAPS,
@@ -1800,6 +2236,9 @@ export function computeRatchetDown(baselines, measured) {
     editorRuntimeCoreCoupling: Object.fromEntries(
       Object.entries(nextEditorCoupling).sort(([a], [b]) => a.localeCompare(b)),
     ),
+    ...(Object.keys(nextLegacyDocLimits).length > 0
+      ? { legacyDocLimits: nextLegacyDocLimits }
+      : {}),
     decisionsFreeze: baselines.decisionsFreeze ?? null,
   };
 }
@@ -1844,9 +2283,11 @@ function main() {
       );
       process.exit(1);
     }
-    const existingFreeze = existsSync(BASELINES_PATH)
-      ? (JSON.parse(readFileSync(BASELINES_PATH, 'utf8')).decisionsFreeze ?? null)
+    const existingDoc = existsSync(BASELINES_PATH)
+      ? JSON.parse(readFileSync(BASELINES_PATH, 'utf8'))
       : null;
+    const existingFreeze = existingDoc?.decisionsFreeze ?? null;
+    const existingLegacyDocs = existingDoc?.legacyDocLimits ?? null;
     const empty = {
       version: 1,
       caps: CAPS,
@@ -1859,6 +2300,21 @@ function main() {
     const { measured } = evaluateRatchet(fileMap, empty, { waivers: [] }, todayIso, {
       requireFreeze: false,
     });
+    const mergedLegacyDocs = {};
+    for (const rel of LEGACY_FROZEN_DOCS) {
+      const prev = existingLegacyDocs?.[rel];
+      const cur = measured.legacyDocLimits[rel];
+      if (prev && cur) {
+        mergedLegacyDocs[rel] = {
+          lines: Math.min(prev.lines, cur.lines),
+          bytes: Math.min(prev.bytes, cur.bytes),
+        };
+      } else if (cur) {
+        mergedLegacyDocs[rel] = cur;
+      } else if (prev) {
+        mergedLegacyDocs[rel] = prev;
+      }
+    }
     const out = {
       version: 1,
       caps: CAPS,
@@ -1872,11 +2328,14 @@ function main() {
       editorRuntimeCoreCoupling: Object.fromEntries(
         Object.entries(measured.editorRuntimeCoreCoupling).sort(([a], [b]) => a.localeCompare(b)),
       ),
+      legacyDocLimits: Object.fromEntries(
+        Object.entries(mergedLegacyDocs).sort(([a], [b]) => a.localeCompare(b)),
+      ),
       decisionsFreeze: existingFreeze,
     };
     writeFileSync(BASELINES_PATH, `${JSON.stringify(out, null, 2)}\n`, 'utf8');
     console.log(
-      `ratchet-baselines.json を生成しました（R1超過=${Object.keys(out.lineCounts).length}, R2履歴テスト=${out.legacyMilestoneTests.length}, R5 kura-core=${Object.keys(out.coreMacosCfg).length}, R8 editor結合=${Object.keys(out.editorRuntimeCoreCoupling).length}, R7=${out.decisionsFreeze ? '保持' : '未設定'}）`,
+      `ratchet-baselines.json を生成しました（R1超過=${Object.keys(out.lineCounts).length}, R2履歴テスト=${out.legacyMilestoneTests.length}, R5 kura-core=${Object.keys(out.coreMacosCfg).length}, R8 editor結合=${Object.keys(out.editorRuntimeCoreCoupling).length}, R9凍結文書=${Object.keys(out.legacyDocLimits).length}, R7=${out.decisionsFreeze ? '保持' : '未設定'}）`,
     );
     return;
   }
@@ -1951,7 +2410,7 @@ function main() {
   }
 
   console.log(
-    `構造ラチェット: OK（R1監視=${Object.keys(baselines.lineCounts ?? {}).length}件, R2凍結=${(baselines.legacyMilestoneTests ?? []).length}件, R5 kura-core=${Object.keys(baselines.coreMacosCfg ?? {}).length}件, R8 editor結合=${Object.keys(baselines.editorRuntimeCoreCoupling ?? {}).length}件, R7=有効, Waiver=${activeWaivers.length}件）`,
+    `構造ラチェット: OK（R1監視=${Object.keys(baselines.lineCounts ?? {}).length}件, R2凍結=${(baselines.legacyMilestoneTests ?? []).length}件, R5 kura-core=${Object.keys(baselines.coreMacosCfg ?? {}).length}件, R8 editor結合=${Object.keys(baselines.editorRuntimeCoreCoupling ?? {}).length}件, R9凍結文書=${Object.keys(baselines.legacyDocLimits ?? {}).length}件, R7=有効, Waiver=${activeWaivers.length}件）`,
   );
 }
 

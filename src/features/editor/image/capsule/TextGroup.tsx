@@ -2,7 +2,7 @@ import { type ReactNode, useEffect, useMemo, useState } from 'react';
 import { AlignCenterIcon } from '../../../../components/icons/AlignCenterIcon';
 import { AlignEndIcon } from '../../../../components/icons/AlignEndIcon';
 import { AlignStartIcon } from '../../../../components/icons/AlignStartIcon';
-import { ja } from '../../../../i18n/ja';
+import { editor } from '../../../../i18n/ja/editor';
 import editorStyles from '../../Editor.module.css';
 import styles from '../ToolCapsule.module.css';
 import { useEditorStore } from '../../editorStore';
@@ -34,7 +34,7 @@ import {
 import { useToolStore } from '../toolStore';
 import { NumberField } from './CapsulePrimitives';
 
-const t = ja.editor;
+const t = editor;
 
 const TEXT_ALIGN_ICONS: Record<TextAlign, ReactNode> = {
   start: <AlignStartIcon size={13} />,

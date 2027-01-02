@@ -1,7 +1,8 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
+import { saveRecipe } from '../../../i18n/ja/workflows/recipes';
 import {
   cancelMlEdit,
   type EditImageView,
@@ -68,7 +69,7 @@ vi.mock('./tiles', async (importOriginal) => ({
   loadTile: vi.fn(async () => ({ close: vi.fn() })),
 }));
 
-const t = ja.editor;
+const t = editor;
 
 function makeItem(id = 1): ItemSummaryDto {
   return {
@@ -546,7 +547,7 @@ describe('M32b-2: 内容に応じた修復（coreml.lama/1）UI', () => {
       ),
     });
     render(<SaveRecipeSheet closeAfter={null} />);
-    expect(screen.queryByText(ja.saveRecipe.mlIncludedBadge)).toBeNull();
+    expect(screen.queryByText(saveRecipe.mlIncludedBadge)).toBeNull();
     expect(screen.getAllByRole('checkbox')[0]).not.toBeChecked();
   });
 

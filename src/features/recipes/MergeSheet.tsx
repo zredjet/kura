@@ -4,7 +4,8 @@ import { Button } from '../../components/Button/Button';
 import { Dialog } from '../../components/Dialog/Dialog';
 import { ProgressBar } from '../../components/ProgressBar/ProgressBar';
 import { Segmented } from '../../components/Segmented/Segmented';
-import { ja } from '../../i18n/ja';
+import { editorCore } from '../../i18n/ja/editor/core';
+import { batch, merge } from '../../i18n/ja/workflows/recipes';
 import type { Anchor } from '../../ipc/batch';
 import { formatBytes, formatCount } from '../../lib/format';
 import { validNameTemplate } from './applyStore';
@@ -22,7 +23,7 @@ import {
 } from './mergeStore';
 import styles from './Recipes.module.css';
 
-const t = ja.merge;
+const t = merge;
 
 /** 9 点の揃え（左上から行の順）。 */
 const ANCHORS: readonly Anchor[] = [
@@ -241,27 +242,27 @@ export function MergeSheet() {
               <p className={styles.note}>{t.nameHint}</p>
             ) : (
               <p className={styles.error} role="alert">
-                {ja.editor.saveAsBadName}
+                {editorCore.saveAsBadName}
               </p>
             )}
           </div>
           {phase === 'preparing' && (
             <div className={styles.checking} role="status">
-              <span>{ja.batch.preparing}</span>
-              <ProgressBar value={null} label={ja.batch.preparing} />
+              <span>{batch.preparing}</span>
+              <ProgressBar value={null} label={batch.preparing} />
             </div>
           )}
           {phase === 'checking' && (
             <div className={styles.checking} role="status">
               <span>
-                {ja.batch.checking} {ja.batch.checkingCount(formatCount(done), formatCount(total))}
+                {batch.checking} {batch.checkingCount(formatCount(done), formatCount(total))}
               </span>
-              <ProgressBar value={total > 0 ? done / total : null} label={ja.batch.checking} />
+              <ProgressBar value={total > 0 ? done / total : null} label={batch.checking} />
             </div>
           )}
           {phase === 'error' && (
             <p className={styles.error} role="alert">
-              {ja.batch.checkFailed}：{error}
+              {batch.checkFailed}：{error}
             </p>
           )}
           {phase === 'ready' && precheck && (
@@ -296,7 +297,7 @@ export function MergeSheet() {
                   ))}
                 </ul>
               )}
-              <p className={styles.note}>{ja.batch.disk(formatBytes(precheck.disk.newBytes))}</p>
+              <p className={styles.note}>{batch.disk(formatBytes(precheck.disk.newBytes))}</p>
               {error && (
                 <p className={styles.error} role="alert">
                   {error}
@@ -306,7 +307,7 @@ export function MergeSheet() {
           )}
         </div>
         <footer className={styles.actions}>
-          <Button onClick={closeMerge}>{ja.batch.cancel}</Button>
+          <Button onClick={closeMerge}>{batch.cancel}</Button>
           <Button
             variant="primary"
             disabled={

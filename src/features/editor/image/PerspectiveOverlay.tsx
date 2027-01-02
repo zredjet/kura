@@ -1,6 +1,6 @@
 import { type PointerEvent as ReactPointerEvent, useEffect, useRef, useState } from 'react';
 
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
 import { formatCount } from '../../../lib/format';
 import styles from './Overlays.module.css';
 import { useEditorStore } from '../editorStore';
@@ -24,7 +24,7 @@ import {
 } from './imageStore';
 import { screenToImage } from './viewMath';
 
-const t = ja.editor;
+const t = editor;
 
 type PerspDragKind = { kind: 'pin'; index: 0 | 1 | 2 | 3 } | { kind: 'move' };
 

@@ -18,8 +18,10 @@ import {
   findCargoLockFiles,
   isCargoLocked,
   isStrictlyInside,
+  measureTargetBudget,
   parseTargetGcArgs,
   planIncrementalGc,
+  runCargoSweepDeps,
 } from './target-gc.mjs';
 
 const tempDirs = [];
@@ -204,11 +206,89 @@ describe('target-gc', () => {
     expect(() => parseTargetGcArgs(['--days', 'abc'])).toThrow(/--days/);
     expect(() => parseTargetGcArgs(['--keep', '0'])).toThrow(/--keep/);
     expect(() => parseTargetGcArgs(['--max-gb', '-5'])).toThrow(/--max-gb/);
+    expect(() => parseTargetGcArgs(['--budget-gb', '0'])).toThrow(/--budget-gb/);
     expect(() => parseTargetGcArgs(['--unknown'])).toThrow(/未知/);
-    expect(parseTargetGcArgs(['--apply', '--days', '0', '--keep', '1'])).toMatchObject({
+    expect(() => parseTargetGcArgs(['--check-budget', '--apply'])).toThrow(/併用/);
+    expect(() => parseTargetGcArgs(['--check-budget', '--sweep-deps'])).toThrow(/併用/);
+    expect(
+      parseTargetGcArgs(['--apply', '--days', '0', '--keep', '1', '--sweep-deps']),
+    ).toMatchObject({
       apply: true,
       days: 0,
       keep: 1,
+      checkBudget: false,
+      sweepDeps: true,
     });
+    expect(parseTargetGcArgs(['--check-budget', '--budget-gb', '60'])).toMatchObject({
+      apply: false,
+      budgetGb: 60,
+      checkBudget: true,
+      sweepDeps: false,
+    });
+  });
+
+  it('measureTargetBudget が target/ 内訳を非破壊集計し、--sweep-deps がロック保持・未導入でフェイルクローズする', () => {
+    const root = makeTempDir();
+    const targetDir = join(root, 'target');
+    mkdirSync(join(targetDir, 'debug/incremental'), { recursive: true });
+    mkdirSync(join(targetDir, 'debug/deps'), { recursive: true });
+    mkdirSync(join(targetDir, 'release'), { recursive: true });
+    writeFileSync(join(targetDir, 'debug/incremental/a.bin'), Buffer.alloc(1024));
+    writeFileSync(join(targetDir, 'debug/deps/libfoo.rlib'), Buffer.alloc(2048));
+    writeFileSync(join(targetDir, 'release/kura'), Buffer.alloc(512));
+
+    const budget = measureTargetBudget(targetDir, { budgetGb: 1 });
+    expect(budget.exists).toBe(true);
+    expect(budget.incrementalBytes).toBe(1024);
+    expect(budget.depsBytes).toBe(2048);
+    expect(budget.releaseBytes).toBe(512);
+    expect(budget.totalBytes).toBe(1024 + 2048 + 512);
+    expect(budget.exceedsBudget).toBe(false);
+
+    // ロック保持中は --sweep-deps --apply を中止
+    const lockedRes = runCargoSweepDeps({
+      rootDir: root,
+      targetDir,
+      days: 3,
+      apply: true,
+      lockChecker: () => ({ locked: true, lockPath: join(targetDir, '.cargo-lock') }),
+      runner: () => {
+        throw new Error('should not spawn when locked');
+      },
+    });
+    expect(lockedRes.ok).toBe(false);
+    expect(lockedRes.skippedLock).toBe(true);
+
+    // cargo-sweep 未導入時は missingTool=true を返す
+    const missingRes = runCargoSweepDeps({
+      rootDir: root,
+      targetDir,
+      days: 3,
+      apply: false,
+      runner: () => ({ status: 101, stdout: '', stderr: 'error: no such command: `sweep`' }),
+    });
+    expect(missingRes.ok).toBe(false);
+    expect(missingRes.missingTool).toBe(true);
+
+    // 正常 dry-run 委譲は --dry-run を付与し、--days 0 の切り上げと target/release ロック検出も記録する
+    const releaseLock = join(targetDir, 'release/.cargo-lock');
+    writeFileSync(releaseLock, '');
+    expect(findCargoLockFiles(targetDir)).toContain(releaseLock);
+
+    let seenArgs = null;
+    const okRes = runCargoSweepDeps({
+      rootDir: root,
+      targetDir,
+      days: 0,
+      apply: false,
+      runner: (_cmd, args) => {
+        seenArgs = args;
+        return { status: 0, stdout: '[INFO] Would clean: 1.00 GiB', stderr: '' };
+      },
+    });
+    expect(okRes.ok).toBe(true);
+    expect(okRes.effectiveDays).toBe(1);
+    expect(okRes.clampedFromDays).toBe(0);
+    expect(seenArgs).toEqual(['sweep', '--time', '1', '--dry-run']);
   });
 });

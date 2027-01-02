@@ -1,6 +1,6 @@
 import { create } from 'zustand';
-
-import { ja } from '../../i18n/ja';
+import { jaApp as jaA } from '../../i18n/ja/app';
+import { jaLibrary as jaL } from '../../i18n/ja/library';
 import { createFolder, setItemFolders } from '../../ipc/folders';
 import {
   getItemDetail,
@@ -108,13 +108,13 @@ export function findFavoriteTag(
       return byId;
     }
   }
-  const favName = ja.triage.favoriteTag;
+  const favName = jaL.triage.favoriteTag;
   return detail.tags.find((tag) => tag.namespace === '' && tag.name === favName) ?? null;
 }
 
 async function resolveFavoriteTagId(sessionId: number | null): Promise<number | null> {
   try {
-    return await resolveTag(ja.triage.favoriteTag, sessionId);
+    return await resolveTag(jaL.triage.favoriteTag, sessionId);
   } catch {
     return null;
   }
@@ -333,7 +333,7 @@ async function runUndo(get: () => TriageState, opts: UndoOptions): Promise<void>
     }
     if (!opts.matchesExpected(current)) {
       releaseBusyIfSame();
-      notify(ja.triage.noticeUndoSkipped);
+      notify(jaL.triage.noticeUndoSkipped);
       return;
     }
     await opts.revert();
@@ -378,7 +378,7 @@ async function runUndo(get: () => TriageState, opts: UndoOptions): Promise<void>
     releaseBusyIfSame();
     if (useLibraryStore.getState().sessionSeq === opts.sessionSeq) {
       console.warn('操作を元に戻せませんでした', error);
-      notify(ja.common.failed(messageOf(error)));
+      notify(jaA.common.failed(messageOf(error)));
     }
   } finally {
     if (activeUndoToken === myToken) {
@@ -512,7 +512,7 @@ async function loadPresetQueue(
   const sessionId = get().sessionId;
   if (sessionId === null) {
     if (isActive(get, openSeq, sessionSeq)) {
-      useTriageStore.setState({ phase: 'error', error: ja.triage.errorTitle });
+      useTriageStore.setState({ phase: 'error', error: jaL.triage.errorTitle });
     }
     return;
   }
@@ -769,8 +769,8 @@ export const useTriageStore = create<TriageState>((set, get) => ({
       }
       const active = isActive(get, openSeq, sessionSeq);
       syncAfterMutation(itemId, !get().open);
-      notify(ja.triage.noticeRated(rating), {
-        label: ja.triage.undo,
+      notify(jaL.triage.noticeRated(rating), {
+        label: jaL.triage.undo,
         run: () => {
           void runUndo(get, {
             sessionSeq,
@@ -781,7 +781,7 @@ export const useTriageStore = create<TriageState>((set, get) => ({
             revert: async () => {
               await updateEntries([itemId], { rating: prevRating }, sessionId);
             },
-            restoredMessage: autoAdvanceOnRate ? ja.triage.noticeRated(prevRating) : undefined,
+            restoredMessage: autoAdvanceOnRate ? jaL.triage.noticeRated(prevRating) : undefined,
             revealInQueue: autoAdvanceOnRate,
           });
         },
@@ -817,9 +817,9 @@ export const useTriageStore = create<TriageState>((set, get) => ({
     } catch (error) {
       if (isActive(get, openSeq, sessionSeq)) {
         set({ busy: false });
-        notify(ja.common.failed(messageOf(error)));
+        notify(jaA.common.failed(messageOf(error)));
       } else if (useLibraryStore.getState().sessionSeq === sessionSeq) {
-        notify(ja.common.failed(messageOf(error)));
+        notify(jaA.common.failed(messageOf(error)));
       }
     }
   },
@@ -834,7 +834,7 @@ export const useTriageStore = create<TriageState>((set, get) => ({
     if (existing) {
       await get().removeTag(existing.id);
     } else {
-      await mutateAddTag(set, get, ja.triage.favoriteTag, true);
+      await mutateAddTag(set, get, jaL.triage.favoriteTag, true);
     }
   },
 
@@ -870,7 +870,7 @@ export const useTriageStore = create<TriageState>((set, get) => ({
         set({ busy: false });
       }
       if (useLibraryStore.getState().sessionSeq === sessionSeq) {
-        notify(ja.common.failed(messageOf(error)));
+        notify(jaA.common.failed(messageOf(error)));
       }
       return;
     }
@@ -879,8 +879,8 @@ export const useTriageStore = create<TriageState>((set, get) => ({
     }
     const activeAfterWrite = isActive(get, openSeq, sessionSeq);
     syncAfterMutation(itemId, !get().open);
-    notify(isFav ? ja.triage.noticeFavoriteRemoved : ja.triage.noticeTagRemoved(label), {
-      label: ja.triage.undo,
+    notify(isFav ? jaL.triage.noticeFavoriteRemoved : jaL.triage.noticeTagRemoved(label), {
+      label: jaL.triage.undo,
       run: () => {
         void runUndo(get, {
           sessionSeq,
@@ -922,7 +922,7 @@ export const useTriageStore = create<TriageState>((set, get) => ({
         set({ busy: false });
       }
       if (useLibraryStore.getState().sessionSeq === sessionSeq) {
-        notify(ja.common.failed(messageOf(error)));
+        notify(jaA.common.failed(messageOf(error)));
       }
       return;
     }
@@ -933,10 +933,10 @@ export const useTriageStore = create<TriageState>((set, get) => ({
     syncAfterMutation(itemId, !get().open);
     notify(
       currentlyIn
-        ? ja.triage.noticeFolderRemoved(folderName)
-        : ja.triage.noticeFolderAdded(folderName),
+        ? jaL.triage.noticeFolderRemoved(folderName)
+        : jaL.triage.noticeFolderAdded(folderName),
       {
-        label: ja.triage.undo,
+        label: jaL.triage.undo,
         run: () => {
           void runUndo(get, {
             sessionSeq,
@@ -989,7 +989,7 @@ export const useTriageStore = create<TriageState>((set, get) => ({
       }
       if (useLibraryStore.getState().sessionSeq === sessionSeq) {
         void useSidebarStore.getState().load();
-        notify(ja.common.failed(messageOf(error)));
+        notify(jaA.common.failed(messageOf(error)));
       }
       return;
     }
@@ -998,8 +998,8 @@ export const useTriageStore = create<TriageState>((set, get) => ({
     }
     const activeAfterWrite = isActive(get, openSeq, sessionSeq);
     syncAfterMutation(itemId, !get().open);
-    notify(ja.triage.noticeFolderAdded(trimmed), {
-      label: ja.triage.undo,
+    notify(jaL.triage.noticeFolderAdded(trimmed), {
+      label: jaL.triage.undo,
       run: () => {
         void runUndo(get, {
           sessionSeq,
@@ -1049,8 +1049,8 @@ export const useTriageStore = create<TriageState>((set, get) => ({
         }
         return;
       }
-      notify(ja.triage.noticeTrashed, {
-        label: ja.triage.undo,
+      notify(jaL.triage.noticeTrashed, {
+        label: jaL.triage.undo,
         run: () => {
           void runUndo(get, {
             sessionSeq,
@@ -1061,7 +1061,7 @@ export const useTriageStore = create<TriageState>((set, get) => ({
             revert: async () => {
               await restoreItems([itemId], sessionId);
             },
-            restoredMessage: ja.triage.noticeRestored,
+            restoredMessage: jaL.triage.noticeRestored,
             revealInQueue: true,
           });
         },
@@ -1103,7 +1103,7 @@ export const useTriageStore = create<TriageState>((set, get) => ({
         set({ busy: false });
       }
       if (useLibraryStore.getState().sessionSeq === sessionSeq) {
-        notify(ja.common.failed(messageOf(error)));
+        notify(jaA.common.failed(messageOf(error)));
       }
     }
   },
@@ -1130,7 +1130,7 @@ export const useTriageStore = create<TriageState>((set, get) => ({
       }
       const active = isActive(get, openSeq, sessionSeq);
       syncAfterMutation(itemId, !get().open);
-      notify(ja.triage.noticeRestored);
+      notify(jaL.triage.noticeRestored);
       if (!active) {
         return;
       }
@@ -1148,7 +1148,7 @@ export const useTriageStore = create<TriageState>((set, get) => ({
         set({ busy: false });
       }
       if (useLibraryStore.getState().sessionSeq === sessionSeq) {
-        notify(ja.common.failed(messageOf(error)));
+        notify(jaA.common.failed(messageOf(error)));
       }
     }
   },
@@ -1201,7 +1201,7 @@ async function reloadAfterWrite(
       reviewedIds: withId(cur.reviewedIds, itemId),
       skippedIds: withoutId(cur.skippedIds, itemId),
     });
-    notify(ja.triage.noticeDetailReloadFailed(messageOf(error)));
+    notify(jaL.triage.noticeDetailReloadFailed(messageOf(error)));
   }
 }
 
@@ -1228,7 +1228,7 @@ async function mutateAddTag(
       set({ busy: false });
     }
     if (useLibraryStore.getState().sessionSeq === sessionSeq) {
-      notify(ja.common.failed(messageOf(error)));
+      notify(jaA.common.failed(messageOf(error)));
     }
     return;
   }
@@ -1254,7 +1254,7 @@ async function mutateAddTag(
       });
     }
     if (useLibraryStore.getState().sessionSeq === sessionSeq) {
-      notify(ja.triage.noticeDetailReloadFailed(messageOf(error)));
+      notify(jaL.triage.noticeDetailReloadFailed(messageOf(error)));
     }
     return;
   }
@@ -1265,8 +1265,8 @@ async function mutateAddTag(
   if (added) {
     const addedId = added.id;
     const addedLabel = tagLabel(added);
-    notify(isFavorite ? ja.triage.noticeFavoriteAdded : ja.triage.noticeTagAdded(addedLabel), {
-      label: ja.triage.undo,
+    notify(isFavorite ? jaL.triage.noticeFavoriteAdded : jaL.triage.noticeTagAdded(addedLabel), {
+      label: jaL.triage.undo,
       run: () => {
         void runUndo(get, {
           sessionSeq,
@@ -1287,7 +1287,7 @@ async function mutateAddTag(
   let nextFavoriteTagId = get().favoriteTagId;
   if (isFavorite && added) {
     nextFavoriteTagId = added.id;
-  } else if (tagName === ja.triage.favoriteTag) {
+  } else if (tagName === jaL.triage.favoriteTag) {
     nextFavoriteTagId = added?.id ?? (await resolveFavoriteTagId(sessionId)) ?? nextFavoriteTagId;
     if (!isActive(get, openSeq, sessionSeq)) {
       return;

@@ -1,6 +1,6 @@
 import { type KeyboardEvent, useEffect, useId, useRef, useState } from 'react';
 
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import { suggestTags, tagLabel, type TagRefDto, type TagSuggestionDto } from '../../ipc/tags';
 import styles from './Tags.module.css';
 import { isImeKey } from '../../lib/ime';
@@ -192,7 +192,9 @@ export function TagField({
                 {s.tag.name}
               </span>
               {s.alias && (
-                <span className={styles.suggestionNote}>{ja.inspector.aliasOf(s.alias)}</span>
+                <span className={styles.suggestionNote}>
+                  {jaLibrary.inspector.aliasOf(s.alias)}
+                </span>
               )}
               <span className={styles.suggestionCount}>{s.count}</span>
             </li>
@@ -208,7 +210,7 @@ export function TagField({
                 commit(typed, null);
               }}
             >
-              <span className={styles.suggestionName}>{ja.inspector.newTag(typed)}</span>
+              <span className={styles.suggestionName}>{jaLibrary.inspector.newTag(typed)}</span>
             </li>
           )}
         </ul>

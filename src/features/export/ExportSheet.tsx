@@ -2,7 +2,8 @@ import { useEffect, useId, useRef, useState } from 'react';
 
 import { Button } from '../../components/Button/Button';
 import { Dialog } from '../../components/Dialog/Dialog';
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
+import { exporting, exportSheet } from '../../i18n/ja/workflows/export';
 import { pickExportFolder } from '../../ipc/dialogs';
 import {
   exportFormats,
@@ -22,7 +23,7 @@ import {
   useExportSheetStore,
 } from './exportSheetStore';
 
-const t = ja.exportSheet;
+const t = exportSheet;
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -88,7 +89,7 @@ function Sheet({ entries }: { entries: number[] }) {
    * 残す。段 6 の検証後の修正・利用者の決定）。照会に失敗したらプロジェクトの外として扱う。
    */
   const choose = async () => {
-    const picked = await pickExportFolder(ja.exporting.pickTitle);
+    const picked = await pickExportFolder(exporting.pickTitle);
     if (!picked) return;
     const turn = ++picking.current;
     let found: ProjectDto | null;
@@ -154,7 +155,7 @@ function Sheet({ entries }: { entries: number[] }) {
         />
       </div>
       <div className={styles.actions}>
-        <Button onClick={closeExportSheet}>{ja.common.cancel}</Button>
+        <Button onClick={closeExportSheet}>{jaApp.common.cancel}</Button>
         <Button variant="primary" disabled={!dest || busy} onClick={() => void start()}>
           {t.start}
         </Button>

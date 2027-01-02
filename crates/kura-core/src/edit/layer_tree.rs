@@ -720,7 +720,7 @@ pub type MlMetaCache = BTreeMap<MlMetaCacheKey, (Option<String>, bool)>;
 /// [`build_layer_tree`] の ML マスク由来・鮮度（O(1)）解決に使うセッション内コンテキスト（M26 段 3）。
 pub struct MlLayerMetaCtx<'a> {
     pub runtime: &'a crate::edit::runtime::EngineRuntime,
-    pub db: &'a crate::db::Db,
+    pub storage: &'a crate::edit::storage::EditorStorage,
     pub remembered_generators: &'a BTreeMap<NodeId, String>,
     pub remembered_hash_generators: &'a BTreeMap<Digest, String>,
     pub meta_cache: &'a mut MlMetaCache,
@@ -835,29 +835,26 @@ pub fn build_layer_tree(
                         if let Some(cached) = ctx.meta_cache.get(&cache_key) {
                             cached.clone()
                         } else {
-                            let resolved_ml = ctx
-                                .db
-                                .read(|c| {
-                                    crate::edit::ml_assets::resolve_generator_by_hash(
-                                        c,
-                                        &root.hash.0,
-                                        &input_key,
-                                        remembered.as_deref(),
-                                    )
-                                })
-                                .ok()
-                                .flatten();
-                            let pair = match resolved_ml {
-                                Some((generator, stale)) if generator != "coreml.lama/1" => {
-                                    (Some(generator), stale)
+                            match ctx.storage.resolve_ml_generator_by_hash(
+                                &root.hash.0,
+                                &input_key,
+                                remembered.as_deref(),
+                            ) {
+                                Ok(resolved_ml) => {
+                                    let pair = match resolved_ml {
+                                        Some((g, stale)) if g != "coreml.lama/1" => {
+                                            (Some(g), stale)
+                                        }
+                                        _ => (None, false),
+                                    };
+                                    if ctx.meta_cache.len() >= 256 {
+                                        ctx.meta_cache.clear();
+                                    }
+                                    ctx.meta_cache.insert(cache_key, pair.clone());
+                                    pair
                                 }
-                                _ => (None, false),
-                            };
-                            if ctx.meta_cache.len() >= 256 {
-                                ctx.meta_cache.clear();
+                                Err(_) => (None, false),
                             }
-                            ctx.meta_cache.insert(cache_key, pair.clone());
-                            pair
                         }
                     } else {
                         (None, false)
@@ -887,29 +884,26 @@ pub fn build_layer_tree(
                             if let Some(cached) = ctx.meta_cache.get(&cache_key) {
                                 cached.clone()
                             } else {
-                                let resolved_patch = ctx
-                                    .db
-                                    .read(|c| {
-                                        crate::edit::ml_assets::resolve_generator_by_hash(
-                                            c,
-                                            &origin.hash.0,
-                                            &input_key,
-                                            Some("coreml.lama/1"),
-                                        )
-                                    })
-                                    .ok()
-                                    .flatten();
-                                let pair = match resolved_patch {
-                                    Some((generator, stale)) if generator == "coreml.lama/1" => {
-                                        (Some(generator), stale)
+                                match ctx.storage.resolve_ml_generator_by_hash(
+                                    &origin.hash.0,
+                                    &input_key,
+                                    Some("coreml.lama/1"),
+                                ) {
+                                    Ok(resolved_patch) => {
+                                        let pair = match resolved_patch {
+                                            Some((g, stale)) if g == "coreml.lama/1" => {
+                                                (Some(g), stale)
+                                            }
+                                            _ => (None, false),
+                                        };
+                                        if ctx.meta_cache.len() >= 256 {
+                                            ctx.meta_cache.clear();
+                                        }
+                                        ctx.meta_cache.insert(cache_key, pair.clone());
+                                        pair
                                     }
-                                    _ => (None, false),
-                                };
-                                if ctx.meta_cache.len() >= 256 {
-                                    ctx.meta_cache.clear();
+                                    Err(_) => (None, false),
                                 }
-                                ctx.meta_cache.insert(cache_key, pair.clone());
-                                pair
                             }
                         } else {
                             (None, false)

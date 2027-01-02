@@ -6,7 +6,7 @@ import {
   useRef,
 } from 'react';
 
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
 import { isImeKey } from '../../../lib/ime';
 import styles from './VectorTextPanes.module.css';
 import { useEditorStore } from '../editorStore';
@@ -43,7 +43,7 @@ import {
 } from './textParams';
 import { type Rect, toScreen } from './viewMath';
 
-const t = ja.editor;
+const t = editor;
 
 function focusEditorStage(): void {
   if (typeof document === 'undefined') return;

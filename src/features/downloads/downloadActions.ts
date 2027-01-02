@@ -1,5 +1,5 @@
 import { askPick } from '../../components/Overlay/overlayStore';
-import { ja } from '../../i18n/ja';
+import { downloads } from '../../i18n/ja/workflows/downloads';
 import type { DownloadJobDto } from '../../ipc/downloads';
 import { createFolder } from '../../ipc/folders';
 import { notify } from '../../stores/noticeStore';
@@ -9,7 +9,7 @@ import { folderOptions } from '../library/actions';
 import { selectAll } from '../library/selection';
 import { pathOf } from '../sidebar/tree';
 
-const t = ja.downloads;
+const t = downloads;
 
 /** エラーを通知する。 */
 export function fail(error: unknown): void {

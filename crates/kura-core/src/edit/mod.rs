@@ -6,6 +6,11 @@
 pub mod anchors;
 pub mod audio_source;
 pub mod batch;
+pub(crate) mod batch_plan;
+#[cfg(test)]
+mod batch_plan_db_tests;
+#[cfg(test)]
+mod batch_plan_tests;
 #[cfg(test)]
 mod batch_tests;
 pub mod drafts;
@@ -37,6 +42,9 @@ mod save_unit_tests;
 pub mod services;
 pub mod shared;
 pub mod starter_recipes;
+pub mod storage;
+#[cfg(test)]
+mod storage_tests;
 pub mod store;
 #[cfg(test)]
 pub(crate) mod testing;

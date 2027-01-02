@@ -31,6 +31,7 @@ use kura_engine::{Dim, EngineError, Monitor, Shape};
 use rusqlite::OptionalExtension;
 use serde_json::json;
 
+use super::super::batch_plan::decide_unwritable_fallbacks;
 use super::merge::{MergeRequest, merge_skip, plan_sheet, read_piece};
 use super::{
     BatchMode, BatchRequest, InputRead, ShapeHooks, Skip, bind_skip, dedup, facts_of, head_doc,
@@ -293,7 +294,11 @@ pub fn precheck(
             true
         }
     };
-    let drafts = !save_as && !req.include_drafts;
+    let drafts = if save_as {
+        super::super::batch_plan::BatchSkipPolicy::for_save_as().skip_drafts
+    } else {
+        super::super::batch_plan::BatchSkipPolicy::for_overwrite(req.include_drafts).skip_drafts
+    };
     let (items, missing) = split_missing(db, &req.items, "適用する")?;
     let total = items.len() as u64;
     let one = OneCx {
@@ -930,8 +935,10 @@ impl OneCx<'_> {
                     "ML マスク処理の寸法が確定していません".into(),
                 )));
             };
-            let max_dim = u64::from(crate::ml_worker::wire::MAX_DIM);
-            let max_pixels = crate::ml_worker::wire::MAX_PIXELS;
+            let (max_dim, max_pixels) = (
+                u64::from(crate::ml_worker::wire::MAX_DIM),
+                crate::ml_worker::wire::MAX_PIXELS,
+            );
             if w_px == 0
                 || h_px == 0
                 || w_px > max_dim
@@ -1158,15 +1165,11 @@ impl OneCx<'_> {
                     return Ok(Verdict::Skip(Skip::skipped("FormatUnavailable", why)));
                 }
                 Err(Attempt::Unwritable(why)) => {
-                    let fallbacks: &[&str] = match head.kind {
-                        MediaKind::Audio => &["ogg", "wav"],
-                        _ => &["png"],
-                    };
                     let mut last = Err(Attempt::Unwritable(why));
-                    for format in fallbacks {
+                    for format in decide_unwritable_fallbacks(false, head.kind) {
                         if let Some(out) = graph.outputs.first_mut() {
                             out.format = FormatChoice::To {
-                                format: (*format).to_string(),
+                                format: (*format).into(),
                                 options: json!({}),
                             };
                             out.quantize = None;
@@ -1180,8 +1183,8 @@ impl OneCx<'_> {
                     match last {
                         Ok(out) => out,
                         Err(Attempt::Skip(skip)) => return Ok(Verdict::Skip(skip)),
-                        Err(Attempt::Unwritable(why)) => {
-                            return Ok(Verdict::Skip(Skip::skipped("FormatUnavailable", why)));
+                        Err(Attempt::Unwritable(w)) => {
+                            return Ok(Verdict::Skip(Skip::skipped("FormatUnavailable", w)));
                         }
                     }
                 }
@@ -1548,8 +1551,7 @@ fn scaled(size: u64, from: u64, to: u64) -> u64 {
     if from == 0 {
         return size;
     }
-    let v = u128::from(size) * u128::from(to) / u128::from(from);
-    u64::try_from(v).unwrap_or(u64::MAX)
+    u64::try_from(u128::from(size) * u128::from(to) / u128::from(from)).unwrap_or(u64::MAX)
 }
 
 /// ライターの保存できるもの `caps` と出力の形で、失うもの（並べる順）。ライターがなければ何も言わない。
@@ -1590,12 +1592,8 @@ fn losses_of(caps: Option<&MetaCaps>, out: &Shape, has_loop: bool) -> Vec<Loss> 
                 out_losses.push(Loss::Colors { max });
             }
         }
-        Shape::Audio { .. } => {
-            if has_loop && !caps.loop_points {
-                out_losses.push(Loss::LoopPoints);
-            }
-        }
-        Shape::Font { .. } | Shape::Lut { .. } => {}
+        Shape::Audio { .. } if has_loop && !caps.loop_points => out_losses.push(Loss::LoopPoints),
+        Shape::Audio { .. } | Shape::Font { .. } | Shape::Lut { .. } => {}
     }
     out_losses
 }

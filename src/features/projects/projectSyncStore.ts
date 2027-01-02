@@ -1,6 +1,6 @@
 import { create } from 'zustand';
-
-import { ja } from '../../i18n/ja';
+import { jaApp as jaA } from '../../i18n/ja/app';
+import { projectSync } from '../../i18n/ja/workflows/projects';
 import { cancelJob, type JobProgress, resumeJob } from '../../ipc/jobs';
 import {
   projectSyncAdopt,
@@ -136,7 +136,7 @@ function findTrackedJobByJobId(jobId: number): [number, ActiveProjectSyncJob] | 
 
 /** 再同期結果サマリーの簡潔な内訳テキストを組み立てる。 */
 export function formatSyncSummaryBreakdown(summary: ProjectSyncApplySummaryDto): string {
-  const t = ja.projectSync;
+  const t = projectSync;
   const parts: string[] = [t.resyncResultApplied(formatCount(summary.applied))];
   if (summary.alreadyUpToDate > 0) {
     parts.push(t.resyncResultUpToDate(formatCount(summary.alreadyUpToDate)));
@@ -201,7 +201,7 @@ export const useProjectSyncStore = create<ProjectSyncState>((set, get) => {
     if (summary !== null) {
       set({ lastSyncSummary: summary });
     }
-    const t = ja.projectSync;
+    const t = projectSync;
     if (eventState === 'canceled') {
       notify(t.resyncCanceledToast);
     } else if (eventState === 'failed') {
@@ -257,7 +257,7 @@ export const useProjectSyncStore = create<ProjectSyncState>((set, get) => {
         syncJobProgress: null,
         lastSyncSummary: summary,
       });
-      const t = ja.projectSync;
+      const t = projectSync;
       if (summary.state === 'canceled') {
         notify(t.resyncCanceledToast);
       } else if (summary.state === 'failed') {
@@ -272,7 +272,7 @@ export const useProjectSyncStore = create<ProjectSyncState>((set, get) => {
       entry.state = 'paused';
       entry.progress = {
         progress: entry.progress.progress,
-        message: summary.message ?? ja.projectSync.resyncPaused,
+        message: summary.message ?? projectSync.resyncPaused,
       };
       set({
         syncPaused: true,
@@ -440,7 +440,7 @@ export const useProjectSyncStore = create<ProjectSyncState>((set, get) => {
         ) {
           return false;
         }
-        notify(ja.projectSync.adopted(relPath));
+        notify(projectSync.adopted(relPath));
       } catch (error) {
         if (
           !isSameSession(sessionSeq, sessionId) ||
@@ -449,7 +449,7 @@ export const useProjectSyncStore = create<ProjectSyncState>((set, get) => {
         ) {
           return false;
         }
-        notify(ja.common.failed(messageOf(error)));
+        notify(jaA.common.failed(messageOf(error)));
         return false;
       } finally {
         if (activeMutationToken === token) {
@@ -479,7 +479,7 @@ export const useProjectSyncStore = create<ProjectSyncState>((set, get) => {
         ) {
           return false;
         }
-        notify(ja.projectSync.unlinked(relPath));
+        notify(projectSync.unlinked(relPath));
       } catch (error) {
         if (
           !isSameSession(sessionSeq, sessionId) ||
@@ -488,7 +488,7 @@ export const useProjectSyncStore = create<ProjectSyncState>((set, get) => {
         ) {
           return false;
         }
-        notify(ja.common.failed(messageOf(error)));
+        notify(jaA.common.failed(messageOf(error)));
         return false;
       } finally {
         if (activeMutationToken === token) {
@@ -515,7 +515,7 @@ export const useProjectSyncStore = create<ProjectSyncState>((set, get) => {
       syncResultSeq += 1;
       const initialProgress: SyncJobProgressState = {
         progress: null,
-        message: ja.projectSync.resyncQueued,
+        message: projectSync.resyncQueued,
       };
       set({
         syncApplying: true,
@@ -581,7 +581,7 @@ export const useProjectSyncStore = create<ProjectSyncState>((set, get) => {
           syncPaused: false,
           syncJobProgress: null,
         });
-        notify(ja.common.failed(messageOf(error)));
+        notify(jaA.common.failed(messageOf(error)));
         return false;
       }
     },
@@ -599,7 +599,7 @@ export const useProjectSyncStore = create<ProjectSyncState>((set, get) => {
           entry.state = 'queued';
           entry.progress = {
             progress: entry.progress.progress,
-            message: ja.projectSync.resyncQueued,
+            message: projectSync.resyncQueued,
           };
         }
         set((s) =>
@@ -608,7 +608,7 @@ export const useProjectSyncStore = create<ProjectSyncState>((set, get) => {
                 syncPaused: false,
                 syncJobProgress: {
                   progress: s.syncJobProgress?.progress ?? null,
-                  message: ja.projectSync.resyncQueued,
+                  message: projectSync.resyncQueued,
                 },
               }
             : s,
@@ -617,7 +617,7 @@ export const useProjectSyncStore = create<ProjectSyncState>((set, get) => {
         if (!isSameSession(sessionSeq, sessionId)) {
           return;
         }
-        notify(ja.common.failed(messageOf(error)));
+        notify(jaA.common.failed(messageOf(error)));
       }
     },
     cancelSyncJob: async () => {
@@ -630,7 +630,7 @@ export const useProjectSyncStore = create<ProjectSyncState>((set, get) => {
         if (!isSameSession(sessionSeq, sessionId)) {
           return;
         }
-        notify(ja.common.failed(messageOf(error)));
+        notify(jaA.common.failed(messageOf(error)));
       }
     },
     handleProjectJobEvent: (event) => {
@@ -672,7 +672,7 @@ export const useProjectSyncStore = create<ProjectSyncState>((set, get) => {
         progress: event.progress,
         message:
           event.message ??
-          (event.state === 'paused' ? ja.projectSync.resyncPaused : ja.projectSync.resyncRunning),
+          (event.state === 'paused' ? projectSync.resyncPaused : projectSync.resyncRunning),
       };
       const tracked = findTrackedJobByJobId(event.id);
       if (tracked) {

@@ -12,7 +12,7 @@ import { CloseIcon } from '../../components/icons/CloseIcon';
 import { SearchIcon } from '../../components/icons/SearchIcon';
 import { SparkleIcon } from '../../components/icons/SparkleIcon';
 import { TagIcon } from '../../components/icons/TagIcon';
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
 import { type ListView, utcOffsetMinutes } from '../../ipc/items';
 import { kindBreakdown } from '../../ipc/kinds';
 import { type QueryCheckDto, querySuggest, queryParse, type SuggestionDto } from '../../ipc/search';
@@ -28,7 +28,7 @@ import styles from './SearchPalette.module.css';
 import { saveAsSmartFolder, updateSmartQuery } from './searchActions';
 import { isImeKey } from '../../lib/ime';
 
-const t = ja.search;
+const t = jaApp.search;
 
 /** 入力が止まってから解析・候補を取るまでの時間（search-query.md §6：50ms）。 */
 const DEBOUNCE_MS = 50;

@@ -9,7 +9,9 @@ import { PlusIcon } from '../../components/icons/PlusIcon';
 import { SearchIcon } from '../../components/icons/SearchIcon';
 import { SortIcon } from '../../components/icons/SortIcon';
 import { UnitIcon } from '../../components/icons/UnitIcon';
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
+import { jaLibrary } from '../../i18n/ja/library';
+import { projects } from '../../i18n/ja/workflows/projects';
 import { LAYOUT_MODES, type LayoutMode } from '../../stores/viewStore';
 import styles from './Toolbar.module.css';
 
@@ -86,7 +88,7 @@ export function Toolbar({
               <button
                 type="button"
                 className={styles.crumb}
-                aria-label={ja.library.back(parentTitle)}
+                aria-label={jaLibrary.library.back(parentTitle)}
                 onClick={onBack}
               >
                 {parentTitle}
@@ -117,13 +119,13 @@ export function Toolbar({
         <button
           type="button"
           className={styles.searchButton}
-          aria-label={query ? `${ja.search.fieldLabel}：${query}` : ja.search.fieldLabel}
+          aria-label={query ? `${jaApp.search.fieldLabel}：${query}` : jaApp.search.fieldLabel}
           aria-haspopup="dialog"
           onClick={onOpenSearch}
         >
           <SearchIcon size={16} strokeWidth={1.9} />
           <span className={query ? styles.searchQuery : styles.searchPlaceholder}>
-            {query || ja.search.placeholder}
+            {query || jaApp.search.placeholder}
           </span>
           {!query && <kbd className={styles.kbd}>⌘K</kbd>}
         </button>
@@ -131,14 +133,14 @@ export function Toolbar({
           <button
             type="button"
             className={styles.searchClear}
-            aria-label={ja.search.clear}
+            aria-label={jaApp.search.clear}
             onClick={onClearSearch}
           >
             <CloseIcon size={10} strokeWidth={3} />
           </button>
         )}
       </div>
-      <div className={styles.segment} role="group" aria-label={ja.layouts.label}>
+      <div className={styles.segment} role="group" aria-label={jaLibrary.layouts.label}>
         {LAYOUT_MODES.map((mode, i) => {
           const ModeIcon = LAYOUT_ICONS[mode];
           return (
@@ -146,9 +148,9 @@ export function Toolbar({
               key={mode}
               type="button"
               className={styles.segmentButton}
-              aria-label={ja.layouts[mode]}
+              aria-label={jaLibrary.layouts[mode]}
               aria-pressed={layout === mode}
-              title={`${ja.layouts[mode]}（⌘${i + 1}）`}
+              title={`${jaLibrary.layouts[mode]}（⌘${i + 1}）`}
               onClick={() => onLayout(mode)}
             >
               <ModeIcon size={16} strokeWidth={1.8} />
@@ -160,7 +162,7 @@ export function Toolbar({
         <button
           type="button"
           className={styles.pillButton}
-          aria-label={`${ja.sort.label}：${sortLabel}`}
+          aria-label={`${jaLibrary.sort.label}：${sortLabel}`}
           aria-haspopup="menu"
           onClick={(e) => onSortMenu(e.currentTarget)}
         >
@@ -170,49 +172,49 @@ export function Toolbar({
       )}
       {onEmptyTrash && (
         <Button size="sm" onClick={onEmptyTrash}>
-          {ja.library.emptyTrash}
+          {jaLibrary.library.emptyTrash}
         </Button>
       )}
       {onOpenProjectSync && (
         <button
           type="button"
           className={styles.pillButton}
-          aria-label={ja.projects.syncToolbarTitle}
-          title={ja.projects.syncToolbarTitle}
+          aria-label={projects.syncToolbarTitle}
+          title={projects.syncToolbarTitle}
           onClick={onOpenProjectSync}
         >
-          {ja.projects.syncToolbar}
+          {projects.syncToolbar}
         </button>
       )}
       {onCompareFonts && (
         <button
           type="button"
           className={styles.pillButton}
-          aria-label={ja.fontCompare.toolbarButtonTitle}
-          title={ja.fontCompare.toolbarButtonTitle}
+          aria-label={jaLibrary.fontCompare.toolbarButtonTitle}
+          title={jaLibrary.fontCompare.toolbarButtonTitle}
           onClick={onCompareFonts}
         >
-          {ja.fontCompare.entryLabel}
+          {jaLibrary.fontCompare.entryLabel}
         </button>
       )}
       {onStartTriage && (
         <button
           type="button"
           className={styles.pillButton}
-          aria-label={ja.triage.toolbarButtonTitle}
-          title={ja.triage.toolbarButtonTitle}
+          aria-label={jaLibrary.triage.toolbarButtonTitle}
+          title={jaLibrary.triage.toolbarButtonTitle}
           onClick={onStartTriage}
         >
-          {ja.triage.toolbarButton}
+          {jaLibrary.triage.toolbarButton}
         </button>
       )}
       {canCollapse && (
         <button
           type="button"
           className={styles.iconButton}
-          aria-label={ja.library.collapseUnits}
+          aria-label={jaLibrary.library.collapseUnits}
           aria-pressed={collapseUnits}
-          title={ja.library.collapseUnits}
+          title={jaLibrary.library.collapseUnits}
           onClick={onToggleCollapse}
         >
           <UnitIcon size={18} strokeWidth={1.8} />
@@ -221,7 +223,7 @@ export function Toolbar({
       <button
         type="button"
         className={styles.importButton}
-        aria-label={ja.library.importFiles}
+        aria-label={jaLibrary.library.importFiles}
         onClick={onImport}
       >
         <PlusIcon size={18} strokeWidth={2.4} />
@@ -229,7 +231,7 @@ export function Toolbar({
       <button
         type="button"
         className={styles.iconButton}
-        aria-label={ja.library.toggleInspector}
+        aria-label={jaLibrary.library.toggleInspector}
         aria-pressed={inspectorVisible}
         onClick={onToggleInspector}
       >

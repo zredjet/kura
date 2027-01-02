@@ -292,12 +292,12 @@ pub(super) fn child(opts: &Opts, spec: &str) -> Result<(), String> {
         }
         "base-codecs" => {
             // 保存の子と同じ準備（アプリのコーデックセットを作る）まで
-            let codecs = kura_mac::full_codec_set(
-                &kura_mac::pinned_options(),
-                &std::env::temp_dir().join("kura-bench-edit-codec"),
-            );
+            let codec_dir =
+                std::env::temp_dir().join(format!("kura-bench-edit-codec-{}", std::process::id()));
+            let codecs = kura_mac::full_codec_set(&kura_mac::pinned_options(), &codec_dir);
             report(case, "base", 0, budget, "");
             drop(codecs);
+            let _ = std::fs::remove_dir_all(&codec_dir);
             Ok(())
         }
         "save" | "save-limit" => {
@@ -311,16 +311,17 @@ pub(super) fn child(opts: &Opts, spec: &str) -> Result<(), String> {
                     .ok_or_else(|| format!("形式 {f} は未対応です"))?,
                 None => "jpeg",
             };
-            let codecs = kura_mac::full_codec_set(
-                &kura_mac::pinned_options(),
-                &std::env::temp_dir().join("kura-bench-edit-codec"),
-            );
+            let codec_dir =
+                std::env::temp_dir().join(format!("kura-bench-edit-codec-{}", std::process::id()));
+            let codecs = kura_mac::full_codec_set(&kura_mac::pinned_options(), &codec_dir);
             let graph = save_doc("lanczos3").map_err(|e| e.to_string())?;
             let out = std::env::temp_dir()
                 .join(format!("kura-bench-edit-mem-{}.jpg", std::process::id()));
             let r = super::batch::save_once(&rt, &codecs, &graph, &path, format, &out)
                 .map(|(_, est)| est);
+            drop(codecs);
             let _ = std::fs::remove_file(&out);
+            let _ = std::fs::remove_dir_all(&codec_dir);
             finish(case, budget, r)
         }
         "editor" => {

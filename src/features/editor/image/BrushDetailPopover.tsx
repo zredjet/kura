@@ -5,7 +5,7 @@ import { ChevronDownIcon } from '../../../components/icons/ChevronDownIcon';
 import { CloseIcon } from '../../../components/icons/CloseIcon';
 import { Segmented } from '../../../components/Segmented/Segmented';
 import { Switch } from '../../../components/Switch/Switch';
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
 import { formatCount } from '../../../lib/format';
 import { isImeKey } from '../../../lib/ime';
 import { SOFT_BLEND_MODES, type SoftBlendMode } from '../../../lib/paint';
@@ -26,7 +26,7 @@ import {
   useToolStore,
 } from './toolStore';
 
-const t = ja.editor;
+const t = editor;
 
 const EDGE_GAP = 8;
 const POPOVER_GAP = 8;

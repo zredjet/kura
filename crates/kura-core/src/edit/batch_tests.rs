@@ -5727,7 +5727,7 @@ fn make_ready_birefnet_mgr(root: &std::path::Path) -> Arc<crate::ml_models::MlMo
         Arc::new(crate::ml_models::NoopModelDownloader),
         Arc::new(crate::ml_models::NoopModelCompiler),
     ));
-    mgr.install_fake_ready_for_test(crate::ml_models::MlModelId::BiRefNet);
+    crate::edit::testing::install_fake_ready_birefnet(&mgr);
     mgr
 }
 

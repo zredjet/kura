@@ -6,7 +6,8 @@
 
 import { create } from 'zustand';
 
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
+import { batch, recipes } from '../../i18n/ja/workflows/recipes';
 import {
   type BatchModeDto,
   type BatchPrecheckDto,
@@ -201,7 +202,7 @@ export async function openApply(
   options: { retry?: boolean; mode?: ApplyMode; nameTemplate?: string } = {},
 ): Promise<void> {
   if (entries.length === 0) {
-    notify(ja.batch.nothing);
+    notify(batch.nothing);
     return;
   }
   stopCheck();
@@ -218,7 +219,7 @@ export async function openApply(
     const [meta, expanded] = await Promise.all([
       source.type === 'recipe'
         ? getRecipe(source.id).then((r) => {
-            if (r.problem) throw new Error(ja.recipes.problem(r.problem));
+            if (r.problem) throw new Error(recipes.problem(r.problem));
             return {
               name: r.name,
               mlInputs: r.mlInputs,
@@ -226,7 +227,7 @@ export async function openApply(
             };
           })
         : batchResult(source.job).then((r) => ({
-            name: r.recipe ?? ja.batch.unnamed,
+            name: r.recipe ?? batch.unnamed,
             mlInputs: r.mlInputs,
             preSteps: r.preSteps,
           })),
@@ -235,7 +236,7 @@ export async function openApply(
     if (mine !== opened) return;
     if (expanded.items.length === 0) {
       useApplyStore.setState({ ...CLOSED });
-      notify(ja.batch.nothing);
+      notify(batch.nothing);
       return;
     }
     useApplyStore.setState({
@@ -249,7 +250,7 @@ export async function openApply(
   } catch (error) {
     if (mine !== opened) return;
     useApplyStore.setState({ ...CLOSED });
-    notify(ja.common.failed(error instanceof Error ? error.message : String(error)));
+    notify(jaApp.common.failed(error instanceof Error ? error.message : String(error)));
   }
 }
 
@@ -303,7 +304,7 @@ export async function startApply(): Promise<void> {
   try {
     await startBatch(request);
     if (opened !== mine) return;
-    notify(ja.batch.started(s.recipeName));
+    notify(batch.started(s.recipeName));
     closeApply();
   } catch (error) {
     if (opened !== mine) return;

@@ -46,7 +46,6 @@ use kura_engine::{EngineError, Limits, Monitor, Shape};
 
 use super::super::{Editor, EditorEnv, EditorError, State, editor_of};
 use super::spec::{SpecSide, group_chunks};
-use kura_core::edit::versions;
 use kura_core::import::{MediaKind, classify, format_id};
 
 /// 既定の適用強度（0.0..=1.0）。
@@ -1518,9 +1517,8 @@ impl Editor {
                             issues: Vec::new(),
                         })?;
                     let head = env
-                        .library
-                        .db()
-                        .read(|c| versions::head(c, id))?
+                        .storage
+                        .version_head(id)?
                         .ok_or_else(|| EditorError::NotFound(format!("アイテム {id}")))?;
                     if head.trashed {
                         return Err(EditorError::Conflict(
@@ -1550,7 +1548,7 @@ impl Editor {
                     if cached_hit {
                         (key, None)
                     } else {
-                        let path = env.library.layout().content_path(&head.hash, &head.ext);
+                        let path = env.storage.content_path(&head.hash, &head.ext);
                         let file = File::open(&path).map_err(|e| {
                             EditorError::Failed(format!(
                                 "リファレンス音声ファイルを開けません：{e}"

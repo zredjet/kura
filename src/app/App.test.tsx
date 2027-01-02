@@ -1,7 +1,8 @@
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../i18n/ja';
+import { jaApp } from '../i18n/ja/app';
+import { jaLibrary } from '../i18n/ja/library';
 import { type DownloadJobDto, listDownloads } from '../ipc/downloads';
 import { listPendingSaves } from '../ipc/edit';
 import { foldersTree } from '../ipc/folders';
@@ -128,16 +129,18 @@ describe('App（前回のライブラリを開けたとき）', () => {
   it('サイドバー・ツールバー・グリッド領域・インスペクタがある', async () => {
     render(<App />);
 
-    expect(await screen.findByRole('navigation', { name: ja.sidebar.label })).toBeInTheDocument();
+    expect(
+      await screen.findByRole('navigation', { name: jaLibrary.sidebar.label }),
+    ).toBeInTheDocument();
     expect(screen.getByRole('main')).toBeInTheDocument();
     expect(
-      screen.getByRole('heading', { level: 1, name: ja.library.allItems }),
+      screen.getByRole('heading', { level: 1, name: jaLibrary.library.allItems }),
     ).toBeInTheDocument();
     expect(screen.getByText('12,480 項目 · 追加日の新しい順')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: ja.library.importFiles })).toBeInTheDocument();
-    expect(screen.getByRole('region', { name: ja.library.gridLabel })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: jaLibrary.library.importFiles })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: jaLibrary.library.gridLabel })).toBeInTheDocument();
     expect(
-      screen.getByRole('complementary', { name: ja.library.inspectorLabel }),
+      screen.getByRole('complementary', { name: jaLibrary.library.inspectorLabel }),
     ).toBeInTheDocument();
   });
 
@@ -180,7 +183,7 @@ describe('App（前回のライブラリを開けたとき）', () => {
     });
 
     render(<App />);
-    await screen.findByRole('navigation', { name: ja.sidebar.label });
+    await screen.findByRole('navigation', { name: jaLibrary.sidebar.label });
     await waitFor(() => expect(listPendingSaves).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(listDownloads).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(libraryCounts).toHaveBeenCalledTimes(1));
@@ -288,7 +291,7 @@ describe('App（前回のライブラリを開けたとき）', () => {
   it('サイドバーの先頭行とツールバーがウインドウのドラッグ領域になっている', async () => {
     render(<App />);
 
-    const nav = await screen.findByRole('navigation', { name: ja.sidebar.label });
+    const nav = await screen.findByRole('navigation', { name: jaLibrary.sidebar.label });
     expect(nav.firstElementChild).toHaveAttribute('data-tauri-drag-region');
 
     const heading = screen.getByRole('heading', { level: 1 });
@@ -306,7 +309,7 @@ describe('App（ライブラリがないとき）', () => {
     render(<App />);
 
     expect(
-      await screen.findByRole('heading', { level: 1, name: ja.welcome.title }),
+      await screen.findByRole('heading', { level: 1, name: jaApp.welcome.title }),
     ).toBeInTheDocument();
     expect(screen.getByRole('status')).toHaveTextContent('/Volumes/SSD/Kura Library.kuralib');
   });
@@ -322,7 +325,9 @@ describe('App（ライブラリがないとき）', () => {
     });
     render(<App />);
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(ja.libraryOpen.failure.BackupFailed);
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      jaApp.libraryOpen.failure.BackupFailed,
+    );
     expect(screen.queryByRole('status')).toBeNull();
   });
 });

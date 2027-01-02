@@ -65,29 +65,55 @@ jobs:
         run: scripts/check-engine-features.sh
       - name: エンジン系・コア・エディタ実行層が specta なしでもビルドできる
         run: |
-          cargo check -p kura-engine -p kura-engine-tests -p kura-edit-contract -p kura-core -p kura-editor-runtime --no-default-features --all-targets
+          cargo check -p kura-fs-os -p kura-ml-models -p kura-engine -p kura-engine-tests -p kura-edit-contract -p kura-core -p kura-editor-runtime --no-default-features --all-targets
           cargo check -p kura-test-support -p kura-core-test-support --lib --no-default-features
-          for pkg in kura-engine kura-test-support kura-engine-tests kura-edit-contract kura-core kura-core-test-support kura-editor-runtime; do
+          for pkg in kura-fs-os kura-ml-models kura-engine kura-test-support kura-engine-tests kura-edit-contract kura-core kura-core-test-support kura-editor-runtime; do
             tree_out="$(cargo tree -p "$pkg" --no-default-features -e features,normal)"
             if grep -qE '(^|[[:space:]])specta v' <<< "$tree_out"; then
               echo "$pkg --no-default-features (normal) に specta が混入しています" >&2
               exit 1
             fi
           done
-          for pkg in kura-edit-contract kura-core kura-editor-runtime; do
+          for pkg in kura-fs-os kura-ml-models kura-edit-contract kura-core kura-editor-runtime; do
             tree_out="$(cargo tree -p "$pkg" --no-default-features -e features,normal,dev)"
             if grep -qE '(^|[[:space:]])specta v' <<< "$tree_out"; then
               echo "$pkg --no-default-features (dev含む) に specta が混入しています" >&2
               exit 1
             fi
           done
-      - run: cargo clippy -p kura-engine -p kura-test-support -p kura-engine-tests -p kura-edit-contract -p kura-core -p kura-core-test-support -p kura-editor-runtime -p vorbis-tables -p aac-tables --all-targets -- -D warnings
+      - run: cargo clippy -p kura-fs-os -p kura-ml-models -p kura-engine -p kura-test-support -p kura-engine-tests -p kura-edit-contract -p kura-core -p kura-core-test-support -p kura-editor-runtime -p vorbis-tables -p aac-tables --all-targets -- -D warnings
       - name: デバッグスタック深度の検証（opt-level=0・5 件）
         run: scripts/check-debug-stack.sh
-      - name: ターゲットをまたぐゴールデン
-        run: >-
-          cargo test -p kura-engine-tests
-          --test golden --test codec_golden --test analysis_golden --test model_golden --test replay
+      - name: ターゲットをまたぐゴールデン・永続互換ロック・契約・コア DB 回帰
+        run: |
+          cargo test -p kura-engine-tests --test golden --test codec_golden --test analysis_golden --test model_golden --test replay
+          base_sha="${{ github.event.pull_request.base.sha || github.event.before }}"
+          if [ -z "$base_sha" ] || [ "$base_sha" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${base_sha}^{commit}" 2>/dev/null; then
+            if git rev-parse --verify origin/main >/dev/null 2>&1; then
+              base_sha="$(git merge-base HEAD origin/main || true)"
+            else
+              base_sha=""
+            fi
+          fi
+          base_file=""
+          if [ -n "$base_sha" ] && git cat-file -e "${base_sha}:crates/kura-engine/tests/compat/ops_compat.lock.json" 2>/dev/null; then
+            base_file="$(mktemp)"
+            trap 'rm -f "$base_file"' EXIT
+            git show "${base_sha}:crates/kura-engine/tests/compat/ops_compat.lock.json" > "$base_file"
+          fi
+          if [ -n "$base_file" ]; then
+            KURA_OPS_COMPAT_BASE_FILE="$base_file" cargo test -p kura-engine --lib ops::compat_lock
+            KURA_OPS_COMPAT_BASE_FILE="$base_file" cargo test -p kura-engine --no-default-features --lib ops::compat_lock
+          else
+            cargo test -p kura-engine --lib ops::compat_lock
+            cargo test -p kura-engine --no-default-features --lib ops::compat_lock
+          fi
+          cargo test -p kura-fs-os --lib
+          cargo test -p kura-ml-models --lib
+          cargo test -p kura-edit-contract --lib
+          cargo test -p kura-core --lib db::
+          cargo test -p kura-core --lib edit::storage_tests
+          cargo test -p kura-core --lib edit::batch_plan
 
   frontend:
     name: フロント（整形・lint・型・テスト・ビルド。ubuntu）
@@ -156,7 +182,7 @@ jobs:
       - if: matrix.key == 'rest'
         run: cargo fmt --all -- --check
       - if: matrix.key == 'rest'
-        run: cargo clippy -p kura-engine -p kura-test-support -p kura-engine-tests -p kura-edit-contract -p kura-core -p kura-core-test-support -p kura-editor-runtime -p vorbis-tables -p aac-tables --all-targets -- -D warnings
+        run: cargo clippy -p kura-fs-os -p kura-ml-models -p kura-engine -p kura-test-support -p kura-engine-tests -p kura-edit-contract -p kura-core -p kura-core-test-support -p kura-editor-runtime -p vorbis-tables -p aac-tables --all-targets -- -D warnings
       - name: ゴールデンは追記だけ
         if: matrix.key == 'rest'
         run: scripts/check-goldens-append-only.sh
@@ -166,16 +192,16 @@ jobs:
       - name: エンジン系・コア・エディタ実行層が specta なしでもビルドできる
         if: matrix.key == 'rest'
         run: |
-          cargo check -p kura-engine -p kura-engine-tests -p kura-edit-contract -p kura-core -p kura-editor-runtime --no-default-features --all-targets
+          cargo check -p kura-fs-os -p kura-ml-models -p kura-engine -p kura-engine-tests -p kura-edit-contract -p kura-core -p kura-editor-runtime --no-default-features --all-targets
           cargo check -p kura-test-support -p kura-core-test-support --lib --no-default-features
-          for pkg in kura-engine kura-test-support kura-engine-tests kura-edit-contract kura-core kura-core-test-support kura-editor-runtime; do
+          for pkg in kura-fs-os kura-ml-models kura-engine kura-test-support kura-engine-tests kura-edit-contract kura-core kura-core-test-support kura-editor-runtime; do
             tree_out="$(cargo tree -p "$pkg" --no-default-features -e features,normal)"
             if grep -qE '(^|[[:space:]])specta v' <<< "$tree_out"; then
               echo "$pkg --no-default-features (normal) に specta が混入しています" >&2
               exit 1
             fi
           done
-          for pkg in kura-edit-contract kura-core kura-editor-runtime; do
+          for pkg in kura-fs-os kura-ml-models kura-edit-contract kura-core kura-editor-runtime; do
             tree_out="$(cargo tree -p "$pkg" --no-default-features -e features,normal,dev)"
             if grep -qE '(^|[[:space:]])specta v' <<< "$tree_out"; then
               echo "$pkg --no-default-features (dev含む) に specta が混入しています" >&2
@@ -197,10 +223,10 @@ jobs:
       # Linux では成り立たない前提のテストは、Mac のテストを変えずにここで外す（ADR-211）：
       # - a_slow_consumer_is_not_counted_as_a_stall：macOS のパイプの渡し方（1 回に 64 KiB ほど）で、受け手が遅いときの
       #   待ちの場面を作る。Linux は 1 回に 256 KiB まで渡すので場面が起きず、前提の確認で落ちる
-      - name: kura-edit-contract・kura-core・kura-core-test-support・kura-editor-runtime
+      - name: kura-fs-os・kura-ml-models・kura-edit-contract・kura-core・kura-core-test-support・kura-editor-runtime
         if: matrix.key == 'core'
         run: |
-          cargo test -p kura-edit-contract -p kura-core-test-support -p kura-editor-runtime
+          cargo test -p kura-fs-os -p kura-ml-models -p kura-edit-contract -p kura-core-test-support -p kura-editor-runtime
           cargo test -p kura-core -- --skip tools::tests::a_slow_consumer_is_not_counted_as_a_stall
       - name: vorbis-tables・aac-tables・kura-test-support・エンジンの lib と suite でない結合テスト
         if: matrix.key == 'rest'
@@ -273,7 +299,7 @@ jobs:
           # 段ごとにビルドするものが違うので、キャッシュも段ごとに分ける
           key: ${{ matrix.key }}
       - if: matrix.key == 'mac'
-        run: cargo clippy -p kura-engine -p kura-test-support -p kura-engine-tests -p kura-edit-contract -p kura-core -p kura-core-test-support -p kura-editor-runtime -p vorbis-tables -p aac-tables -p kura-mac -p kura-devtools --all-targets -- -D warnings
+        run: cargo clippy -p kura-fs-os -p kura-ml-models -p kura-engine -p kura-test-support -p kura-engine-tests -p kura-edit-contract -p kura-core -p kura-core-test-support -p kura-editor-runtime -p vorbis-tables -p aac-tables -p kura-mac -p kura-devtools --all-targets -- -D warnings
       # ffmpeg の段の実物のテスト（real_ffmpeg_*）は ffmpeg がないと何も確認せずに通るので、入れたうえで
       # KURA_FFMPEG_REQUIRED=1 にして、見つからなければ落とす（Linux の job は見送る。real_tools() が見るのは
       # KURA_FFMPEG_DIR か /opt/homebrew/bin だけ）。kura-mac・kura-devtools も ffmpeg があれば使うので、4 段目にも入れる。
@@ -299,9 +325,9 @@ jobs:
           skip=()
           for m in "${heavy[@]}"; do skip+=(--skip "$m"); done
           cargo test -p kura-engine-tests --test suite -- "${skip[@]}"
-      - name: kura-edit-contract・kura-core・kura-core-test-support・kura-editor-runtime・kura-devtools
+      - name: kura-fs-os・kura-ml-models・kura-edit-contract・kura-core・kura-core-test-support・kura-editor-runtime・kura-devtools
         if: matrix.key == 'core'
-        run: cargo test -p kura-edit-contract -p kura-core -p kura-core-test-support -p kura-editor-runtime -p kura-devtools
+        run: cargo test -p kura-fs-os -p kura-ml-models -p kura-edit-contract -p kura-core -p kura-core-test-support -p kura-editor-runtime -p kura-devtools
         env:
           KURA_FFMPEG_REQUIRED: '1'
       - name: kura-mac・Swift テスト・vorbis-tables・aac-tables・kura-test-support・エンジンの lib と suite でない結合テスト

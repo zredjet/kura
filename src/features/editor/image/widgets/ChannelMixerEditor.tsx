@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 
 import { Switch } from '../../../../components/Switch/Switch';
-import { ja } from '../../../../i18n/ja';
+import { editorCore } from '../../../../i18n/ja/editor/core';
 import type { EditNodeDto, JsonValue } from '../../../../ipc/edit';
 import editorStyles from '../../Editor.module.css';
 import { sendParam } from '../../editorStore';
@@ -10,8 +10,8 @@ import type { ParamGesture } from '../../paramSend';
 import styles from './Widgets.module.css';
 import { GradientSliderRow, useWidgetPending } from './widgetUtils';
 
-const t = ja.editor.channelMixer;
-const tm = ja.editor.mixer;
+const t = editorCore.channelMixer;
+const tm = editorCore.mixer;
 
 type ColorRowKey = 'red' | 'green' | 'blue';
 type RowKey = ColorRowKey | 'gray';

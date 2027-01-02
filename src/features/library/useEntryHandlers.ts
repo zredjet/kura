@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 
 import { openMenuAt } from '../../components/Menu/menuStore';
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import { isUnitEntry, unitIdOf } from '../../ipc/items';
 import { formatCount } from '../../lib/format';
 import { useLibraryStore } from '../../stores/libraryStore';
@@ -45,7 +45,7 @@ export function useEntryHandlers(): TileHandlers {
         if (!s.selection.ids.includes(id)) {
           s.setSelection(selectOne(id));
         }
-        openMenuAt(e.clientX, e.clientY, ja.itemMenu.label, itemMenu(entries));
+        openMenuAt(e.clientX, e.clientY, jaLibrary.itemMenu.label, itemMenu(entries));
       },
       onPointerDown: (id, e) => {
         if (e.metaKey || e.shiftKey) {
@@ -59,7 +59,7 @@ export function useEntryHandlers(): TileHandlers {
           }
           return {
             payload: { kind: 'entries', ids: entries },
-            label: ja.library.itemCount(formatCount(entries.length)),
+            label: jaLibrary.library.itemCount(formatCount(entries.length)),
           };
         });
       },

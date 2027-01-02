@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../i18n/ja';
+import { credit } from '../../i18n/ja/workflows/credits';
 import {
   type CreditSummaryDto,
   type LicenseDto,
@@ -14,7 +14,7 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import { CreditSection, licenseFlags, licenseOptions, previewWarnings } from './CreditSection';
 import { useLicenseStore } from './licenseStore';
 
-const t = ja.credit;
+const t = credit;
 
 const ccBy: LicenseDto = {
   id: 2,

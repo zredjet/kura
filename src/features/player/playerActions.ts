@@ -1,4 +1,4 @@
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import { getItems } from '../../ipc/items';
 import { playUrl } from '../../ipc/media';
 import {
@@ -147,7 +147,7 @@ export async function startPlayback(
       return;
     }
     if (queue.itemIds.length === 0) {
-      notify(ja.player.nothingToPlay);
+      notify(jaLibrary.player.nothingToPlay);
       return;
     }
     const controller = playerController();
@@ -391,7 +391,9 @@ export async function openCurrentExternally(): Promise<void> {
   try {
     instance?.pause();
     const app = await openExternal(item.hash);
-    notify(ja.player.openedIn(app === 'mpv' ? ja.player.mpv : ja.player.quickTime));
+    notify(
+      jaLibrary.player.openedIn(app === 'mpv' ? jaLibrary.player.mpv : jaLibrary.player.quickTime),
+    );
   } catch (error) {
     notify(error instanceof Error ? error.message : String(error));
   }

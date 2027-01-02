@@ -7,7 +7,7 @@ import { ArrowUpIcon } from '../../components/icons/ArrowUpIcon';
 import { PauseIcon } from '../../components/icons/PauseIcon';
 import { PlayIcon } from '../../components/icons/PlayIcon';
 import { ProgressBar } from '../../components/ProgressBar/ProgressBar';
-import { ja } from '../../i18n/ja';
+import { downloads } from '../../i18n/ja/workflows/downloads';
 import type { DownloadJobDto } from '../../ipc/downloads';
 import { cancelJob, jobLog, pauseJob, prioritizeJob, resumeJob, retryJob } from '../../ipc/jobs';
 import { formatCount } from '../../lib/format';
@@ -17,7 +17,7 @@ import { fail, showInLibrary } from './downloadActions';
 import styles from './Downloads.module.css';
 import { TextSheet } from './TextSheet';
 
-const t = ja.downloads;
+const t = downloads;
 
 /** 表紙の大きさ（Downloads.module.css の `.thumb`。市松模様は敷かない大きさ）。 */
 const THUMB_BOX = { w: 64, h: 44 };

@@ -1202,22 +1202,7 @@ fn write_temp_file(out_dir: &Path, idx: usize, bytes: &[u8]) -> Result<PathBuf> 
     Ok(temp_path)
 }
 
-fn is_hard_link_unsupported(err: &std::io::Error) -> bool {
-    if err.kind() == std::io::ErrorKind::Unsupported {
-        return true;
-    }
-    #[cfg(target_os = "macos")]
-    if matches!(err.raw_os_error(), Some(45 | 78 | 102)) {
-        // ENOTSUP (45) | ENOSYS (78) | EOPNOTSUPP (102)
-        return true;
-    }
-    #[cfg(target_os = "linux")]
-    if matches!(err.raw_os_error(), Some(1 | 38 | 95)) {
-        // EPERM (1) | ENOSYS (38) | EOPNOTSUPP (95)
-        return true;
-    }
-    false
-}
+use kura_fs_os::open_flags::is_hard_link_unsupported;
 
 fn classify_existing_conflict(target: &PlannedTarget) -> CoreError {
     match std::fs::symlink_metadata(&target.path) {

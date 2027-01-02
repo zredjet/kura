@@ -8,6 +8,7 @@ use std::time::Duration;
 use kura_core::edit::anchors;
 use kura_core::edit::retire::RetireHandler;
 use kura_core::edit::save::{Base, EditHandler, SaveAction, SaveRequest, start_save};
+use kura_core::edit::storage::EditorStorage;
 use kura_core::edit::versions::{self, FileState, Head, Version};
 use kura_core::edit::{ENGINE_WORK_DIR, EngineFactory, EngineServices, GcClock, GcHandler};
 use kura_core::import::{ImportHandler, hash_file, mime_for};
@@ -402,10 +403,68 @@ impl TestClock {
 pub struct EditTestEnv {
     pub dir: tempfile::TempDir,
     pub lib: Arc<Library>,
+    pub storage: EditorStorage,
     pub jobs: JobManager,
     pub events: Arc<Mutex<Vec<JobEvent>>>,
     pub engine: Arc<EngineServices>,
     pub clock: TestClock,
+}
+
+/// プロセス内で 1 度だけ `Library::create` で生成した移行済み DB バイト列をインメモリで保持する。
+/// 生成用 `TempDir` は初期化直後に確実に破棄するため、`$TMPDIR` へ一時ディレクトリを一切リークさせない。
+fn migrated_library_template_bytes() -> &'static [u8] {
+    use std::sync::OnceLock;
+    static TEMPLATE_BYTES: OnceLock<Vec<u8>> = OnceLock::new();
+    TEMPLATE_BYTES
+        .get_or_init(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let lib_dir = dir.path().join("template.kuralib");
+            let lib = Library::create(&lib_dir).unwrap();
+            let db_path = lib.layout().db_path();
+            drop(lib);
+            // 複製元に WAL/shm 残骸を残さないため DELETE モードへ切り替えて完全チェックポイント
+            let conn = Connection::open(&db_path).unwrap();
+            let _: String = conn
+                .query_row("PRAGMA journal_mode = DELETE", [], |r| r.get(0))
+                .unwrap();
+            drop(conn);
+            std::fs::read(&db_path).unwrap()
+        })
+        .as_slice()
+}
+
+/// 移行済みテンプレート DB バイト列を書き出してテスト用ライブラリを高速初期化する（`MigrationReport` 非依存のテスト専用）。
+/// 既存ディレクトリと衝突する場合は `create_dir` の原子的チェックで panic し、所有権者のみ読み書き可（Unix `0600`）で
+/// DB を作成して通常の `Library::open` 経路（WAL / PRAGMA / リーダー接続プール / ロック）で開く。
+pub fn create_test_library(path: &std::path::Path) -> Library {
+    use std::io::Write;
+    let normalized = kura_core::library::normalize_library_path(path);
+    if let Some(parent) = normalized.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    // 末端ディレクトリを原子的に確保して同時作成の競合を拒否
+    std::fs::create_dir(&normalized).unwrap_or_else(|e| {
+        panic!(
+            "create_test_library の作成先がすでに存在するか作成できません ({}): {e}",
+            normalized.display()
+        )
+    });
+    for sub in kura_core::library::SUBDIRS {
+        std::fs::create_dir_all(normalized.join(sub)).unwrap();
+    }
+    let dst_db = normalized.join(kura_core::library::DB_FILE);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(&dst_db).unwrap();
+    f.write_all(migrated_library_template_bytes()).unwrap();
+    f.flush().unwrap();
+    drop(f);
+    Library::open(&normalized).unwrap()
 }
 
 impl EditTestEnv {
@@ -419,7 +478,7 @@ impl EditTestEnv {
 
     pub fn with_factory(factory: Arc<dyn EngineFactory>) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let lib = Arc::new(Library::create(&dir.path().join("L")).unwrap());
+        let lib = Arc::new(create_test_library(&dir.path().join("L")));
         let engine = Arc::new(EngineServices::new(
             factory,
             lib.layout().staging_dir().join(ENGINE_WORK_DIR),
@@ -444,9 +503,11 @@ impl EditTestEnv {
         )
         .unwrap();
         jobs.start().unwrap();
+        let storage = lib.editor_storage();
         Self {
             dir,
             lib,
+            storage,
             jobs,
             events,
             engine,

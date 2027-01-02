@@ -5,7 +5,8 @@ import { Dialog } from '../../components/Dialog/Dialog';
 import { askConfirm, askPick } from '../../components/Overlay/overlayStore';
 import overlay from '../../components/Overlay/Overlays.module.css';
 import { TagInput } from '../../components/TagInput/TagInput';
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
+import { jaLibrary } from '../../i18n/ja/library';
 import {
   deleteTag,
   mergeTag,
@@ -28,7 +29,7 @@ import { closeTagDialog, useTagDialogStore } from './tagDialogStore';
 import { TagField } from './TagField';
 import styles from './TagDialog.module.css';
 
-const t = ja.tagDialog;
+const t = jaLibrary.tagDialog;
 const COLORS = ['blue', 'violet', 'amber', 'teal'] as const;
 
 /** タグが変わったあとに読み直す（名前はタイル以外に出るので、インスペクタとサイドバーだけ）。 */
@@ -106,7 +107,7 @@ function TagEditor({ detail }: { detail: TagDetailDto }) {
             .map((s) => ({
               key: `tag-${s.tag.id}`,
               label: tagLabel(s.tag),
-              detail: ja.tagDialog.usage(formatCount(s.count)),
+              detail: jaLibrary.tagDialog.usage(formatCount(s.count)),
               value: s.tag,
             })),
       });
@@ -123,7 +124,7 @@ function TagEditor({ detail }: { detail: TagDetailDto }) {
         return;
       }
       await mergeTag(detail.tag.id, picked.value.id);
-      notify(ja.notice.merged(label, into));
+      notify(jaApp.notice.merged(label, into));
       await afterTagChange(false);
     });
 
@@ -189,7 +190,7 @@ function TagEditor({ detail }: { detail: TagDetailDto }) {
               type="button"
               className={styles.swatch}
               data-color={c ?? undefined}
-              aria-label={ja.colors[c ?? 'none']}
+              aria-label={jaApp.colors[c ?? 'none']}
               aria-pressed={color === c}
               onClick={() => setColor(c)}
             />
@@ -239,9 +240,9 @@ function TagEditor({ detail }: { detail: TagDetailDto }) {
           </Button>
         </div>
         <div className={overlay.actions}>
-          <Button onClick={closeTagDialog}>{ja.common.cancel}</Button>
+          <Button onClick={closeTagDialog}>{jaApp.common.cancel}</Button>
           <Button variant="primary" disabled={!name.trim()} onClick={save}>
-            {ja.common.save}
+            {jaApp.common.save}
           </Button>
         </div>
       </footer>

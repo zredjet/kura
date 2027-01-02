@@ -3,7 +3,7 @@ import { createElement } from 'react';
 import { describe, expect, it } from 'vitest';
 
 import { KIND_ICONS, KindIcon } from '../components/icons/KindIcon';
-import { ja } from '../i18n/ja';
+import { jaKinds } from '../i18n/ja/kinds';
 import { ITEM_KINDS, QUERY_KIND_WORDS } from './generated/constants';
 import {
   countsFromPlural,
@@ -27,7 +27,7 @@ describe('種類の表（ITEM_KINDS）', () => {
 
   it.each(ITEM_KINDS.map((row) => row.kind))('%s には ja のラベルとアイコンがある', (kind) => {
     expect(kindLabel(kind)).not.toBe('');
-    expect(kindLabel(kind)).toBe(ja.kinds[kind]);
+    expect(kindLabel(kind)).toBe(jaKinds[kind]);
     expect(KIND_ICONS[kind]).toBeTypeOf('function');
     const { container } = render(createElement(KindIcon, { kind }));
     expect(container.querySelector('svg')?.childElementCount ?? 0).toBeGreaterThan(0);
@@ -139,8 +139,8 @@ const SCATTERED = [
   /'(?:image|video|audio|font|model)'\s*\|\s*'(?:image|video|audio|font|model)'/,
   // 種類の並びの配列
   /\[\s*'(?:image|video|audio|font|model)'\s*,\s*'(?:image|video|audio|font|model)'/,
-  // ラベルの表を直接引く
-  /ja\.kinds\b/,
+  // ラベルの表を直接引く（旧 ja.kinds・分割後の jaKinds / i18n/ja/kinds いずれも禁止）
+  /ja\.kinds\b|\bjaKinds\b|i18n\/ja\/kinds/,
 ];
 
 describe('種類は kinds.ts だけで扱う', () => {

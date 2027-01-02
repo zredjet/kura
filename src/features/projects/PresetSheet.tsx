@@ -2,7 +2,8 @@ import { useEffect, useId, useState } from 'react';
 
 import { Button } from '../../components/Button/Button';
 import { Dialog } from '../../components/Dialog/Dialog';
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
+import { presetSheet } from '../../i18n/ja/workflows/export';
 import { exportFormats, type ExportFormatsDto, type ExportPresetDto } from '../../ipc/export';
 import { projectItems, projectSettings, setProjectSettings } from '../../ipc/projects';
 import { notify } from '../../stores/noticeStore';
@@ -11,7 +12,7 @@ import { ExportOptionsFields } from '../export/ExportOptionsFields';
 import { closePresetSheet, usePresetSheetStore } from './presetSheetStore';
 import { useProjectStore } from './projectStore';
 
-const t = ja.presetSheet;
+const t = presetSheet;
 
 /**
  * プロジェクトの持ち出しの設定（M15 段 6。design.md §3.1）：ドラッグアウトとプロジェクトの中への書き出しで使う名前の規則・
@@ -78,7 +79,7 @@ function Sheet({ id }: { id: number }) {
         )}
       </div>
       <div className={styles.actions}>
-        <Button onClick={closePresetSheet}>{ja.common.cancel}</Button>
+        <Button onClick={closePresetSheet}>{jaApp.common.cancel}</Button>
         <Button variant="primary" disabled={!preset || busy} onClick={() => void save()}>
           {t.save}
         </Button>

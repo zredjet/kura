@@ -5,7 +5,7 @@ import { Button } from '../../components/Button/Button';
 import { Dialog } from '../../components/Dialog/Dialog';
 import { CloseIcon } from '../../components/icons/CloseIcon';
 import { MediaImage } from '../../components/MediaImage/MediaImage';
-import { ja } from '../../i18n/ja';
+import { nearDup } from '../../i18n/ja/workflows/nearDup';
 import type { NearDupCreditDto, NearDupGroupDto, NearDupItemDto } from '../../ipc/nearDup';
 import { formatBytes, formatCount } from '../../lib/format';
 import { isImeKey } from '../../lib/ime';
@@ -13,7 +13,7 @@ import { isReplayed } from '../../lib/keys';
 import { NEAR_DUP_THRESHOLDS, type NearDupThreshold, useNearDupStore } from './nearDupStore';
 import styles from './NearDupOverlay.module.css';
 
-const t = ja.nearDup;
+const t = nearDup;
 
 const FOCUSABLE =
   'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';

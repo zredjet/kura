@@ -7,7 +7,7 @@ import { CheckIcon } from '../../components/icons/CheckIcon';
 import { ChevronDownIcon } from '../../components/icons/ChevronDownIcon';
 import { LinkIcon } from '../../components/icons/LinkIcon';
 import { WarningIcon } from '../../components/icons/WarningIcon';
-import { ja } from '../../i18n/ja';
+import { downloads } from '../../i18n/ja/workflows/downloads';
 import {
   type DetectionDto,
   type DownloadOptionsDto,
@@ -25,7 +25,7 @@ import { destLabel, fail, pickDestFolder } from './downloadActions';
 import styles from './Downloads.module.css';
 import { previousMessage } from './previous';
 
-const t = ja.downloads;
+const t = downloads;
 
 /** 判定を待つ時間（入力が止まってから）。 */
 const DETECT_DELAY_MS = 250;

@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { Button } from '../../components/Button/Button';
 import { askConfirm } from '../../components/Overlay/overlayStore';
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
 import { pickModelFolder } from '../../ipc/dialogs';
 import { revealPath } from '../../ipc/library';
 import {
@@ -23,8 +23,8 @@ import { formatBytes, tildePath } from '../../lib/format';
 import { notify } from '../../stores/noticeStore';
 import styles from './ModelsTab.module.css';
 
-const ts = ja.settings;
-const tm = ja.settings.models;
+const ts = jaApp.settings;
+const tm = jaApp.settings.models;
 
 type BusyAction = 'starting' | 'canceling' | 'importing' | 'deleting';
 type UiErrorAction = MlModelActionKindDto | 'cancel';
@@ -279,7 +279,7 @@ export function ModelsTab() {
           notify(tm.downloadCanceled(name));
         }
       } else if (ev.phase === 'failed') {
-        const msg = ev.message ?? ja.common.failed(name);
+        const msg = ev.message ?? jaApp.common.failed(name);
         setErrorsById((prev) => ({
           ...prev,
           [ev.modelId]: {

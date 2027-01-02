@@ -1,14 +1,14 @@
 import { type MouseEvent, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 
 import glass from '../../../components/glass/glass.module.css';
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
 import type { EditColorSpaceDto } from '../../../ipc/edit';
 import { isImeKey } from '../../../lib/ime';
 import { cssColor, type Hsv, hsvToRgb, hueStops, parseHex, rgbToHsv, toHex } from './color';
 import styles from './ToolCapsule.module.css';
 import type { PaintColor } from './stroke';
 
-const t = ja.editor;
+const t = editor;
 
 /** 色の見本（市松模様の上に色。押すと選ぶ）。 */
 export function Swatch({

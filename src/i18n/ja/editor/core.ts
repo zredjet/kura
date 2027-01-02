@@ -281,6 +281,8 @@ export const editorCore = {
     '大きさが変わりました。格子などの素材の設定が新しい大きさに合っているか確認してください',
   assetSettingsCheckTransform:
     '変形で座標が変わりました。格子やピボットなどの素材の設定が合っているか確認してください',
+  assetSettingsCheckAudio:
+    '長さが変わりました。試聴のループが新しい長さに合っているか確認してください',
   selectionTransformName: '選択部分の変形',
   existing: (role: string) =>
     `同じ内容のアイテム（${role}）がすでにあるので、新しいアイテムは作りませんでした`,

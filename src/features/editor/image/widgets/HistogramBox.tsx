@@ -2,13 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 
 import { ChevronDownIcon } from '../../../../components/icons/ChevronDownIcon';
 import { ChevronRightIcon } from '../../../../components/icons/ChevronRightIcon';
-import { ja } from '../../../../i18n/ja';
+import { editorCore } from '../../../../i18n/ja/editor/core';
 import { useThemeStore } from '../../../../stores/themeStore';
 import { setHistogramOpen, useImageStore } from '../imageStore';
 import styles from './Widgets.module.css';
 import { drawHistogramCanvas } from './widgetUtils';
 
-const t = ja.editor.histogram;
+const t = editorCore.histogram;
 
 type HistMode = 'rgb' | 'luma';
 

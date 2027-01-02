@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import { useViewStore } from '../../stores/viewStore';
 import { FilterBar } from './FilterBar';
 
@@ -10,7 +10,9 @@ vi.mock('../../ipc/search', () => ({
 }));
 
 function segments(): HTMLElement[] {
-  return within(screen.getByRole('group', { name: ja.filterBar.kinds })).getAllByRole('button');
+  return within(screen.getByRole('group', { name: jaLibrary.filterBar.kinds })).getAllByRole(
+    'button',
+  );
 }
 
 beforeEach(() => {

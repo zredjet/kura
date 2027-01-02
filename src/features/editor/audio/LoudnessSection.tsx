@@ -1,7 +1,7 @@
 import { useId } from 'react';
 
 import { Select } from '../../../components/Select/Select';
-import { ja } from '../../../i18n/ja';
+import { editorAudio } from '../../../i18n/ja/editor/audio';
 import type { EditLoudnessStateDto } from '../../../ipc/edit';
 import { loudnessText, peakText, signed } from '../../asset/describe';
 import editorStyles from '../Editor.module.css';
@@ -11,7 +11,7 @@ import { addSteps } from '../paramSend';
 import styles from './Audio.module.css';
 import { useAudioStore } from './audioStore';
 
-const t = ja.editor.audio;
+const t = editorAudio;
 
 /** 正規化の操作の目標（最後の有効な `audio.normalize`。なければ null）。 */
 function useNormalizeTarget(): number | null {

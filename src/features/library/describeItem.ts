@@ -1,4 +1,4 @@
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import type { ItemSummaryDto } from '../../ipc/items';
 import { hasDuration, kindLabel } from '../../ipc/kinds';
 import { formatBytes, formatDuration } from '../../lib/format';
@@ -26,10 +26,10 @@ export function spokenLabel(item: ItemSummaryDto): string {
     parts.push(formatDuration(item.durationMs));
   }
   if (item.hasLoop) {
-    parts.push(ja.mediaView.loop);
+    parts.push(jaLibrary.mediaView.loop);
   }
   if (item.rating > 0) {
-    parts.push(ja.inspector.rating(item.rating));
+    parts.push(jaLibrary.inspector.rating(item.rating));
   }
   return parts.join('、');
 }

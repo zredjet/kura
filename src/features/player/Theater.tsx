@@ -1,5 +1,4 @@
 import { type PointerEvent, type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
-
 import { CanvasBgPicker } from '../../components/CanvasBgPicker/CanvasBgPicker';
 import { ChevronLeftIcon } from '../../components/icons/ChevronLeftIcon';
 import { ExpandIcon } from '../../components/icons/ExpandIcon';
@@ -12,7 +11,8 @@ import { TagIcon } from '../../components/icons/TagIcon';
 import { Waveform } from '../../components/icons/Waveform';
 import { MediaImage } from '../../components/MediaImage/MediaImage';
 import { stillOriginal } from '../../components/MediaImage/still';
-import { ja } from '../../i18n/ja';
+import { editorCore } from '../../i18n/ja/editor/core';
+import { jaLibrary as jaL } from '../../i18n/ja/library';
 import type { ItemSummaryDto } from '../../ipc/items';
 import { playUrl } from '../../ipc/media';
 import { formatCount, formatDuration } from '../../lib/format';
@@ -41,7 +41,7 @@ import {
 import styles from './Theater.module.css';
 import { editCurrentItem, usePlayerKeys } from './usePlayerKeys';
 
-const t = ja.player;
+const t = jaL.player;
 
 /** 文字を入力している場所か。 */
 function isTyping(el: Element | null): boolean {
@@ -318,10 +318,10 @@ function TopBar({ chrome }: { chrome: ChromeProps }) {
         <button
           type="button"
           className={styles.edit}
-          title={`${ja.editor.edit}（⌘E）`}
+          title={`${editorCore.edit}（⌘E）`}
           onClick={() => editCurrentItem()}
         >
-          {ja.editor.edit}
+          {editorCore.edit}
         </button>
       )}
       <button

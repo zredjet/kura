@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { MenuAction, MenuEntry } from '../../components/Menu/menuStore';
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import type { PlaylistContentsDto, PlaylistDto } from '../../ipc/playlists';
 import { EntryList } from './EntryList';
 import { playPlaylist } from './playlistActions';
@@ -110,7 +110,7 @@ describe('EntryList の「ここから再生」', () => {
 
   it('ユニット単位で開いた内容の行は、そのアイテムと行のエントリを渡す（P1）', () => {
     show('unit');
-    fireEvent.click(screen.getByRole('button', { name: ja.playlist.expand('Y') }));
+    fireEvent.click(screen.getByRole('button', { name: jaLibrary.playlist.expand('Y') }));
     const fonts = screen.getAllByRole('button', { name: /f-font/ });
     // 開いたのは Y だけなので、f の行は Y の中の 1 つ
     expect(fonts).toHaveLength(1);
@@ -147,7 +147,7 @@ function playEachWay(row: HTMLElement) {
   const menu = played(() => {
     fireEvent.contextMenu(row);
     const first = menus.at(-1)?.[0] as MenuAction;
-    expect(first.label).toBe(ja.playlist.entryMenu.playFrom);
+    expect(first.label).toBe(jaLibrary.playlist.entryMenu.playFrom);
     shortcut = first.shortcut;
     first.onSelect();
   });
@@ -168,7 +168,7 @@ describe('EntryList の ↩・ダブルクリック・右クリックの「こ�
 
   it('ユニット単位：エントリの行と、▸ で開いた内容のどの行も、3 つの経路で押した行のアイテムとエントリを渡す', () => {
     show('unit');
-    fireEvent.click(screen.getByRole('button', { name: ja.playlist.expand('Y') }));
+    fireEvent.click(screen.getByRole('button', { name: jaLibrary.playlist.expand('Y') }));
     const cases: Array<[HTMLElement, { itemId: number; entryId: number }]> = [
       [screen.getByRole('button', { name: /^X/ }), { itemId: 3, entryId: 10 }],
       [screen.getByRole('button', { name: /^Y/ }), { itemId: 2, entryId: 11 }],

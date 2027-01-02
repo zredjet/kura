@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../i18n/ja';
+import { batch } from '../../i18n/ja/workflows/recipes';
 import { groupNote } from './BatchResultSheet';
 
 vi.mock('../../ipc/batch', async (importOriginal) => ({
@@ -16,7 +16,7 @@ describe('結果の群の言葉', () => {
     expect(groupNote(['A', 'A', null])).toEqual({ first: 'A', note: 'A' });
     expect(groupNote(['A', 'B', 'C', 'A'])).toEqual({
       first: 'A',
-      note: `A（${ja.batch.moreReasons('2')}）`,
+      note: `A（${batch.moreReasons('2')}）`,
     });
   });
 });

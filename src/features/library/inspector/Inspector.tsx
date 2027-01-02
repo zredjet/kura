@@ -1,5 +1,5 @@
 import glass from '../../../components/glass/glass.module.css';
-import { ja } from '../../../i18n/ja';
+import { jaLibrary } from '../../../i18n/ja/library';
 import { isUnitEntry, unitIdOf } from '../../../ipc/items';
 import { useViewStore } from '../../../stores/viewStore';
 import styles from './Inspector.module.css';
@@ -27,10 +27,13 @@ export function Inspector() {
   } else if (view.kind === 'unit') {
     content = <UnitInspector key={`open-${view.id}`} unitId={view.id} opened />;
   } else {
-    content = <p className={styles.empty}>{ja.inspector.empty}</p>;
+    content = <p className={styles.empty}>{jaLibrary.inspector.empty}</p>;
   }
   return (
-    <aside className={`${glass.panel} ${styles.inspector}`} aria-label={ja.library.inspectorLabel}>
+    <aside
+      className={`${glass.panel} ${styles.inspector}`}
+      aria-label={jaLibrary.library.inspectorLabel}
+    >
       {content}
     </aside>
   );

@@ -12,7 +12,7 @@ import { ChevronDownIcon } from '../../../components/icons/ChevronDownIcon';
 import { PersonIcon } from '../../../components/icons/PersonIcon';
 import { RemoveBgIcon } from '../../../components/icons/RemoveBgIcon';
 import { SelectSubjectIcon } from '../../../components/icons/SelectSubjectIcon';
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
 import type { EditSelectionCombineDto } from '../../../ipc/edit';
 import { isImeKey } from '../../../lib/ime';
 import { useSettingsStore } from '../../../stores/settingsStore';
@@ -28,7 +28,7 @@ import {
 } from './imageStore';
 import { findLayer } from './layerTransform';
 
-const t = ja.editor;
+const t = editor;
 
 const EDGE_GAP = 8;
 const POPOVER_GAP = 8;

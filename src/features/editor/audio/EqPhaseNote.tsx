@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react';
 
-import { ja } from '../../../i18n/ja';
+import { editorAudio } from '../../../i18n/ja/editor/audio';
 import { eqCurve, type EditEqFirDto } from '../../../ipc/edit';
 import editorStyles from '../Editor.module.css';
 import { useEditorStore } from '../editorStore';
 import { useAudioStore } from './audioStore';
 import { eqJson, readEq } from './eqModel';
 
-const t = ja.editor.audio.eqPhase;
+const t = editorAudio.eqPhase;
 
 /** 引数が変わってから要求するまでの待ち（ドラッグの途中で何度も FIR を設計させない）。 */
 export const EQ_PHASE_NOTE_WAIT_MS = 150;

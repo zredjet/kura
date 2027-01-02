@@ -3,7 +3,7 @@ import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { useEffect } from 'react';
 
 import { isNearDupOrFontCompareOpen } from '../../app/overlayGuard';
-import { ja } from '../../i18n/ja';
+import { importJa } from '../../i18n/ja/workflows/downloads';
 import { pickImportFiles, RECIPE_EXTENSION } from '../../ipc/dialogs';
 import { useImportStore } from '../../stores/importStore';
 import { isOwnDrop } from '../library/dragOut';
@@ -98,7 +98,7 @@ export async function pickAndImport(): Promise<void> {
   if (useImportStore.getState().phase !== 'idle' || isImportBlocked()) {
     return;
   }
-  const paths = await pickImportFiles(ja.import.pickTitle, ja.import.pickFilter);
+  const paths = await pickImportFiles(importJa.pickTitle, importJa.pickFilter);
   if (isImportBlocked()) {
     return;
   }

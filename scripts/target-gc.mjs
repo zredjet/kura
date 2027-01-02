@@ -26,6 +26,9 @@ const CANONICAL_CARGO_LOCKS = [
   'debug/.cargo-lock',
   'debug/.cargo-build-lock',
   'debug/.cargo-artifact-lock',
+  'release/.cargo-lock',
+  'release/.cargo-build-lock',
+  'release/.cargo-artifact-lock',
 ];
 
 /** CLI 引数を厳密に検証して解析する（不正値・値欠落・モード競合はすべて例外送出）。 */
@@ -37,6 +40,9 @@ export function parseTargetGcArgs(rawArgs) {
   let days = 7;
   let keep = 2;
   let maxGb = 40;
+  let budgetGb = 50;
+  let checkBudget = false;
+  let sweepDeps = false;
   let jsonOut = false;
   let help = false;
 
@@ -69,6 +75,12 @@ export function parseTargetGcArgs(rawArgs) {
       keep = parseIntFlag('--keep', args[++i], 1);
     } else if (a === '--max-gb') {
       maxGb = parseIntFlag('--max-gb', args[++i], 1);
+    } else if (a === '--budget-gb') {
+      budgetGb = parseIntFlag('--budget-gb', args[++i], 1);
+    } else if (a === '--check-budget') {
+      checkBudget = true;
+    } else if (a === '--sweep-deps') {
+      sweepDeps = true;
     } else if (a === '--help' || a === '-h') {
       help = true;
     } else {
@@ -79,6 +91,9 @@ export function parseTargetGcArgs(rawArgs) {
   if (seenApply && seenDryRun) {
     throw new Error('--apply と --dry-run は同時に指定できません');
   }
+  if (checkBudget && (seenApply || sweepDeps)) {
+    throw new Error('--check-budget は読み取り専用のため --apply / --sweep-deps と併用できません');
+  }
 
   return {
     apply: seenApply,
@@ -86,6 +101,9 @@ export function parseTargetGcArgs(rawArgs) {
     days,
     keep,
     maxGb,
+    budgetGb,
+    checkBudget,
+    sweepDeps,
     jsonOut,
     help,
   };
@@ -188,7 +206,7 @@ export function findCargoLockFiles(targetDir) {
       // 未生成のロックファイルは無視
     }
   }
-  for (const dir of [targetDir, join(targetDir, 'debug')]) {
+  for (const dir of [targetDir, join(targetDir, 'debug'), join(targetDir, 'release')]) {
     let entries;
     try {
       if (lstatSync(dir).isSymbolicLink()) continue;
@@ -595,6 +613,95 @@ export function applyIncrementalGc(
   return { deletedCount, freedBytes, skippedLock: false };
 }
 
+/** `target/` 全体と主要サブディレクトリ（`incremental` / `deps` / `release` / `build`）の容量予算を計測する（非破壊）。 */
+export function measureTargetBudget(targetDir, { budgetGb = 50 } = {}) {
+  const incrementalBytes = dirSizeBytes(join(targetDir, 'debug/incremental'));
+  const depsBytes = dirSizeBytes(join(targetDir, 'debug/deps'));
+  const buildBytes = dirSizeBytes(join(targetDir, 'debug/build'));
+  const releaseBytes = dirSizeBytes(join(targetDir, 'release'));
+  const totalBytes = dirSizeBytes(targetDir);
+  const budgetBytes = budgetGb * 1024 ** 3;
+  return {
+    exists: existsSync(targetDir),
+    totalBytes,
+    incrementalBytes,
+    depsBytes,
+    buildBytes,
+    releaseBytes,
+    budgetGb,
+    exceedsBudget: totalBytes > budgetBytes,
+  };
+}
+
+/**
+ * `cargo-sweep` へ委譲して `deps/`・`.fingerprint/`・`build/` の整合回収を安全に実行する（ADR-301・ADR-303）。
+ * 実行前に Cargo ロック（非ブロッキング flock）を確認し、ロック保持中・`cargo-sweep` 未導入時はフェイルクローズする。
+ */
+export function runCargoSweepDeps({
+  rootDir = ROOT,
+  targetDir,
+  days = 7,
+  apply = false,
+  force = false,
+  lockChecker = isCargoLocked,
+  runner = spawnSync,
+} = {}) {
+  if (apply && !force) {
+    const lock = lockChecker(targetDir);
+    if (lock.locked) {
+      return {
+        ok: false,
+        skippedLock: true,
+        lockPath: lock.lockPath ?? null,
+        lockError: lock.error ?? null,
+        missingTool: false,
+        stdout: '',
+        stderr: '',
+      };
+    }
+  }
+  const effectiveDays = Math.max(1, days);
+  const clampedFromDays = days < 1 ? days : null;
+  const sweepArgs = ['sweep', '--time', String(effectiveDays)];
+  if (!apply) sweepArgs.push('--dry-run');
+  const res = runner('cargo', sweepArgs, { cwd: rootDir, encoding: 'utf8' });
+  if (res.error) {
+    return {
+      ok: false,
+      skippedLock: false,
+      missingTool: true,
+      effectiveDays,
+      clampedFromDays,
+      error: res.error.message,
+      stdout: '',
+      stderr: '',
+    };
+  }
+  const combined = `${res.stdout ?? ''}\n${res.stderr ?? ''}`;
+  if (res.status !== 0 && /no such command:\s*`?sweep`?/i.test(combined)) {
+    return {
+      ok: false,
+      skippedLock: false,
+      missingTool: true,
+      effectiveDays,
+      clampedFromDays,
+      error: 'cargo-sweep がインストールされていません（`cargo install cargo-sweep`）',
+      stdout: res.stdout ?? '',
+      stderr: res.stderr ?? '',
+    };
+  }
+  return {
+    ok: res.status === 0,
+    skippedLock: false,
+    missingTool: false,
+    effectiveDays,
+    clampedFromDays,
+    status: res.status,
+    stdout: (res.stdout ?? '').trim(),
+    stderr: (res.stderr ?? '').trim(),
+  };
+}
+
 function fmtGb(bytes) {
   return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
 }
@@ -609,12 +716,31 @@ function main() {
   }
   if (opts.help) {
     console.log(
-      '使い方: node scripts/target-gc.mjs [--dry-run | --apply] [--days 7] [--keep 2] [--max-gb 40] [--json]',
+      '使い方: node scripts/target-gc.mjs [--dry-run | --apply] [--days 7] [--keep 2] [--max-gb 40] [--sweep-deps] [--check-budget] [--budget-gb 50] [--json]',
     );
     return;
   }
 
   const targetDir = join(ROOT, 'target');
+
+  if (opts.checkBudget) {
+    const budget = measureTargetBudget(targetDir, { budgetGb: opts.budgetGb });
+    if (opts.jsonOut) {
+      console.log(JSON.stringify({ mode: 'check-budget', budget }, null, 2));
+      return;
+    }
+    console.log(`# target/ ディスク予算レポート（上限目安: ${budget.budgetGb} GB）`);
+    console.log(
+      `総容量: ${fmtGb(budget.totalBytes)}（incremental=${fmtGb(budget.incrementalBytes)}, deps=${fmtGb(budget.depsBytes)}, build=${fmtGb(budget.buildBytes)}, release=${fmtGb(budget.releaseBytes)}）`,
+    );
+    if (budget.exceedsBudget) {
+      console.warn(
+        `警告: target/ 総容量（${fmtGb(budget.totalBytes)}）が予算上限（${budget.budgetGb} GB）を超えています。回収例: pnpm run target:gc -- --days 0 --keep 2 --sweep-deps --apply`,
+      );
+    }
+    return;
+  }
+
   const plan = planIncrementalGc({
     rootDir: ROOT,
     targetDir,
@@ -639,8 +765,34 @@ function main() {
     }
   }
 
+  let sweepResult = null;
+  if (opts.sweepDeps) {
+    sweepResult = runCargoSweepDeps({
+      rootDir: ROOT,
+      targetDir,
+      days: opts.days,
+      apply: opts.apply,
+      force: opts.force,
+    });
+    if (sweepResult.skippedLock) {
+      console.error(
+        `[target:gc] Cargo ロック保持中のため --sweep-deps を中止しました: ${sweepResult.lockPath ?? sweepResult.lockError}`,
+      );
+      process.exit(2);
+    }
+  }
+
+  const sweepFailed = Boolean(sweepResult && !sweepResult.ok);
+
   if (opts.jsonOut) {
-    console.log(JSON.stringify({ mode: opts.apply ? 'apply' : 'dry-run', plan, applied }, null, 2));
+    console.log(
+      JSON.stringify(
+        { ok: !sweepFailed, mode: opts.apply ? 'apply' : 'dry-run', plan, applied, sweepResult },
+        null,
+        2,
+      ),
+    );
+    if (sweepFailed) process.exit(1);
     return;
   }
 
@@ -657,11 +809,32 @@ function main() {
     console.log(`削除完了: ${applied.deletedCount} 件（${fmtGb(applied.freedBytes)} 解放）`);
   } else if (plan.toDelete.length > 0) {
     console.log(
-      '※ 実削除するには `pnpm run target:gc -- --apply` を実行してください（`deps/` 整理は `cargo sweep --time 7` を使用）。',
+      '※ 実削除するには `pnpm run target:gc -- --apply` を実行してください（`deps/` 整理は `--sweep-deps` または `cargo sweep --time 7` を使用）。',
     );
   }
+  if (sweepResult) {
+    if (sweepResult.clampedFromDays !== null) {
+      console.warn(
+        `[target:gc] 注意: cargo-sweep は --time 1 以上が必要なため --days ${sweepResult.clampedFromDays} を --time ${sweepResult.effectiveDays} へ切り上げました`,
+      );
+    }
+    if (sweepResult.missingTool) {
+      console.error(`[target:gc] --sweep-deps 失敗: ${sweepResult.error}`);
+    } else {
+      console.log(
+        `# cargo-sweep（${opts.apply ? 'APPLY' : 'DRY-RUN'}・--time ${sweepResult.effectiveDays}）`,
+      );
+      if (sweepResult.stdout) console.log(sweepResult.stdout);
+      if (sweepResult.stderr) console.error(sweepResult.stderr);
+    }
+  }
   if (plan.exceedsMaxGb) {
-    console.warn(`警告: 回収後も incremental 容量が目安上限（${plan.maxGb} GB）を超えています。`);
+    console.warn(
+      `警告: 回収後も incremental 容量が目安上限（${plan.maxGb} GB）を超えています（直近世代のみの回収には --days 0 --keep 2 を使用）。`,
+    );
+  }
+  if (sweepFailed) {
+    process.exit(1);
   }
 }
 

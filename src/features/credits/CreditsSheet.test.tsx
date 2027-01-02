@@ -1,14 +1,14 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../i18n/ja';
+import { creditsSheet } from '../../i18n/ja/workflows/credits';
 import { DEFAULT_CREDITS_RENDER, renderCredits, saveCredits } from '../../ipc/credits';
 import { pickCreditsPath } from '../../ipc/dialogs';
 import { useProjectStore } from '../projects/projectStore';
 import { CreditsSheet } from './CreditsSheet';
 import { closeCreditsSheet, openCreditsSheet } from './creditsSheetStore';
 
-const t = ja.creditsSheet;
+const t = creditsSheet;
 
 vi.mock('../../ipc/credits', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../ipc/credits')>()),

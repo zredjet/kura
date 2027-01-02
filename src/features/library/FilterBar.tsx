@@ -8,7 +8,8 @@ import { KindIcon } from '../../components/icons/KindIcon';
 import { StarIcon } from '../../components/icons/StarIcon';
 import { ThumbLargeIcon } from '../../components/icons/ThumbLargeIcon';
 import { ThumbSmallIcon } from '../../components/icons/ThumbSmallIcon';
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
+import { jaLibrary } from '../../i18n/ja/library';
 import { KIND_ORDER, kindLabel, kindWord } from '../../ipc/kinds';
 import { querySuggest } from '../../ipc/search';
 import { formatCount } from '../../lib/format';
@@ -17,7 +18,7 @@ import { ROW_HEIGHTS, useViewStore } from '../../stores/viewStore';
 import { clauseParts, fieldTexts, findField, replaceField, singleKind } from '../search/clauses';
 import styles from './FilterBar.module.css';
 
-const t = ja.filterBar;
+const t = jaLibrary.filterBar;
 
 /** フィルタバーが編集するフィールド（これらはチップを別に並べない）。 */
 const EDITED_FIELDS = new Set(['type', 'rating', 'dur', 'source']);
@@ -212,12 +213,12 @@ export function FilterBar() {
             className={styles.condition}
             data-excluded={parts.negated || undefined}
           >
-            {parts.negated && <span className={styles.prefix}>{ja.search.excluded}</span>}
+            {parts.negated && <span className={styles.prefix}>{jaApp.search.excluded}</span>}
             {parts.negated ? clause.trim().slice(1) : clause}
             <button
               type="button"
               className={styles.remove}
-              aria-label={ja.search.removeClause(clause)}
+              aria-label={jaApp.search.removeClause(clause)}
               onClick={() => setFilter(filter.filter((c) => c !== clause))}
             >
               <CloseIcon size={9} strokeWidth={3} />
@@ -227,7 +228,7 @@ export function FilterBar() {
       })}
       {filter.length > 0 && (
         <button type="button" className={styles.clear} onClick={() => setFilter([])}>
-          {ja.search.clear}
+          {jaApp.search.clear}
         </button>
       )}
 
@@ -239,7 +240,7 @@ export function FilterBar() {
           min={1}
           max={ROW_HEIGHTS.length}
           value={thumbSize + 1}
-          aria-label={ja.library.thumbSize}
+          aria-label={jaLibrary.library.thumbSize}
           onChange={(e) => setThumbSize(Number(e.target.value) - 1)}
         />
         <ThumbLargeIcon size={16} strokeWidth={1.8} />

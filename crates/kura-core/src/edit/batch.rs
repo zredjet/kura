@@ -55,6 +55,11 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use super::batch_plan::{
+    self, BatchSkipPolicy, BatchStop as Stop, CancelAction, EnqueueRowState, NormalizedBatchMode,
+    PLAN_INPUT_V1 as INPUT_V, ProcessAction, ProcessActionInput, RowErrorDecision,
+    RowReason as Skip, SkipHeadFacts, StagedSkipDecision,
+};
 use super::layer_tree::compute_ml_input_key;
 use super::ml_assets::{self, MlAssetHit, NewMlAsset};
 use super::save::{
@@ -74,7 +79,6 @@ use crate::jobs::{Control, JobContext, JobEnd, JobHandler, JobId, JobKind, JobMa
 use crate::library::{BlobPin, Library, ledger};
 use crate::ml_worker::wire::{MAX_DIM, MAX_PIXELS};
 use crate::ml_worker::{MlGenerator, MlMaskOutcome, MlMaskRequest, MlWorkerError};
-use crate::text::nfc;
 use kura_edit_contract::TrimDecision;
 
 /// BiRefNet モデルが利用できない理由（利用可能なら `None`）。
@@ -236,14 +240,6 @@ pub use merge::{DEFAULT_SHEET_NAME, MergeRequest, start_merge};
 pub use precheck::{Precheck, PrecheckCx, precheck, precheck_merge};
 pub use results::{BatchAction, BatchResult, BatchRow, result, rows};
 pub use undo::start_undo;
-
-/// ジョブの入力の形のバージョン（v1 は既存互換、v2 は `mlInputs` / `preSteps` 付きレシピ。M32a）。
-const INPUT_V: u32 = 1;
-const INPUT_V_EXTENDED: u32 = 2;
-
-fn is_supported_input_v(v: u32) -> bool {
-    v == INPUT_V || v == INPUT_V_EXTENDED
-}
 /// 区切りの同期を取るまとまりの件数（ADR-190 (2) の「数十件ごと」。ADR-193）。
 pub(crate) const GROUP_ITEMS: usize = 32;
 /// 区切りの同期を取るまとまりの時間（件数に届かなくても、書き終えたものをこれだけ待たせない）。
@@ -423,7 +419,7 @@ fn input_of(db: &Db, job: JobId) -> Result<BatchInput> {
         )));
     }
     let input: BatchInput = serde_json::from_str(&input_json)?;
-    if !is_supported_input_v(input.v) {
+    if !batch_plan::is_supported_input_version(input.v) {
         return Err(CoreError::Invalid(format!(
             "一括のジョブの入力のバージョン {} は未対応です",
             input.v
@@ -454,12 +450,7 @@ fn load_copy(db: &Db, copy: &RecipeInput) -> Result<Recipe> {
 
 /// 要求の対象（選んだ順。重なりは前のものだけ残す）。
 pub(crate) fn dedup(items: &[i64]) -> Vec<i64> {
-    let mut seen = std::collections::BTreeSet::new();
-    items
-        .iter()
-        .copied()
-        .filter(|id| seen.insert(*id))
-        .collect()
+    batch_plan::dedup_item_ids(items)
 }
 
 /// 一括のジョブを投入する。レシピ（`edit_recipes`。［やり直す］は一括のジョブのコピー）を確認して、文書のルートと結び付けを入力にコピーし、
@@ -483,27 +474,14 @@ pub fn start_batch(
         recheck,
         ..
     } = resolve(db, &runtime, req.source)?;
-    let mode = match &req.mode {
-        BatchMode::Overwrite => ModeInput::Overwrite,
-        BatchMode::SaveAs { name } => {
-            let name = nfc(name.trim());
-            if name.is_empty() {
-                return Err(CoreError::Invalid("別名の名前の型が空です".into()));
-            }
-            ModeInput::SaveAs { name }
-        }
+    let normalized = batch_plan::normalize_batch_request(&req.items, &req.mode, recipe.is_v2())?;
+    let mode = match normalized.mode {
+        NormalizedBatchMode::Overwrite => ModeInput::Overwrite,
+        NormalizedBatchMode::SaveAs { name } => ModeInput::SaveAs { name },
     };
-    let items = dedup(&req.items);
-    if items.is_empty() {
-        return Err(CoreError::Invalid("適用するアイテムがありません".into()));
-    }
-    let input_v = if recipe.is_v2() {
-        INPUT_V_EXTENDED
-    } else {
-        INPUT_V
-    };
+    let items = normalized.items;
     let input = BatchInput {
-        v: input_v,
+        v: normalized.input_v,
         recipe: Some(RecipeInput {
             doc,
             name: recipe.name,
@@ -560,35 +538,40 @@ pub(crate) fn insert_rows(
         "INSERT INTO batch_items (job_id, ord, item_id, state, code, message, finished_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
     )?;
-    let mut ord = 0i64;
-    for item in targets {
-        if exists.query_row([item], |_| Ok(())).optional()?.is_none() {
-            continue;
+    let mut existing = Vec::with_capacity(targets.len());
+    for &item in targets {
+        if exists.query_row([item], |_| Ok(())).optional()?.is_some() {
+            existing.push(item);
         }
-        if open == Some(*item) {
-            insert.execute(params![
-                job,
-                ord,
-                item,
-                "skipped",
-                "Open",
-                "エディタで開いているのでスキップしました",
-                now
-            ])?;
-        } else {
-            insert.execute(params![
-                job,
-                ord,
-                item,
-                "pending",
-                None::<String>,
-                None::<String>,
-                None::<i64>
-            ])?;
-        }
-        ord += 1;
     }
-    Ok(ord)
+    let planned = batch_plan::plan_enqueue_rows(&existing, open);
+    for row in &planned {
+        match row.state {
+            EnqueueRowState::SkippedOpen { code, message } => {
+                insert.execute(params![
+                    job,
+                    row.ord,
+                    row.item_id,
+                    "skipped",
+                    code,
+                    message,
+                    now
+                ])?;
+            }
+            EnqueueRowState::Pending => {
+                insert.execute(params![
+                    job,
+                    row.ord,
+                    row.item_id,
+                    "pending",
+                    None::<String>,
+                    None::<String>,
+                    None::<i64>
+                ])?;
+            }
+        }
+    }
+    Ok(planned.len() as i64)
 }
 
 /// アイテム `item_id` を待っている（pending の行のある、終わっていない）一括のジョブ（`idx_batch_items_item`）。N → 1 は元を読むだけ
@@ -814,11 +797,12 @@ struct Plan {
 impl Plan {
     /// 保存していない下書きのあるアイテムをスキップするか：上書きは含める指定がなければ（ADR-190 (8)）、元に戻す一括はいつも（下書きの
     /// 土台を通知なしに古くしない）。別名は元を変えないのでスキップしない。
-    fn skips_drafts(&self) -> bool {
+    fn skip_policy(&self) -> BatchSkipPolicy {
         match self.mode {
-            ModeInput::Overwrite => !self.include_drafts,
-            ModeInput::SaveAs { .. } | ModeInput::Merge { .. } => false,
-            ModeInput::Undo { .. } => true,
+            ModeInput::Overwrite => BatchSkipPolicy::for_overwrite(self.include_drafts),
+            ModeInput::SaveAs { .. } => BatchSkipPolicy::for_save_as(),
+            ModeInput::Merge { .. } => BatchSkipPolicy::for_merge(),
+            ModeInput::Undo { .. } => BatchSkipPolicy::for_undo(),
         }
     }
 }
@@ -832,7 +816,7 @@ struct Applied {
 impl JobHandler for BatchHandler {
     fn run(&self, ctx: &JobContext) -> Result<JobEnd> {
         let input: BatchInput = serde_json::from_str(ctx.input())?;
-        if !is_supported_input_v(input.v) {
+        if !batch_plan::is_supported_input_version(input.v) {
             return Err(CoreError::Invalid(format!(
                 "一括のジョブの入力のバージョン {} は未対応です",
                 input.v
@@ -976,28 +960,9 @@ fn finish_canceled(db: &Db, job: i64) -> Result<JobEnd> {
     })
 }
 
-/// 止め方。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Stop {
-    Finished,
-    Paused,
-    Yield,
-    Canceled,
-}
-
-/// 止める指示を読む（ループの回ごと）。中止は一時停止・譲るに、一時停止は譲るより優先される（譲ると決めたあとも読み直す。譲る途中に
-/// 受けた中止・一時停止を落とさない。M14 段 4 の検証後の修正）。譲るかは、まだ止めていないときだけ見る。
+/// 止める指示を読む（ループの回ごと）。中止は一時停止・譲るに、一時停止は譲るより優先される（ADR-194）。
 fn observe(ctx: &JobContext, stop: Option<Stop>) -> Option<Stop> {
-    match ctx.control() {
-        Control::Cancel => Some(Stop::Canceled),
-        _ if stop == Some(Stop::Canceled) => stop,
-        Control::Pause => Some(Stop::Paused),
-        Control::Continue => match stop {
-            Some(s) => Some(s),
-            None if ctx.should_yield() => Some(Stop::Yield),
-            None => None,
-        },
-    }
+    batch_plan::observe_stop(ctx.control(), || ctx.should_yield(), stop).next
 }
 
 /// 残りの pending の行を canceled にする。
@@ -1019,20 +984,7 @@ fn summary(db: &Db, job: i64) -> Result<serde_json::Value> {
         let rows = stmt.query_map([job], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     })?;
-    let mut counts = serde_json::Map::new();
-    for state in [
-        "saved",
-        "unchanged",
-        "existing",
-        "skipped",
-        "failed",
-        "canceled",
-        "pending",
-    ] {
-        let n = rows.iter().find(|(s, _)| s == state).map_or(0, |(_, n)| *n);
-        counts.insert(state.to_string(), json!(n));
-    }
-    Ok(json!({ "v": 1, "counts": counts }))
+    Ok(batch_plan::build_summary_json(&rows))
 }
 
 fn count_of(result: &serde_json::Value, state: &str) -> i64 {
@@ -1173,8 +1125,8 @@ impl BatchHandler {
             // ワーカーがそのままコミットした部分の後のジョブ（まとまりごとに投入する）
             let mut follow: Vec<MediaKind> = Vec::new();
             let result = loop {
-                let next = observe(ctx, stop);
-                if next == Some(Stop::Canceled) && stop != Some(Stop::Canceled) {
+                let tr = batch_plan::observe_stop(ctx.control(), || ctx.should_yield(), stop);
+                if tr.cancel_action == CancelAction::CancelPendingRowsAndDropReady {
                     // 中止を見たらすぐ残りの行を canceled にする（このあと落ちても、開き直した一括が残りを適用しない）。書き
                     // 終えた部分は落とし、行スコープの ML ブロブピンも解放する
                     for (t, w, pins) in ready.drain(..) {
@@ -1187,51 +1139,57 @@ impl BatchHandler {
                         break Err(e);
                     }
                 }
-                if next == Some(Stop::Yield) {
+                if tr.set_yielding {
                     yielding.store(true, Ordering::Release);
                 }
-                stop = next;
+                stop = tr.next;
                 let canceled = stop == Some(Stop::Canceled);
-                // 配る（止める指示がなければ）
-                while stop.is_none() && in_flight < k {
+                // 1. 配分（止める指示がなければワーカーへ渡す）
+                let dispatch = batch_plan::plan_dispatch_count(stop, k, in_flight, queue.len());
+                let mut send_failed = false;
+                for _ in 0..dispatch {
                     let Some(task) = queue.pop_front() else { break };
                     if task_tx.send(task).is_err() {
+                        send_failed = true;
                         break;
                     }
                     in_flight += 1;
                 }
-                let drained = in_flight == 0 && (queue.is_empty() || stop.is_some());
-                // まとまりのコミット（一時停止・譲るは書き終えたものをコミットしてから止まる）
-                let due = !canceled
-                    && !ready.is_empty()
-                    && (ready.len() >= GROUP_ITEMS
-                        || group_since.is_some_and(|t| t.elapsed() >= GROUP_TIME)
-                        || drained
-                        || matches!(stop, Some(Stop::Paused | Stop::Yield)));
-                if due {
-                    let group = std::mem::take(&mut ready);
-                    group_since = None;
-                    match self.commit_group(
-                        ctx,
-                        plan,
-                        group,
-                        durability.as_ref(),
-                        &yielding,
-                        done,
-                        &mut commits,
-                    ) {
-                        Ok(retry) => {
-                            report(*done);
-                            for task in retry.into_iter().rev() {
-                                queue.push_front(task);
-                            }
-                        }
-                        Err(e) => break Err(e),
-                    }
-                    continue;
+                if send_failed {
+                    break Err(CoreError::Invalid("一括のワーカーが止まりました".into()));
                 }
-                if drained && ready.is_empty() {
-                    break Ok(());
+                // 2. 配分完了後の実状態＋最新経過時間で次行動を判定する
+                match batch_plan::plan_process_action(ProcessActionInput {
+                    stop,
+                    in_flight,
+                    queue_len: queue.len(),
+                    ready_len: ready.len(),
+                    group_elapsed: group_since.map(|t| t.elapsed()),
+                }) {
+                    ProcessAction::FlushCommitGroup => {
+                        let group = std::mem::take(&mut ready);
+                        group_since = None;
+                        match self.commit_group(
+                            ctx,
+                            plan,
+                            group,
+                            durability.as_ref(),
+                            &yielding,
+                            done,
+                            &mut commits,
+                        ) {
+                            Ok(retry) => {
+                                report(*done);
+                                for task in retry.into_iter().rev() {
+                                    queue.push_front(task);
+                                }
+                            }
+                            Err(e) => break Err(e),
+                        }
+                        continue;
+                    }
+                    ProcessAction::ExitLoop(_) => break Ok(()),
+                    ProcessAction::PollWorker => {}
                 }
                 match out_rx.recv_timeout(Duration::from_millis(50)) {
                     Ok(outcome) => {
@@ -1273,7 +1231,7 @@ impl BatchHandler {
                                     queue_follow_ups(ctx, &std::mem::take(&mut follow));
                                 }
                             }
-                            Outcome::Retry(task) => queue.push_front(Task { attempt: 1, ..task }),
+                            Outcome::Retry(task) => queue.push_front(task),
                             Outcome::Stopped(keys) => kept.extend(keys),
                         }
                     }
@@ -1311,11 +1269,18 @@ impl BatchHandler {
             }
             result.map(|()| stop.unwrap_or(Stop::Finished))
         });
-        if matches!(end, Ok(Stop::Paused | Stop::Yield))
-            && !kept.is_empty()
-            && let Ok(mut map) = self.kept.lock()
-        {
-            map.insert(job, kept);
+        match &end {
+            Ok(Stop::Paused | Stop::Yield) if !kept.is_empty() => {
+                if let Ok(mut map) = self.kept.lock() {
+                    map.insert(job, kept);
+                }
+            }
+            Ok(Stop::Canceled) => {
+                for key in kept {
+                    self.engine.work_pcm().discard(&key);
+                }
+            }
+            _ => {}
         }
         end
     }
@@ -1403,30 +1368,44 @@ impl BatchHandler {
                     finish_row(db, job, task.ord, "existing", "Existing", &message)?;
                     *done += 1;
                 }
-                Err(CoreError::Conflict(why)) if task.attempt == 0 => {
-                    release_batch_row_blobs(ctx.library(), job, task.ord, pins);
-                    ctx.log(&format!(
-                        "アイテム {} は土台が変わったので、読み直してやり直します：{why}",
-                        task.item_id
-                    ));
-                    retry.push(Task { attempt: 1, ..task });
-                }
                 Err(e) => {
                     #[cfg(test)]
-                    if self.crash_now(*commits).is_some() {
+                    if self.crash_now(*commits).is_some()
+                        && !matches!(&e, CoreError::Conflict(_) if task.attempt == 0)
+                    {
                         // テストの強制終了：後始末をせずに戻る
                         group_pins.armed = false;
                         drop(pins);
                         return Err(e);
                     }
                     release_batch_row_blobs(ctx.library(), job, task.ord, pins);
-                    let state = if matches!(e, CoreError::Conflict(_)) {
-                        "skipped"
-                    } else {
-                        "failed"
-                    };
-                    finish_row(db, job, task.ord, state, e.code(), &e.to_string())?;
-                    *done += 1;
+                    match batch_plan::decide_commit_error(&e, task.attempt) {
+                        RowErrorDecision::Retry { next_attempt } => {
+                            let why = match &e {
+                                CoreError::Conflict(why) => why.as_str(),
+                                _ => "",
+                            };
+                            ctx.log(&format!(
+                                "アイテム {} は土台が変わったので、読み直してやり直します：{why}",
+                                task.item_id
+                            ));
+                            retry.push(Task {
+                                attempt: next_attempt,
+                                ..task
+                            });
+                        }
+                        RowErrorDecision::Finish(reason) => {
+                            finish_row(
+                                db,
+                                job,
+                                task.ord,
+                                reason.state,
+                                &reason.code,
+                                &reason.message,
+                            )?;
+                            *done += 1;
+                        }
+                    }
                 }
             }
         }
@@ -1465,7 +1444,7 @@ impl BatchHandler {
         let item = task.item_id;
         let failed = |e: CoreError| Skip::failed(&e);
         // 1. スキップする
-        let head = skip_rules(&self.engine, db, item, plan.skips_drafts())?;
+        let head = skip_rules_policy(&self.engine, db, item, plan.skip_policy())?;
         #[cfg(test)]
         if let Some(hook) = &self.before_prepare {
             hook(item);
@@ -1567,12 +1546,8 @@ impl BatchHandler {
             )
         };
         let prepared = match attempt(&graph) {
-            Err(CoreError::Unwritable(why)) if !overwrite => {
-                // 別名は代わりの形式で（ADR-190 (6)。ライターがないときだけ。元を読めないときは替えない）
-                let fallbacks: &[&str] = match head.kind {
-                    MediaKind::Audio => &["ogg", "wav"],
-                    _ => &["png"],
-                };
+            Err(CoreError::Unwritable(why)) => {
+                let fallbacks = batch_plan::decide_unwritable_fallbacks(overwrite, head.kind);
                 let mut last = Err(CoreError::Unwritable(why));
                 for format in fallbacks {
                     graph.outputs[0].format = FormatChoice::To {
@@ -1592,16 +1567,13 @@ impl BatchHandler {
         match prepared {
             Ok(Flow::Go(w)) => Ok(Outcome::Ready(task, Box::new(w), row_pins.disarm())),
             Ok(Flow::Stop(_)) => Ok(stopped()),
-            // 書けない形式（上書き。別名は代わりの形式でも書けない）
-            Err(CoreError::Unwritable(why)) => Err(Skip::skipped("FormatUnavailable", why)),
-            // 準備の途中で土台が変わった（ゴミ箱に入れられたのを含む）：ヘッドを読み直して 1 回だけやり直す（ゴミ箱なら Trashed に
-            // なる）。やり直しても変われば skipped（Conflict）
-            Err(CoreError::Conflict(_)) if task.attempt == 0 => Ok(Outcome::Retry(task)),
-            Err(e @ CoreError::Conflict(_)) => Err(Skip::skipped("Conflict", e.to_string())),
-            // このアイテムに適用できない（レシピの編集操作が種類・形に合わず描けない、アイテムの種類を変える出力の形式。元が壊れて
-            // 読めないときの Invalid は failed のまま）
-            Err(e @ CoreError::Unfit(_)) => Err(Skip::skipped("NotApplicable", e.to_string())),
-            Err(e) => Err(failed(e)),
+            Err(e) => match batch_plan::decide_prepare_error(&e, task.attempt) {
+                RowErrorDecision::Retry { next_attempt } => Ok(Outcome::Retry(Task {
+                    attempt: next_attempt,
+                    ..task
+                })),
+                RowErrorDecision::Finish(reason) => Err(reason),
+            },
         }
     }
 
@@ -3166,11 +3138,7 @@ impl DecodeSink for FrameCount {
 /// Invalid、ほか（値がない・前の編集操作が座標を変える・長さが決まらない・音声でない・範囲の外・前の部分をこのアイテムで推論できない）
 /// はこのアイテムに適用できない編集操作として skipped（NotApplicable）。
 fn bind_skip(e: BindError) -> Skip {
-    match e {
-        BindError::Recipe(err) => Skip::failed(&from_engine("レシピを適用できません", err)),
-        BindError::Kind => Skip::failed(&CoreError::Invalid(e.to_string())),
-        other => Skip::skipped("NotApplicable", other.to_string()),
-    }
+    batch_plan::decide_bind_failure(e)
 }
 
 /// ヘッドの文書（バージョン `version`。バージョン 0 と、バージョン 0 に戻したバージョンは空の文書）。DB から読んだバイト列を一括のプールで読み込む（エディタの
@@ -3207,93 +3175,35 @@ fn kept_keys(db: &Db, item: i64, head_doc: &Graph) -> Vec<WorkKey> {
     })
 }
 
-/// スキップする規則（ジョブの段 1・事前チェック・元に戻す一括で同じ）：ないアイテム（Gone）・ゴミ箱にある（Trashed）・画像と音声で
-/// ない（Kind）・エディタで開いている（Open）・前の保存が終わっていない（SavePending）・保存していない下書きがある（Draft。
-/// `drafts` が真のとき）。適用できるならヘッドを返す。
+/// スキップする規則（ジョブの段 1・事前チェック・元に戻す一括で同じ）。
 fn skip_rules(
     engine: &EngineServices,
     db: &Db,
     item: i64,
     drafts: bool,
 ) -> std::result::Result<versions::Head, Skip> {
-    skip_rules_with(engine, db, item, drafts, true)
+    skip_rules_policy(engine, db, item, BatchSkipPolicy::new(true, drafts))
 }
 
-/// [`skip_rules`]。`open` が偽ならエディタで開いているアイテムもスキップしない（N → 1 は元を読むだけ。今の内容で作る）。
-fn skip_rules_with(
+pub(super) fn skip_rules_policy(
     engine: &EngineServices,
     db: &Db,
     item: i64,
-    drafts: bool,
-    open: bool,
+    policy: BatchSkipPolicy,
 ) -> std::result::Result<versions::Head, Skip> {
-    let failed = |e: CoreError| Skip::failed(&e);
-    let head = db
-        .read(|c| versions::head(c, item))
-        .map_err(failed)?
-        .ok_or_else(|| Skip::skipped("Gone", "アイテムがありません".into()))?;
-    if head.trashed {
-        return Err(Skip::skipped(
-            "Trashed",
-            "ゴミ箱にあるのでスキップしました".into(),
-        ));
-    }
-    if !matches!(head.kind, MediaKind::Image | MediaKind::Audio) {
-        return Err(Skip::skipped(
-            "Kind",
-            format!(
-                "{} には適用できません（画像と音声だけ）",
-                head.kind.as_str()
-            ),
-        ));
-    }
-    if open && engine.current_editor().is_some_and(|e| e.item_id() == item) {
-        return Err(Skip::skipped(
-            "Open",
-            "エディタで開いているのでスキップしました".into(),
-        ));
-    }
-    if db
-        .read(|c| pending_edit_job(c, item))
-        .map_err(failed)?
-        .is_some()
-    {
-        return Err(Skip::skipped(
-            "SavePending",
-            "前の保存が終わっていないのでスキップしました".into(),
-        ));
-    }
-    if drafts && db.read(|c| drafts::get(c, item)).map_err(failed)?.is_some() {
-        return Err(Skip::skipped(
-            "Draft",
-            "保存していない下書きがあるのでスキップしました".into(),
-        ));
-    }
-    Ok(head)
-}
-
-/// スキップする・失敗の理由。
-struct Skip {
-    state: &'static str,
-    code: String,
-    message: String,
-}
-
-impl Skip {
-    fn skipped(code: &str, message: String) -> Self {
-        Self {
-            state: "skipped",
-            code: code.to_string(),
-            message,
-        }
-    }
-
-    fn failed(e: &CoreError) -> Self {
-        Self {
-            state: "failed",
-            code: e.code().to_string(),
-            message: e.to_string(),
-        }
+    match batch_plan::evaluate_skip_staged(
+        policy,
+        || db.read(|c| versions::head(c, item)),
+        |h| SkipHeadFacts {
+            trashed: h.trashed,
+            kind: h.kind,
+        },
+        || engine.current_editor().is_some_and(|e| e.item_id() == item),
+        || Ok(db.read(|c| pending_edit_job(c, item))?.is_some()),
+        || Ok(db.read(|c| drafts::get(c, item))?.is_some()),
+    ) {
+        StagedSkipDecision::Proceed(head) => Ok(head),
+        StagedSkipDecision::Reject(reason) => Err(reason),
     }
 }
 
@@ -3320,14 +3230,7 @@ pub fn facts_of(conn: &Connection, item: i64) -> Result<Facts> {
 /// 別名の (表示名, 語幹)：名前の型の [`NAME_PLACEHOLDER`] にアイテムの表示名を入れる（語幹は同じ名前の「/」を「_」に。空なら
 /// 「コピー」）。エディタの別名で保存と同じく、表示名とファイル名の語幹を同じにする。
 pub fn save_as_names(template: &str, title: &str) -> (String, String) {
-    let name = nfc(template.replace(NAME_PLACEHOLDER, title).trim());
-    let name = if name.is_empty() {
-        "コピー".to_string()
-    } else {
-        name
-    };
-    let stem = name.replace(['/', '\0'], "_");
-    (name, stem)
+    batch_plan::plan_save_as_names(template, title)
 }
 
 /// 1 件のバッチ行（`(job_id, row_ord)`）が実体化した ML ブロブの二重ピン（インメモリ `BlobPin` ＋ DB `edit_job_blobs`）。
@@ -3433,17 +3336,7 @@ pub(super) fn release_batch_row_blobs(library: &Library, job: JobId, ord: i64, p
 /// まとまりのコミットのあとに、後のジョブを投入する（内容が変わったのでサムネイル、画像・音声は解析、音声はプロキシ）。投入できなくても
 /// 一括は続ける（開き直すときにも投入する）。
 fn queue_follow_ups(ctx: &JobContext, kinds: &[MediaKind]) {
-    let mut follow = vec![JobKind::Thumbnail];
-    if kinds
-        .iter()
-        .any(|k| matches!(k, MediaKind::Image | MediaKind::Audio))
-    {
-        follow.push(JobKind::Analyze);
-    }
-    if kinds.iter().any(|k| k.needs_proxy()) {
-        follow.push(JobKind::Proxy);
-    }
-    for kind in follow {
+    for kind in batch_plan::decide_follow_up_jobs(kinds) {
         if let Err(err) = ctx.ensure_queued(kind, "{}") {
             tracing::warn!(%err, kind = kind.as_str(), "一括のあとのジョブを投入できませんでした");
         }

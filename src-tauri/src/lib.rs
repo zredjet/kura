@@ -5,6 +5,7 @@ mod config;
 mod dto;
 mod engine;
 mod error;
+mod ipc_registry;
 #[cfg(any(debug_assertions, test))]
 mod ipc_split;
 mod logging;
@@ -26,7 +27,7 @@ use std::time::Instant;
 #[cfg(any(debug_assertions, test))]
 use specta_typescript::Typescript;
 use tauri::Manager;
-use tauri_specta::{Builder, collect_commands, collect_events};
+use tauri_specta::{Builder, collect_events};
 
 use crate::state::AppState;
 
@@ -53,238 +54,11 @@ fn raw_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Syn
 #[cfg(any(debug_assertions, test))]
 const GENERATED_BINDINGS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../src/ipc/generated");
 
-/// コマンドとイベントを登録した tauri-specta のビルダー。コマンドを増やしたらここに足す。
+/// コマンドとイベントを登録した tauri-specta のビルダー。
+/// コマンドを増やすときは `src-tauri/src/ipc_registry.rs` の `with_ipc_commands!` へ 1 行だけ足す。
 fn specta_builder() -> Builder<tauri::Wry> {
     Builder::<tauri::Wry>::new()
-        .commands(collect_commands![
-            commands::appearance::appearance_get,
-            commands::appearance::appearance_set_theme,
-            commands::bench::bench_report,
-            commands::library::library_check_location,
-            commands::library::library_create,
-            commands::library::library_open,
-            commands::library::library_restore,
-            commands::library::library_info,
-            commands::library::library_recent_list,
-            commands::library::library_recent_pin,
-            commands::library::library_recent_remove,
-            commands::library::backups_list,
-            commands::library::backup_now,
-            commands::library::reveal_path,
-            commands::library::library_usage,
-            commands::library::library_cache_usage,
-            commands::library::library_check,
-            commands::export::export_start,
-            commands::export::export_formats,
-            commands::export::export_preview,
-            commands::export::export_png_sequence,
-            commands::import::import_preview,
-            commands::import::import_start,
-            commands::items::items_get,
-            commands::items::item_detail,
-            commands::asset::item_asset_get,
-            commands::asset::item_asset_settings_set,
-            commands::asset::item_anim_get,
-            commands::asset::item_model_details_get,
-            commands::edit::edit_open,
-            commands::edit::edit_open_recipe,
-            commands::edit::edit_step,
-            commands::edit::edit_view,
-            commands::edit::edit_compare_view,
-            commands::edit::edit_selection_op,
-            commands::edit::edit_mask_view,
-            commands::edit::edit_layer_thumb,
-            commands::edit::edit_sample,
-            commands::edit::edit_histogram,
-            commands::edit::edit_detect_horizon,
-            commands::edit::edit_snap,
-            commands::edit::edit_find_loop_points,
-            commands::edit::edit_audio_auto_trim_silence,
-            commands::edit::edit_eq_curve,
-            commands::edit::edit_eq_match_compute,
-            commands::edit::edit_eq_match_cancel,
-            commands::edit::edit_measure,
-            commands::edit::edit_spec_average,
-            commands::edit::edit_formats,
-            commands::edit::edit_close,
-            commands::edit::edit_cancel_open,
-            commands::edit::edit_save,
-            commands::edit::edit_export_psd,
-            commands::edit::edit_cancel_export_psd,
-            commands::edit::edit_attach_lut_3d,
-            commands::edit::edit_check_lut_exportable,
-            commands::edit::edit_export_lut_cube,
-            commands::edit::edit_ml_select,
-            commands::edit::edit_ml_sam_select,
-            commands::edit::edit_ml_sam_end,
-            commands::edit::edit_ml_remove_background,
-            commands::edit::edit_ml_regenerate_mask,
-            commands::edit::edit_ml_inpaint,
-            commands::edit::edit_ml_regenerate_patch,
-            commands::edit::edit_cancel_ml,
-            commands::edit::edit_versions,
-            commands::edit::edit_pending_saves,
-            commands::edit::edit_draft_discard,
-            commands::items::library_counts,
-            commands::items::triage_snapshot,
-            commands::items::items_selection_info,
-            commands::items::items_update,
-            commands::items::entries_update,
-            commands::items::items_trash,
-            commands::items::items_restore,
-            commands::items::trash_empty,
-            commands::jobs::jobs_list,
-            commands::jobs::job_cancel,
-            commands::jobs::job_pause,
-            commands::jobs::job_resume,
-            commands::jobs::job_retry,
-            commands::jobs::job_prioritize,
-            commands::jobs::job_log,
-            commands::downloads::download_detect,
-            commands::downloads::download_defaults,
-            commands::downloads::download_enqueue,
-            commands::downloads::downloads_list,
-            commands::downloads::download_prefs_get,
-            commands::downloads::download_prefs_set,
-            commands::downloads::tools_status,
-            commands::downloads::tools_set_path,
-            commands::downloads::tools_update,
-            commands::downloads::download_archives,
-            commands::downloads::download_archive_clear,
-            commands::capture::capture_rules_list,
-            commands::capture::capture_rule_save,
-            commands::capture::capture_rule_delete,
-            commands::capture::capture_rules_reorder,
-            commands::capture::capture_run,
-            commands::capture::capture_login,
-            commands::capture::capture_login_status,
-            commands::capture::capture_login_snapshot,
-            commands::capture::capture_login_close,
-            commands::capture::browser_open,
-            commands::capture::browser_status,
-            commands::capture::browser_close,
-            commands::capture::browser_snapshot,
-            commands::folders::folders_tree,
-            commands::folders::folder_create,
-            commands::folders::folder_update,
-            commands::folders::folder_move,
-            commands::folders::folder_delete,
-            commands::folders::items_set_folders,
-            commands::tags::tags_suggest,
-            commands::tags::tag_resolve,
-            commands::tags::tags_list,
-            commands::tags::tag_detail,
-            commands::tags::tag_update,
-            commands::tags::tag_merge,
-            commands::tags::tag_delete,
-            commands::units::units_get,
-            commands::units::unit_detail,
-            commands::units::units_list,
-            commands::units::unit_create_set,
-            commands::units::unit_create_folder,
-            commands::units::unit_update,
-            commands::units::unit_add_items,
-            commands::units::unit_remove_items,
-            commands::units::unit_reorder,
-            commands::units::unit_set_folders,
-            commands::units::unit_delete,
-            commands::search::query_parse,
-            commands::search::query_suggest,
-            commands::search::smart_folders_list,
-            commands::search::smart_folder_save,
-            commands::search::smart_folder_update,
-            commands::search::smart_folder_delete,
-            commands::player::playback_support_set,
-            commands::player::play_queue,
-            commands::player::playback_report,
-            commands::player::proxy_request,
-            commands::analysis::request_analysis,
-            commands::analysis::retry_analysis,
-            commands::player::open_external,
-            commands::player::player_prefs_get,
-            commands::player::player_prefs_set,
-            commands::playlists::playlists_list,
-            commands::playlists::playlist_get,
-            commands::playlists::playlist_create,
-            commands::playlists::playlist_update,
-            commands::playlists::playlist_delete,
-            commands::playlists::playlists_reorder,
-            commands::playlists::playlist_set_granularity,
-            commands::playlists::playlist_contents,
-            commands::playlists::playlist_add,
-            commands::playlists::playlist_move,
-            commands::playlists::playlist_remove,
-            commands::playlists::playlist_snapshot_to_files,
-            commands::playlists::playlist_restore_entries,
-            commands::playlists::playlist_regenerate,
-            commands::playlists::playlist_save_state,
-            commands::credits::licenses_list,
-            commands::credits::license_create,
-            commands::credits::license_update,
-            commands::credits::license_delete,
-            commands::credits::item_credit_get,
-            commands::credits::item_credits_summary,
-            commands::credits::item_credits_set,
-            commands::credits::credits_collect,
-            commands::credits::credits_render,
-            commands::credits::credits_save,
-            commands::projects::projects_list,
-            commands::projects::project_add,
-            commands::projects::project_rename,
-            commands::projects::project_relocate,
-            commands::projects::project_remove,
-            commands::projects::projects_scan,
-            commands::projects::project_items,
-            commands::projects::item_projects,
-            commands::projects::project_settings,
-            commands::projects::project_settings_set,
-            commands::projects::project_sync_status,
-            commands::projects::project_sync_adopt,
-            commands::projects::project_sync_unlink,
-            commands::projects::project_sync_apply,
-            commands::projects::project_sync_last_result,
-            commands::projects::project_unused_scan,
-            commands::projects::project_unused_cancel,
-            commands::near_dup::near_dup_status,
-            commands::near_dup::near_dup_start_backfill,
-            commands::near_dup::near_dup_groups,
-            commands::near_dup::near_dup_dismiss,
-            commands::near_dup::near_dup_keep_best_trash_rest,
-            commands::recipes::recipes_list,
-            commands::recipes::recipe_get,
-            commands::recipes::recipe_create,
-            commands::recipes::recipe_replace,
-            commands::recipes::recipe_rename,
-            commands::recipes::recipe_describe,
-            commands::recipes::recipes_reorder,
-            commands::recipes::recipe_duplicate,
-            commands::recipes::recipe_delete,
-            commands::recipes::recipe_export,
-            commands::recipes::recipe_import,
-            commands::recipes::recipes_list_starters,
-            commands::recipes::recipes_import_starter,
-            commands::batch::batch_precheck,
-            commands::batch::batch_precheck_cancel,
-            commands::batch::batch_start,
-            commands::batch::batch_result,
-            commands::batch::batch_rows,
-            commands::batch::batch_undo,
-            commands::batch::merge_precheck,
-            commands::batch::merge_start,
-            commands::projects::project_for_dest,
-            commands::credits::item_credit_preview,
-            commands::dragout::dragout_start,
-            commands::dragout::dragout_target,
-            commands::dragout::dragout_target_set,
-            commands::fonts::fonts_list_system,
-            commands::fonts::fonts_import_system,
-            commands::fonts::fonts_list_library,
-            commands::ml_models::ml_models_list,
-            commands::ml_models::ml_models_download,
-            commands::ml_models::ml_models_cancel,
-            commands::ml_models::ml_models_import_local,
-            commands::ml_models::ml_models_delete,
-        ])
+        .commands(ipc_registry::collect_commands())
         .events(collect_events![
             dto::JobProgress,
             dto::LoginShotEvent,
@@ -325,9 +99,10 @@ fn specta_builder() -> Builder<tauri::Wry> {
 static BINDINGS_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(any(debug_assertions, test))]
-/// 型定義を `src/ipc/generated/*.ts`（2 層 DAG ドメイン分割）へ書き出す。
-/// 内容が変わったファイルだけ同じディレクトリに一時ファイルを作って `rename` で原子的に置き換える。
-fn export_bindings(builder: &Builder<tauri::Wry>) -> Result<(), BindingsError> {
+/// `tauri-specta` 出力を 2 層 DAG の分割ファイルマップとして生成する（チェックアウトには書き込まない）。
+fn render_split_bindings(
+    builder: &Builder<tauri::Wry>,
+) -> Result<std::collections::BTreeMap<String, String>, BindingsError> {
     let temp = std::env::temp_dir().join(format!(
         "kura-bindings-{}-{}.ts",
         std::process::id(),
@@ -341,13 +116,35 @@ fn export_bindings(builder: &Builder<tauri::Wry>) -> Result<(), BindingsError> {
     let rendered = std::fs::read_to_string(&temp);
     let _ = std::fs::remove_file(&temp);
     let rendered = rendered?;
+    Ok(ipc_split::split_bindings(&rendered)?)
+}
 
-    let split = ipc_split::split_bindings(&rendered)?;
+#[cfg(any(debug_assertions, test))]
+/// 型定義を `src/ipc/generated/*.ts`（2 層 DAG ドメイン分割）へ書き出す。
+/// 内容が変わったファイルだけ同じディレクトリに一時ファイルを作って `rename` で原子的に置き換える。
+fn export_bindings(builder: &Builder<tauri::Wry>) -> Result<(), BindingsError> {
+    let split = render_split_bindings(builder)?;
     let updated = ipc_split::write_generated_dir(Path::new(GENERATED_BINDINGS_DIR), &split)?;
     if updated > 0 {
         tracing::info!(updated, "型定義（src/ipc/generated/）を更新しました");
     }
     Ok(())
+}
+
+#[cfg(test)]
+/// 生成済み `src/ipc/generated/*.ts` の鮮度をチェックアウト非破壊で厳密比較する（`KURA_CHECK_BINDINGS_FRESH=1`）。
+fn check_bindings_fresh(
+    builder: &Builder<tauri::Wry>,
+    target_dir: &Path,
+) -> Result<(), BindingsError> {
+    let split = render_split_bindings(builder)?;
+    ipc_split::verify_generated_dir_fresh(target_dir, &split)?;
+    Ok(())
+}
+
+#[cfg(test)]
+fn env_flag_enabled(val: Option<&str>) -> bool {
+    matches!(val, Some("1" | "true" | "TRUE"))
 }
 
 #[cfg(any(debug_assertions, test))]
@@ -500,10 +297,28 @@ pub fn run() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    /// `cargo test` でも型定義を書き出す（GUI を起動せずに bindings.ts を更新できる）。
+    /// `cargo test` でも型定義を書き出す（GUI を起動せずに bindings を更新できる）。
+    /// `KURA_CHECK_BINDINGS_FRESH=1` 指定時はチェックアウトを書き換えず鮮度のみ厳密検証する（`/verify` 用）。
     #[test]
     fn export_bindings() {
-        super::export_bindings(&super::specta_builder()).unwrap();
+        let builder = super::specta_builder();
+        let fresh_val = std::env::var("KURA_CHECK_BINDINGS_FRESH").ok();
+        if super::env_flag_enabled(fresh_val.as_deref()) {
+            super::check_bindings_fresh(&builder, super::Path::new(super::GENERATED_BINDINGS_DIR))
+                .expect("src/ipc/generated/ の鮮度検証に失敗しました（`cargo test -p kura-app --lib export_bindings` で再生成してください）");
+        } else {
+            super::export_bindings(&builder).unwrap();
+        }
+    }
+
+    #[test]
+    fn env_flag_enabled_parses_boolean_values_strictly() {
+        assert!(super::env_flag_enabled(Some("1")));
+        assert!(super::env_flag_enabled(Some("true")));
+        assert!(super::env_flag_enabled(Some("TRUE")));
+        assert!(!super::env_flag_enabled(Some("0")));
+        assert!(!super::env_flag_enabled(Some("")));
+        assert!(!super::env_flag_enabled(None));
     }
 
     /// `write_if_changed` は内容が変わったときだけ同じディレクトリの `.tmp` から原子的に置き換え、

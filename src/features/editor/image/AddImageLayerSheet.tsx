@@ -12,7 +12,8 @@ import { Dialog } from '../../../components/Dialog/Dialog';
 import { ImageIcon } from '../../../components/icons/ImageIcon';
 import { SearchIcon } from '../../../components/icons/SearchIcon';
 import { MediaImage } from '../../../components/MediaImage/MediaImage';
-import { ja } from '../../../i18n/ja';
+import { jaApp } from '../../../i18n/ja/app';
+import { editor } from '../../../i18n/ja/editor';
 import type { EditChainTargetDto } from '../../../ipc/edit';
 import { getItems, isUnitEntry, type ItemSummaryDto, queryIds } from '../../../ipc/items';
 import { formatCount } from '../../../lib/format';
@@ -22,7 +23,7 @@ import styles from './LayersPanel.module.css';
 import { dismissSheet } from '../editorSave';
 import { addImageLayerFromPicker } from './imageStore';
 
-const t = ja.editor;
+const t = editor;
 /** 1 ページあたりの画像詳細取得件数（`items_get` 上限 200 以内）。 */
 export const IMAGE_PICKER_PAGE_SIZE = 120;
 const SEARCH_DEBOUNCE_MS = 150;
@@ -365,7 +366,7 @@ export function AddImageLayerSheet({ target, at }: AddImageLayerSheetProps) {
         </div>
         <footer className={editorStyles.sheetActions}>
           <Button onClick={dismissSheet} disabled={submitting}>
-            {ja.common.cancel}
+            {jaApp.common.cancel}
           </Button>
           <Button
             variant="primary"

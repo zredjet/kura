@@ -50,7 +50,7 @@ import { SpotHealIcon } from '../../../components/icons/SpotHealIcon';
 import { TextToolIcon } from '../../../components/icons/TextToolIcon';
 import { VectorPenIcon } from '../../../components/icons/VectorPenIcon';
 import { WarpIcon } from '../../../components/icons/WarpIcon';
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
 import { isImeKey } from '../../../lib/ime';
 import styles from './ToolCapsule.module.css';
 import { useEditorStore } from '../editorStore';
@@ -77,7 +77,7 @@ import {
   useToolStore,
 } from './toolStore';
 
-const t = ja.editor;
+const t = editor;
 
 /** グループボタンの長押しでポップオーバーを開くまでの時間（ms。design.md §4・案 1C）。 */
 export const LONG_PRESS_MS = 320;

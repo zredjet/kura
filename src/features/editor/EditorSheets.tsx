@@ -1,10 +1,12 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-
 import { Button } from '../../components/Button/Button';
 import { Dialog } from '../../components/Dialog/Dialog';
 import { ProgressBar } from '../../components/ProgressBar/ProgressBar';
-import { ja } from '../../i18n/ja';
+import { jaApp as jaA } from '../../i18n/ja/app';
+import { editor } from '../../i18n/ja/editor';
+import { savingJob } from '../../i18n/ja/workflows/export';
+import { recipeEditor } from '../../i18n/ja/workflows/recipes';
 import type { EditVersionDto } from '../../ipc/edit';
 import { relativeDateTime } from '../../lib/dates';
 import { formatBytes, formatCount } from '../../lib/format';
@@ -43,8 +45,7 @@ import { type EditorKind, formatsFor } from './kindTraits';
 import { LazyAddImageLayerSheet, LazySaveRecipeSheet } from './EditorLazySheets';
 import { opName } from './opsCatalog';
 import { issueText } from './ParamFields';
-
-const t = ja.editor;
+const t = editor;
 
 /** 形式の名前。 */
 function formatName(format: string | null): string {
@@ -120,7 +121,7 @@ function PendingSaveSheet() {
             {view.title}
           </p>
           {view.progress !== undefined && (
-            <ProgressBar value={view.progress} label={ja.savingJob.label} />
+            <ProgressBar value={view.progress} label={savingJob.label} />
           )}
           {view.detail && <p className={styles.sheetNote}>{view.detail}</p>}
         </div>
@@ -131,7 +132,7 @@ function PendingSaveSheet() {
             {t.pendingSaveCancel}
           </Button>
         )}
-        <Button onClick={dismissSheet}>{ja.common.close}</Button>
+        <Button onClick={dismissSheet}>{jaA.common.close}</Button>
         {job && (
           <Button
             variant={paused ? 'primary' : 'secondary'}
@@ -154,16 +155,16 @@ function UnsavedSheet() {
   return (
     <Dialog labelledBy={titleId} onClose={dismissSheet} size="sm">
       <h2 id={titleId} className={styles.sheetTitle}>
-        {recipe !== null ? ja.recipeEditor.closeTitle : t.unsavedTitle}
+        {recipe !== null ? recipeEditor.closeTitle : t.unsavedTitle}
       </h2>
       <p className={styles.sheetMessage}>
-        {recipe !== null ? ja.recipeEditor.closeMessage(recipe) : t.unsavedMessage(title)}
+        {recipe !== null ? recipeEditor.closeMessage(recipe) : t.unsavedMessage(title)}
       </p>
       <footer className={styles.sheetActions}>
         <Button className={styles.sheetLeft} onClick={() => answerUnsaved('discard')}>
           {t.dontSave}
         </Button>
-        <Button onClick={() => answerUnsaved('cancel')}>{ja.common.cancel}</Button>
+        <Button onClick={() => answerUnsaved('cancel')}>{jaA.common.cancel}</Button>
         <Button variant="primary" disabled={mlBusy} onClick={() => answerUnsaved('save')}>
           {t.save}
         </Button>
@@ -190,7 +191,7 @@ function WarningsSheet() {
       </ul>
       <p className={styles.sheetMessage}>{t.warningsMessage}</p>
       <footer className={styles.sheetActions}>
-        <Button onClick={dismissSheet}>{ja.common.cancel}</Button>
+        <Button onClick={dismissSheet}>{jaA.common.cancel}</Button>
         <Button variant="primary" onClick={confirmWarnings}>
           {t.saveAnyway}
         </Button>
@@ -255,7 +256,7 @@ function SaveAsSheet() {
       </div>
       <p className={styles.sheetNote}>{t.saveAsNote}</p>
       <footer className={styles.sheetActions}>
-        <Button onClick={dismissSheet}>{ja.common.cancel}</Button>
+        <Button onClick={dismissSheet}>{jaA.common.cancel}</Button>
         <Button variant="primary" disabled={!valid} onClick={submit}>
           {t.save}
         </Button>
@@ -294,7 +295,7 @@ function RevertSheet({ to }: { to: number }) {
         </>
       )}
       <footer className={styles.sheetActions}>
-        <Button onClick={dismissSheet}>{ja.common.cancel}</Button>
+        <Button onClick={dismissSheet}>{jaA.common.cancel}</Button>
         <Button variant="primary" disabled={!possible} onClick={() => confirmRevert(to)}>
           {to === 0 ? t.revertConfirm : t.versionRestore}
         </Button>
@@ -367,7 +368,7 @@ function VersionsSheet() {
         </>
       )}
       <footer className={styles.sheetActions}>
-        <Button onClick={dismissSheet}>{ja.common.close}</Button>
+        <Button onClick={dismissSheet}>{jaA.common.close}</Button>
       </footer>
     </Dialog>
   );
@@ -455,7 +456,7 @@ function FormatSheet({ sheet }: { sheet: Extract<EditorSheet, { kind: 'format' }
       {selected === null && <p className={styles.sheetNote}>{t.formatNoneWritable}</p>}
       {selected && FormatLosses && <FormatLosses format={selected} />}
       <footer className={styles.sheetActions}>
-        <Button onClick={dismissSheet}>{ja.common.cancel}</Button>
+        <Button onClick={dismissSheet}>{jaA.common.cancel}</Button>
         <Button
           variant="primary"
           disabled={selected === null}
@@ -480,7 +481,7 @@ function ReopenFlattenedSheet() {
       </h2>
       <p className={styles.sheetMessage}>{t.layers.reopenFlattenedMessage}</p>
       <footer className={styles.sheetActions}>
-        <Button onClick={dismissSheet}>{ja.common.cancel}</Button>
+        <Button onClick={dismissSheet}>{jaA.common.cancel}</Button>
         <Button variant="primary" onClick={confirmReopenFlattened}>
           {t.layers.reopenFlattenedConfirm}
         </Button>
@@ -488,7 +489,6 @@ function ReopenFlattenedSheet() {
     </Dialog>
   );
 }
-
 function SheetOf({ sheet }: { sheet: EditorSheet }) {
   switch (sheet.kind) {
     case 'draft':

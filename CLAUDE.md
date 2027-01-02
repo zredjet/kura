@@ -24,10 +24,12 @@
 
 ```
 Cargo.toml                 # workspace
-crates/kura-core/          # OS 非依存のドメインロジック（DB, 取り込み, 検索, ユニット, プレイリスト, ジョブ, 編集の保存/GC/一括/ffmpeg・実行コンテキスト, SVG ワーカー）
+crates/kura-fs-os/         # std 専用・外部依存ゼロの POSIX 低水準 OS 隔離（open フラグ, パス別名正規化, dirfd）
+crates/kura-ml-models/     # Core ML モデル取得・SHA-256 検証・原子的配置・2 段階 flock 協調（OS 非依存・forbid(unsafe_code)）
+crates/kura-core/          # OS 非依存・forbid(unsafe_code) のドメインロジック（DB, 取り込み, 検索, ユニット, プレイリスト, ジョブ, 編集の保存/GC/一括/EditorStorage/ffmpeg・実行コンテキスト, SVG ワーカー）
 crates/kura-core/migrations/  # SQL マイグレーション（連番、既存は編集禁止）
 crates/kura-edit-contract/ # ゼロ DB・ゼロ kura-core のエディタ共有契約（ActiveEditor, Reservation, タイル/レイヤ/トリム契約型）
-crates/kura-editor-runtime/# 対話型エディタ実行層（セッション, 表示, タイル, 音声, レイヤ, 選択, ML 対話。OS 非依存）
+crates/kura-editor-runtime/# 対話型エディタ実行層（セッション, 表示, タイル, 音声, レイヤ, 選択, ML 対話。OS・rusqlite 本番非依存、EditorStorage 経由）
 crates/kura-core-test-support/ # kura-core 公開 API 上のテスト支援（kura-editor-runtime dev-dependencies 専用）
 crates/kura-engine/        # 編集の操作エンジン：文書・操作・描画・解析・コーデック・3D（glb）のリーダーと描画・エディタのセッション（OS・DB 非依存）
 crates/kura-test-support/  # エンジン系テスト支援（testing::*・testfiles・model_build。本番アプリには入らない）
@@ -71,7 +73,7 @@ docs/                      # 仕様・設計（下記）
 - **長い処理はジョブ**：取り込み・サムネイル・プロキシ生成・ダウンロード・キャプチャ・解析・編集の保存・一括加工は `jobs` テーブル経由。進捗は Channel / イベントで送る。ただし、利用者がその場で待つ表示の用意（試聴の PCM・アニメのストリップ・エディタの元の読み。直接読めない形式の長い音声の作業用のファイル作り（60 分で約 3 秒）を含む）と、一括の事前チェック（描かずに確認する。進捗のイベントと中止つき。ADR-195）と、ドラッグアウトの用意（回ごとの専用のスレッド。ADR-207）は除く（`spawn_blocking` と予算の対話の枠で作り、足りなければ拒否する。docs/architecture.md §4・ADR-178）。
 - **編集**：操作は `kura-engine` に置き、決定性とバージョンの契約（`docs/editing.md` §8）を守る。エディタとの通信で送るのは文書（操作の列）だけ。
 - **ブロックしない**：SQLite・ハッシュ計算・ファイル I/O は専用スレッドか `spawn_blocking`。DB 書き込みは単一ライター。
-- **DB**：スキーマ変更は新しいマイグレーションの追加のみ。`docs/data-model.md` も同時に更新する。
+- **DB**：スキーマ変更は新しいマイグレーションの追加のみ。変更仕様は `docs/current/data-model-addendum.md` に追記する（`docs/data-model.md` は R9 追記禁止の基準正本）。
 - **OS 依存の分離**：macOS 専用コードは `kura-mac` に閉じ込める。`cargo test -p kura-core` は Linux でも通ること（macOS の振る舞いを前提にするテストは、Mac のテストを変えずに CI の Linux で外す。ADR-211）。
 - **外部ツールのパス**：GUI アプリはシェルの PATH を引き継がない。`/opt/homebrew/bin`・`/usr/local/bin` を探し、設定で上書き可能にする。
 - **乱数**：シャッフル等は必ずシード付き ChaCha8（`docs/playlists.md`）。`thread_rng` や `StdRng` は使わない。
@@ -82,7 +84,7 @@ docs/                      # 仕様・設計（下記）
 - ガラス表現は浮いている部品（サイドバー、インスペクタ、再生バー、ダイアログ）だけ。コンテンツ領域には使わない。
 - ボタンは `<button>`、リンクは `<a>`、入力は `<input>` + `<label>`。アイコンだけのボタンには `aria-label`。
 - アイコンはインライン SVG（stroke 1.8〜2.0、`currentColor`）。絵文字は使わない。
-- UI 文言は日本語。文字列は `src/i18n/ja.ts` に集約する。
+- UI 文言は日本語。ドメイン別辞書（`src/i18n/ja/{app,library,kinds}.ts`・`src/i18n/ja/workflows/*.ts`・`src/i18n/ja/editor/*.ts`）へ直接 import して参照する（モノリシックバレル `src/i18n/ja.ts` は ADR-304 で廃止）。
 
 ## 作業の進め方
 

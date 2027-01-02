@@ -1,6 +1,6 @@
 import { KindArt } from '../../../components/KindArt/KindArt';
 import { MediaImage } from '../../../components/MediaImage/MediaImage';
-import { ja } from '../../../i18n/ja';
+import { jaLibrary } from '../../../i18n/ja/library';
 import type { ItemSummaryDto } from '../../../ipc/items';
 import { isPlayable } from '../../../ipc/kinds';
 import { getCached, useItemCacheVersion } from '../../../stores/itemCache';
@@ -17,7 +17,7 @@ export function ItemPreview({ item }: { item: ItemSummaryDto }) {
     <KindArt kind={live.kind} />
   ) : (
     <span className={styles.previewNote}>
-      {live.thumbState === 'pending' ? ja.inspector.noThumbnail : ''}
+      {live.thumbState === 'pending' ? jaLibrary.inspector.noThumbnail : ''}
     </span>
   );
   return (

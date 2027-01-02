@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
-import { ja } from '../../../i18n/ja';
+import { jaLibrary } from '../../../i18n/ja/library';
 import type { ItemDetailDto } from '../../../ipc/items';
 import { summary } from '../../asset/testAssets';
 import { ItemInspector } from './ItemInspector';
@@ -37,13 +37,15 @@ vi.mock('../../tags/TagField', () => ({ TagField: () => null }));
 describe('アイテムのインスペクタ', () => {
   it('ふだんは「編集…」と「その他の操作」を出し、エディタの中（editable が偽）では出さない', async () => {
     const view = render(<ItemInspector id={7} />);
-    expect(await screen.findByRole('button', { name: ja.inspector.more })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: ja.itemMenu.edit })).toBeInTheDocument();
+    expect(
+      await screen.findByRole('button', { name: jaLibrary.inspector.more }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: jaLibrary.itemMenu.edit })).toBeInTheDocument();
     view.unmount();
 
     render(<ItemInspector id={7} editable={false} />);
     expect(await screen.findByText('sprite')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: ja.inspector.more })).toBeNull();
-    expect(screen.queryByRole('button', { name: ja.itemMenu.edit })).toBeNull();
+    expect(screen.queryByRole('button', { name: jaLibrary.inspector.more })).toBeNull();
+    expect(screen.queryByRole('button', { name: jaLibrary.itemMenu.edit })).toBeNull();
   });
 });

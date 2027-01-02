@@ -11,8 +11,7 @@
 //!   5. 上書き保存時は `item_version_inputs` が自動的に保護を引き継ぎ、将来のバージョン削除／ゴミ箱空にしで解放される。
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::File;
-use std::io::{Cursor, Write};
+use std::io::Cursor;
 use std::sync::Arc;
 
 use kura_engine::codec::CodecSet;
@@ -41,9 +40,8 @@ use crate::{
     register_fixed_external, settle,
 };
 use kura_core::edit::anchors;
-use kura_core::import::place::{Staged, place};
-use kura_core::library::{Library, hex, ledger};
-use kura_core::time::now_ms;
+use kura_core::edit::storage::EditorStorage;
+use kura_core::library::hex;
 
 fn invalid(msg: impl Into<String>) -> EditorError {
     EditorError::Invalid {
@@ -98,7 +96,7 @@ pub(crate) fn merge_down(
             .map_err(|e| EditorError::from_engine("結合用グラフを整列できません", e))?;
 
         let rendered = render_subgraph_full(editor, st, &sub_g, mon)?;
-        let baked = bake_and_register_ephemeral(env.library, editor, st, rendered)?;
+        let baked = bake_and_register_ephemeral(&env.storage, editor, st, rendered)?;
 
         let commit_res = (|| -> Result<Vec<NodeId>, EditorError> {
             let mut next_g = g_head;
@@ -127,7 +125,7 @@ pub(crate) fn merge_down(
             Ok(Vec::new())
         })();
         if commit_res.is_err() {
-            rollback_baked(env.library, st, &baked);
+            rollback_baked(&env.storage, st, &baked);
         }
         return commit_res;
     }
@@ -208,7 +206,7 @@ pub(crate) fn merge_down(
         .map_err(|e| EditorError::from_engine("結合用グラフを整列できません", e))?;
 
     let rendered = render_subgraph_full(editor, st, &sub_g, mon)?;
-    let baked = bake_and_register_ephemeral(env.library, editor, st, rendered)?;
+    let baked = bake_and_register_ephemeral(&env.storage, editor, st, rendered)?;
 
     let commit_res = (|| -> Result<Vec<NodeId>, EditorError> {
         let mut next_g = g_head;
@@ -277,7 +275,7 @@ pub(crate) fn merge_down(
         Ok(vec![merged_id])
     })();
     if commit_res.is_err() {
-        rollback_baked(env.library, st, &baked);
+        rollback_baked(&env.storage, st, &baked);
     }
     commit_res
 }
@@ -366,7 +364,7 @@ pub(crate) fn merge_layers(
         .map_err(|e| EditorError::from_engine("選択結合グラフを整列できません", e))?;
 
     let rendered = render_subgraph_full(editor, st, &sub_g, mon)?;
-    let baked = bake_and_register_ephemeral(env.library, editor, st, rendered)?;
+    let baked = bake_and_register_ephemeral(&env.storage, editor, st, rendered)?;
 
     let commit_res = (|| -> Result<Vec<NodeId>, EditorError> {
         let mut next_g = g_head;
@@ -484,7 +482,7 @@ pub(crate) fn merge_layers(
         Ok(vec![merged_id])
     })();
     if commit_res.is_err() {
-        rollback_baked(env.library, st, &baked);
+        rollback_baked(&env.storage, st, &baked);
     }
     commit_res
 }
@@ -519,7 +517,7 @@ pub(crate) fn flatten_layers(
         out.format = FormatChoice::Keep;
     }
     let rendered = render_subgraph_full(editor, st, &sub_g, mon)?;
-    let baked = bake_and_register_ephemeral(env.library, editor, st, rendered)?;
+    let baked = bake_and_register_ephemeral(&env.storage, editor, st, rendered)?;
 
     let commit_res = (|| -> Result<Vec<NodeId>, EditorError> {
         let mut next_g = g_head;
@@ -538,7 +536,7 @@ pub(crate) fn flatten_layers(
         Ok(Vec::new())
     })();
     if commit_res.is_err() {
-        rollback_baked(env.library, st, &baked);
+        rollback_baked(&env.storage, st, &baked);
     }
     commit_res
 }
@@ -728,7 +726,7 @@ fn render_subgraph_full(
 /// 値を `png-kura-enc/1` で可逆 PNG 化して CAS＋`blobs` 台帳へ安全登録し、
 /// `png-rs-dec/2` で読み直して `fixed_pool`・`ephemeral_fixed_blobs` へ登録する。
 fn bake_and_register_ephemeral(
-    library: &Library,
+    storage: &EditorStorage,
     editor: &Editor,
     st: &mut State,
     value: Value,
@@ -742,7 +740,7 @@ fn bake_and_register_ephemeral(
         })
         .map_err(|e| EditorError::from_engine("結合結果を可逆 PNG へエンコードできません", e))?
         .0;
-    let (hash, blob_id, created_new_blob) = place_ephemeral_bytes(library, "png", &png_bytes)?;
+    let (hash, blob_id, created_new_blob) = place_ephemeral_bytes(storage, "png", &png_bytes)?;
 
     // `save.rs` / `open` と 1 ビット同一の DecodeStamp・Value になるよう自前デコーダで読み直す
     let limits = editor.runtime.preview(|e| e.limits().clone());
@@ -766,7 +764,7 @@ fn bake_and_register_ephemeral(
         let fp_input = FingerprintedInput::decoded(decoded_val, hash, &decoded_stamp);
         if let Err(err) = register_fixed_external(st, &editor.runtime, &fp_input.value) {
             if created_new_blob {
-                release_ephemeral_blobs(library, &[hash]);
+                release_ephemeral_blobs(storage, &[hash]);
             }
             return Err(err);
         }
@@ -807,7 +805,7 @@ fn bake_and_register_ephemeral(
     })
 }
 
-fn rollback_baked(library: &Library, st: &mut State, baked: &BakedEphemeral) {
+fn rollback_baked(storage: &EditorStorage, st: &mut State, baked: &BakedEphemeral) {
     if baked.inserted_into_pool
         && let Some(removed) = st.fixed_pool.remove(&baked.pool_key)
     {
@@ -816,7 +814,7 @@ fn rollback_baked(library: &Library, st: &mut State, baked: &BakedEphemeral) {
     }
     if baked.inserted_ephemeral {
         st.ephemeral_fixed_blobs.remove(&baked.hash);
-        release_ephemeral_blobs(library, &[baked.hash]);
+        release_ephemeral_blobs(storage, &[baked.hash]);
     }
 }
 
@@ -824,101 +822,11 @@ fn rollback_baked(library: &Library, st: &mut State, baked: &BakedEphemeral) {
 /// （`announce(Place)` → staging 同期書込 → 原子 rename → `register`＋`clear_pending`）で
 /// CAS＋`blobs` 台帳へ登録する。戻り値 `(hash, blob_id, created_new_blob)`。
 pub(crate) fn place_ephemeral_bytes(
-    library: &Library,
+    storage: &EditorStorage,
     ext: &str,
     bytes: &[u8],
 ) -> Result<(Digest, i64, bool), EditorError> {
-    let hash_arr = *blake3::hash(bytes).as_bytes();
-    let hash = Digest(hash_arr);
-    let size = bytes.len() as u64;
-    let db = library.db();
-    let layout = library.layout();
-    let _gate = library.ingest_exclusive();
-
-    // 既に同じ内容が台帳にあればそのまま再利用（実ファイル欠落時だけ補う）
-    if let Some((blob_id, existing_ext, _)) = db.read(|c| ledger::blob_of(c, &hash_arr))? {
-        let final_path = layout.content_path(&hash_arr, &existing_ext);
-        if !final_path.exists() {
-            stage_and_place(layout, &hash_arr, &existing_ext, bytes)?;
-        }
-        return Ok((hash, blob_id, false));
-    }
-
-    let ext_owned = ext.to_string();
-    let pending_id = db.write(move |tx| {
-        ledger::announce(
-            tx,
-            &hash_arr,
-            &ext_owned,
-            ledger::PendingKind::Place,
-            None,
-            now_ms(),
-        )
-    })?;
-
-    if let Err(err) = stage_and_place(layout, &hash_arr, ext, bytes) {
-        let _ = std::fs::remove_file(layout.content_path(&hash_arr, ext));
-        let _ = db.write(move |tx| ledger::clear_pending(tx, &[pending_id]).map(|_| ()));
-        return Err(err);
-    }
-
-    let ext_owned = ext.to_string();
-    let registered = db.write(move |tx| {
-        let id = ledger::register(tx, &hash_arr, &ext_owned, size, now_ms())?;
-        ledger::clear_pending(tx, &[pending_id])?;
-        Ok(id)
-    });
-    match registered {
-        Ok(blob_id) => Ok((hash, blob_id, true)),
-        Err(err) => {
-            // 台帳登録に失敗した場合、台帳に未登録なら置いたファイルを消して予告を消す
-            let listed = db
-                .read(|c| ledger::id_of(c, &hash_arr))
-                .ok()
-                .flatten()
-                .is_some();
-            if !listed {
-                let _ = std::fs::remove_file(layout.content_path(&hash_arr, ext));
-            }
-            let _ = db.write(move |tx| ledger::clear_pending(tx, &[pending_id]).map(|_| ()));
-            Err(err.into())
-        }
-    }
-}
-
-fn stage_and_place(
-    layout: &kura_core::library::Layout,
-    hash: &[u8; 32],
-    ext: &str,
-    bytes: &[u8],
-) -> Result<(), EditorError> {
-    std::fs::create_dir_all(layout.staging_dir()).map_err(kura_core::CoreError::from)?;
-    let part = layout.staging_dir().join(format!(
-        "ephemeral-{}-{}.{ext}.part",
-        hex(&hash[..8]),
-        std::process::id()
-    ));
-    let write_res = (|| -> std::io::Result<()> {
-        let mut f = File::create(&part)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        Ok(())
-    })();
-    if let Err(err) = write_res {
-        let _ = std::fs::remove_file(&part);
-        return Err(kura_core::CoreError::from(err).into());
-    }
-    let staged = Staged {
-        path: part.clone(),
-        hash: *hash,
-        size: bytes.len() as u64,
-    };
-    let final_path = layout.content_path(hash, ext);
-    if let Err(err) = place(&staged, &final_path) {
-        let _ = std::fs::remove_file(&part);
-        return Err(err.into());
-    }
-    Ok(())
+    Ok(storage.place_ephemeral_bytes(ext, bytes)?)
 }
 
 /// [`ensure_head_ephemeral_blobs_in_db`] の結果。
@@ -940,7 +848,7 @@ pub(crate) struct EnsureEphemeralResult {
 ///   1 ビット同一 BLAKE3 ハッシュに再生成できる一時ブロブのみ再登録する。外部 PNG 等でハッシュが一致しない場合は
 ///   S29 契約どおり `EditorError::NotFound` を返す（`created_in_session == true` の不一致のみ `Failed`）。
 pub(crate) fn ensure_head_ephemeral_blobs_in_db(
-    library: &Library,
+    storage: &EditorStorage,
     codecs: &CodecSet,
     st: &mut State,
     ephemeral_only: bool,
@@ -966,7 +874,7 @@ pub(crate) fn ensure_head_ephemeral_blobs_in_db(
     let mut missing_in_db = false;
     let res: Result<(), EditorError> = (|| {
         for (hash, opt_digest) in needed {
-            let exists = library.db().read(|c| ledger::id_of(c, &hash.0))?.is_some();
+            let exists = storage.blob_exists(&hash.0)?;
             if exists {
                 continue;
             }
@@ -1044,7 +952,7 @@ pub(crate) fn ensure_head_ephemeral_blobs_in_db(
                     hex(&hash.0)
                 )));
             }
-            let (_, _, created) = place_ephemeral_bytes(library, loaded.format, &bytes)?;
+            let (_, _, created) = place_ephemeral_bytes(storage, loaded.format, &bytes)?;
             if created {
                 restored.push(hash);
             }
@@ -1053,7 +961,7 @@ pub(crate) fn ensure_head_ephemeral_blobs_in_db(
     })();
     if let Err(err) = res {
         // 途中失敗時は今回の呼び出しで新規登録したブロブをロールバックし、`unreferenced == 0` を維持する
-        release_ephemeral_blobs(library, &restored);
+        release_ephemeral_blobs(storage, &restored);
         return Err(err);
     }
     Ok(EnsureEphemeralResult {
@@ -1066,7 +974,7 @@ pub(crate) fn ensure_head_ephemeral_blobs_in_db(
 /// （または `include_head == true` のレシピ見本モード時は全一時ブロブ）について、メモリ上の `fixed_pool` と
 /// `ephemeral_fixed_blobs` 追跡は Redo 用に残したまま、DB 台帳・CAS の未参照行だけを即座に解放する。
 pub(crate) fn release_unreferenced_ephemeral_blobs(
-    library: &Library,
+    storage: &EditorStorage,
     st: &State,
     include_head: bool,
 ) {
@@ -1092,12 +1000,12 @@ pub(crate) fn release_unreferenced_ephemeral_blobs(
             .copied()
             .collect()
     };
-    release_ephemeral_blobs(library, &targets);
+    release_ephemeral_blobs(storage, &targets);
 }
 
 /// セッション履歴全体（Undo・ヘッド・Redo・仮の値）のどこからも参照されなくなった一時固定ブロブを
 /// `fixed_pool`・キャッシュ・`blobs` 台帳・CAS から即座に解放する（Undo→別編集の Redo ブランチの切り捨て対応）。
-pub(crate) fn reap_stale_ephemeral_blobs(library: &Library, st: &mut State) {
+pub(crate) fn reap_stale_ephemeral_blobs(storage: &EditorStorage, st: &mut State) {
     if st.ephemeral_fixed_blobs.is_empty() {
         return;
     }
@@ -1138,58 +1046,11 @@ pub(crate) fn reap_stale_ephemeral_blobs(library: &Library, st: &mut State) {
     if removed_pool {
         settle(st);
     }
-    release_ephemeral_blobs(library, &stale);
+    release_ephemeral_blobs(storage, &stale);
 }
 
 /// 指定した一時固定ブロブ群のうち、台帳のどの参照元（`REFERRERS`）からも参照されていない行だけを
 /// `ingest_exclusive` のゲートの中で安全に予告・解放・実ファイル削除する（`unreferenced == 0` 厳守）。
-pub(crate) fn release_ephemeral_blobs(library: &Library, hashes: &[Digest]) {
-    if hashes.is_empty() {
-        return;
-    }
-    let raw_hashes: Vec<[u8; 32]> = hashes.iter().map(|d| d.0).collect();
-    let db = library.db();
-    let layout = library.layout();
-    let _gate = library.ingest_exclusive();
-
-    let announced: Vec<([u8; 32], i64)> = match db.write({
-        let raw_hashes = raw_hashes.clone();
-        move |tx| {
-            let now = now_ms();
-            let mut out = Vec::new();
-            for h in &raw_hashes {
-                if let Some((_, ext, _)) = ledger::blob_of(tx, h)? {
-                    let pid =
-                        ledger::announce(tx, h, &ext, ledger::PendingKind::Delete, None, now)?;
-                    out.push((*h, pid));
-                }
-            }
-            Ok(out)
-        }
-    }) {
-        Ok(v) => v,
-        Err(err) => {
-            tracing::warn!(%err, "一時固定ブロブの削除予告に失敗しました");
-            return;
-        }
-    };
-    if announced.is_empty() {
-        return;
-    }
-    let targets: Vec<[u8; 32]> = announced.iter().map(|(h, _)| *h).collect();
-    let pending_ids: Vec<i64> = announced.iter().map(|(_, p)| *p).collect();
-    let pending_clone = pending_ids.clone();
-    let released = match db.write(move |tx| ledger::release(tx, &targets)) {
-        Ok(r) => r,
-        Err(err) => {
-            tracing::warn!(%err, "一時固定ブロブの台帳解放に失敗しました");
-            let _ = db.write(move |tx| ledger::clear_pending(tx, &pending_clone).map(|_| ()));
-            return;
-        }
-    };
-    if ledger::remove_files(layout, &released) == 0
-        && let Err(err) = db.write(move |tx| ledger::clear_pending(tx, &pending_ids).map(|_| ()))
-    {
-        tracing::warn!(%err, "一時固定ブロブの削除予告を消せませんでした");
-    }
+pub(crate) fn release_ephemeral_blobs(storage: &EditorStorage, hashes: &[Digest]) {
+    storage.release_ephemeral_blobs(hashes);
 }

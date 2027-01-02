@@ -8,7 +8,7 @@ import { MediaImage } from '../../components/MediaImage/MediaImage';
 import { NowPlayingIcon } from '../../components/icons/NowPlayingIcon';
 import { ReshuffleIcon } from '../../components/icons/ReshuffleIcon';
 import { Switch } from '../../components/Switch/Switch';
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import type { ItemSummaryDto } from '../../ipc/items';
 import { hasDuration, kindLabel } from '../../ipc/kinds';
 import { formatCount, formatDuration, formatLongDuration } from '../../lib/format';
@@ -25,7 +25,7 @@ import {
 import { type PlayerPanel, usePlayerStore } from './playerStore';
 import styles from './SidePanel.module.css';
 
-const t = ja.player;
+const t = jaLibrary.player;
 /** キューの行の高さ（54px）と間隔（2px）、ユニットの見出しの高さ。 */
 const ROW = 56;
 /** キューの行のサムネイル（SidePanel.module.css の `.thumb`。市松模様は敷かない大きさ）。 */

@@ -1,13 +1,13 @@
 import { useEffect, useReducer } from 'react';
 
-import { ja } from '../../../i18n/ja';
+import { editor } from '../../../i18n/ja/editor';
 import { useEditorStore } from '../editorStore';
 import styles from './Overlays.module.css';
 import { editorController, removeSamPoint, useImageStore } from './imageStore';
 import { useToolStore } from './toolStore';
 import { toScreen } from './viewMath';
 
-const t = ja.editor;
+const t = editor;
 
 /**
  * AI クリック選択（Core ML SAM 2.1 tiny。M32b-3）の正例（+）／負例（−）ピンオーバーレイ。

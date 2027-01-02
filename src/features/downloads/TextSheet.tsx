@@ -2,11 +2,11 @@ import { useId } from 'react';
 
 import { Button } from '../../components/Button/Button';
 import { Dialog } from '../../components/Dialog/Dialog';
-import { ja } from '../../i18n/ja';
+import { downloads } from '../../i18n/ja/workflows/downloads';
 import { copyText } from './downloadActions';
 import styles from './Downloads.module.css';
 
-const t = ja.downloads;
+const t = downloads;
 
 /** 文字を見せるシート（ジョブのログ・ツールの入れ方・更新の案内）。コピーできる。 */
 export function TextSheet({

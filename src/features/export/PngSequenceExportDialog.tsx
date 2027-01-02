@@ -1,11 +1,12 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-
 import { Button } from '../../components/Button/Button';
 import { Dialog } from '../../components/Dialog/Dialog';
 import { Segmented } from '../../components/Segmented/Segmented';
 import { Select } from '../../components/Select/Select';
 import { Switch } from '../../components/Switch/Switch';
-import { ja } from '../../i18n/ja';
+import { jaApp as jaA } from '../../i18n/ja/app';
+import { jaLibrary as jaL } from '../../i18n/ja/library';
+import { exporting, pngSequence } from '../../i18n/ja/workflows/export';
 import { type AnimDto, type AnimTagDto, type AssetDto, getAnim, getAsset } from '../../ipc/asset';
 import { pickExportFolder } from '../../ipc/dialogs';
 import {
@@ -33,9 +34,8 @@ import {
   previewPngSequence,
 } from './pngSequencePreview';
 import { closePngSequenceDialog, usePngSequenceStore } from './pngSequenceStore';
-
-const t = ja.pngSequence;
-const ta = ja.asset;
+const t = pngSequence;
+const ta = jaL.asset;
 
 type ScopeSelectKind = 'allFrames' | 'allTags' | `tag:${string}`;
 type CollisionMode = 'abort' | 'overwrite';
@@ -393,10 +393,10 @@ function SequenceDialog({
           ? t.doneWithSkipped(formatCount(result.frameCount), formatCount(result.skippedEmptyCount))
           : t.done(formatCount(result.frameCount));
       notify(msg, {
-        label: ja.exporting.reveal,
+        label: exporting.reveal,
         run: () => {
           revealPath(result.outputDir).catch((err: unknown) =>
-            notify(ja.common.failed(messageOf(err))),
+            notify(jaA.common.failed(messageOf(err))),
           );
         },
       });
@@ -620,7 +620,7 @@ function SequenceDialog({
 
       <div className={styles.actions}>
         <Button disabled={busy} onClick={handleClose}>
-          {ja.common.cancel}
+          {jaA.common.cancel}
         </Button>
         <Button
           variant="primary"

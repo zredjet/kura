@@ -2,7 +2,8 @@ import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 
 import { createCachedLazy, LazySlot } from '../../app/lazyComponent';
 
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
+import { jaLibrary } from '../../i18n/ja/library';
 import { type AnimDto, type AssetDto, setAssetSettings } from '../../ipc/asset';
 import { fileUrl } from '../../ipc/media';
 import { isIpcError } from '../../ipc/result';
@@ -20,7 +21,7 @@ import {
 import styles from './Asset.module.css';
 import type { AssetData } from './useAssetData';
 
-const t = ja.asset;
+const t = jaLibrary.asset;
 const ModelViewerLazy = createCachedLazy(() =>
   import('./model/ModelViewer').then((m) => m.ModelViewer),
 );
@@ -196,7 +197,7 @@ function enqueueAnimTagWrite(sessionSeq: number, itemId: number, entry: AnimTagW
         animTagQueues.delete(key);
         flushSettled(queue);
         if (!isIpcError(error, 'Conflict')) {
-          notify(ja.common.failed(error instanceof Error ? error.message : String(error)));
+          notify(jaApp.common.failed(error instanceof Error ? error.message : String(error)));
         }
         current.onRollback();
       },

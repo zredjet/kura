@@ -12,7 +12,7 @@
  * - I／O：今のツールの始め・終わりを、再生位置（鳴っていなければカーソル）にする。
  */
 
-import { ja } from '../../../i18n/ja';
+import { editorAudio } from '../../../i18n/ja/editor/audio';
 import { type EditStepDto, findLoopPointsEdit, snapEdit } from '../../../ipc/edit';
 import { notify } from '../../../stores/noticeStore';
 import { onEditorResult, pushEditorSteps, useEditorStore, whenEditorSettled } from '../editorStore';
@@ -67,7 +67,7 @@ import { timeText } from './timeText';
 import { beginTrim, clampTrim, confirmTrimSteps } from './trim';
 import type { FrameSpan } from './waveMath';
 
-const t = ja.editor.audio;
+const t = editorAudio;
 
 /** ゼロ交差を探す幅（秒）。 */
 export const SNAP_SECONDS = 0.005;

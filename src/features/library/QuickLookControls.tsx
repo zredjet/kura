@@ -4,7 +4,7 @@ import { PauseIcon } from '../../components/icons/PauseIcon';
 import { PlayIcon } from '../../components/icons/PlayIcon';
 import { VolumeIcon } from '../../components/icons/VolumeIcon';
 import { SeekRow } from '../../components/SeekBar/SeekRow';
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import { watchFrames } from '../../lib/frameProbe';
 import { DEFAULT_FRAME_MS } from '../../lib/frameRate';
 import { clampSeek } from '../../lib/seek';
@@ -23,7 +23,7 @@ import {
 } from './quickLookMedia';
 import { useMediaElement } from './useMediaElement';
 
-const t = ja.quickLook;
+const t = jaLibrary.quickLook;
 
 /**
  * クイックルックの再生の操作（design.md §3.1「クイックルック」・ADR-230）：ステージの下のガラスのカプセルに、再生／

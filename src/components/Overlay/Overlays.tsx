@@ -1,6 +1,7 @@
 import { type KeyboardEvent, useEffect, useId, useRef, useState } from 'react';
 
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
+import { jaLibrary } from '../../i18n/ja/library';
 import { Button } from '../Button/Button';
 import { Dialog } from '../Dialog/Dialog';
 import { formatCount } from '../../lib/format';
@@ -39,7 +40,7 @@ export function Overlays() {
 }
 
 function NewPlaylistDialog({ overlay }: { overlay: Extract<Overlay, { kind: 'newPlaylist' }> }) {
-  const t = ja.newPlaylist;
+  const t = jaLibrary.newPlaylist;
   const titleId = useId();
   const inputId = useId();
   const [value, setValue] = useState<NewPlaylistValue>(overlay.initial);
@@ -102,7 +103,7 @@ function NewPlaylistDialog({ overlay }: { overlay: Extract<Overlay, { kind: 'new
         <p className={styles.note}>{value.granularity === 'file' ? t.hintFile : t.hintUnit}</p>
       </div>
       <footer className={styles.actions}>
-        <Button onClick={cancelOverlay}>{ja.common.cancel}</Button>
+        <Button onClick={cancelOverlay}>{jaApp.common.cancel}</Button>
         <Button variant="primary" disabled={!value.name.trim()} onClick={submit}>
           {t.confirm}
         </Button>
@@ -112,7 +113,7 @@ function NewPlaylistDialog({ overlay }: { overlay: Extract<Overlay, { kind: 'new
 }
 
 function AddModeDialog({ overlay }: { overlay: Extract<Overlay, { kind: 'addMode' }> }) {
-  const t = ja.playlist.addMode;
+  const t = jaLibrary.playlist.addMode;
   const titleId = useId();
   const inputId = useId();
   const [value, setValue] = useState<AddModeValue>(overlay.initial);
@@ -168,7 +169,7 @@ function AddModeDialog({ overlay }: { overlay: Extract<Overlay, { kind: 'addMode
         {t.remember}
       </label>
       <footer className={styles.actions}>
-        <Button onClick={cancelOverlay}>{ja.common.cancel}</Button>
+        <Button onClick={cancelOverlay}>{jaApp.common.cancel}</Button>
         <Button
           variant="primary"
           disabled={value.mode === 'group' && !value.name.trim()}
@@ -219,7 +220,7 @@ function PromptDialog({ overlay }: { overlay: Extract<Overlay, { kind: 'prompt' 
         />
       </div>
       <footer className={styles.actions}>
-        <Button onClick={cancelOverlay}>{ja.common.cancel}</Button>
+        <Button onClick={cancelOverlay}>{jaApp.common.cancel}</Button>
         <Button variant="primary" disabled={!value.trim()} onClick={submit}>
           {overlay.confirm}
         </Button>
@@ -237,7 +238,7 @@ function ConfirmDialog({ overlay }: { overlay: Extract<Overlay, { kind: 'confirm
       </h2>
       <p className={styles.message}>{overlay.message}</p>
       <footer className={styles.actions}>
-        <Button onClick={cancelOverlay}>{ja.common.cancel}</Button>
+        <Button onClick={cancelOverlay}>{jaApp.common.cancel}</Button>
         <Button variant="primary" onClick={() => overlay.resolve(true)}>
           {overlay.confirm}
         </Button>
@@ -255,7 +256,7 @@ function ChoiceDialog({ overlay }: { overlay: Extract<Overlay, { kind: 'choice' 
       </h2>
       <p className={styles.message}>{overlay.message}</p>
       <footer className={styles.actions}>
-        <Button onClick={cancelOverlay}>{ja.common.cancel}</Button>
+        <Button onClick={cancelOverlay}>{jaApp.common.cancel}</Button>
         {overlay.choices.map((choice) => (
           <Button
             key={choice.value}

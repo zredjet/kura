@@ -7,7 +7,7 @@ import { StarIcon } from '../../components/icons/StarIcon';
 import { TagIcon } from '../../components/icons/TagIcon';
 import { TrashIcon } from '../../components/icons/TrashIcon';
 import { RatingInput } from '../../components/RatingInput/RatingInput';
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import { formatCount } from '../../lib/format';
 import { canEdit } from '../editor/kindTraits';
 import { itemMeta } from '../library/describeItem';
@@ -18,7 +18,7 @@ import styles from './TriageOverlay.module.css';
 import { TriageFolderPopover, TriageTagPopover } from './TriagePopovers';
 import { findFavoriteTag, TRIAGE_PRESETS, useTriageStore } from './triageStore';
 
-const t = ja.triage;
+const t = jaLibrary.triage;
 
 const FOCUSABLE =
   'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
@@ -460,7 +460,7 @@ export function TriageOverlay() {
               <RatingInput
                 value={detail?.item.rating ?? 0}
                 label={t.ratingGroup}
-                starLabel={ja.inspector.setRating}
+                starLabel={jaLibrary.inspector.setRating}
                 disabled={!canMutate || busy}
                 onChange={(rating) => void rateItem(rating)}
               />

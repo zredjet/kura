@@ -1,5 +1,6 @@
 import { Button } from '../../components/Button/Button';
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
+import { jaLibrary } from '../../i18n/ja/library';
 import type { ListView } from '../../ipc/items';
 import { formatCount } from '../../lib/format';
 import { useViewStore } from '../../stores/viewStore';
@@ -15,7 +16,7 @@ export function emptyMessage(
   filtered: boolean,
   unanalyzed = 0,
 ): { title: string; hint: string | null } {
-  const t = ja.library.emptyView;
+  const t = jaLibrary.library.emptyView;
   if (filtered) {
     return {
       title: t.filtered,
@@ -24,7 +25,7 @@ export function emptyMessage(
   }
   switch (view.kind) {
     case 'all':
-      return { title: ja.library.emptyTitle, hint: ja.library.emptyHint };
+      return { title: jaLibrary.library.emptyTitle, hint: jaLibrary.library.emptyHint };
     case 'recent':
       return { title: t.recent, hint: t.recentHint };
     case 'unsorted':
@@ -58,7 +59,7 @@ export function EmptyView({ view }: { view: ListView }) {
       {hint && <p className={styles.emptyHint}>{hint}</p>}
       {filter.length > 0 && (
         <Button size="sm" onClick={() => setFilter([])}>
-          {ja.search.clear}
+          {jaApp.search.clear}
         </Button>
       )}
     </div>

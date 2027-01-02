@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
 import { isImeKey } from '../../lib/ime';
 import { CANVAS_BG_OPTIONS, type CanvasBg, useThemeStore } from '../../stores/themeStore';
 import { ChevronDownIcon } from '../icons/ChevronDownIcon';
@@ -39,7 +39,7 @@ const SWATCH_CLASS: Record<CanvasBg, string | undefined> = {
 };
 
 function SwatchGroup({ value, disabled, onSelect }: SwatchGroupProps) {
-  const t = ja.appearance;
+  const t = jaApp.appearance;
   return (
     <div className={styles.swatches} role="radiogroup" aria-label={t.canvasBg}>
       {CANVAS_BG_OPTIONS.map((bg) => {
@@ -155,7 +155,7 @@ export function CanvasBgPicker({
     return <SwatchGroup value={canvasBg} disabled={disabled} onSelect={setCanvasBg} />;
   }
 
-  const t = ja.appearance;
+  const t = jaApp.appearance;
   const currentLabel = t.canvasBgOptions[canvasBg];
 
   return (

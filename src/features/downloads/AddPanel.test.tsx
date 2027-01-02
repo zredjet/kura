@@ -2,7 +2,8 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { Overlays } from '../../components/Overlay/Overlays';
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
+import { downloads } from '../../i18n/ja/workflows/downloads';
 import {
   type DetectionDto,
   type DownloadOptionsDto,
@@ -41,7 +42,7 @@ vi.mock('../../ipc/downloads', () => ({
 }));
 vi.mock('../../ipc/capture', () => ({ runCapture: vi.fn() }));
 
-const t = ja.downloads;
+const t = downloads;
 const URL = 'https://www.youtube.com/watch?v=vid1';
 
 /** URL を入れて、判定が終わってから「追加」を押す。 */
@@ -86,7 +87,7 @@ describe('AddPanel', () => {
 
     // キャンセルなら投入せず、URL は残す
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: ja.common.cancel }));
+      fireEvent.click(screen.getByRole('button', { name: jaApp.common.cancel }));
     });
     expect(screen.queryByText(t.previous.title)).toBeNull();
     expect(enqueueDownload).not.toHaveBeenCalled();

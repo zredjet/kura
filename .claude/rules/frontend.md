@@ -29,5 +29,5 @@ paths:
 - インタラクティブ要素は `<button>` / `<a>` / `<input>`。`div` に `onClick` を付けない。アイコンだけのボタンには `aria-label`。
 - アニメーション（画面の移り変わり）は 120〜200ms の ease-out。`prefers-reduced-motion` のときは切る。
 - 素材のアニメ・スプライトのコマ送りは上の規則の外で、ファイルのコマの長さ（0ms は 100ms）で描く（canvas の `drawImage`。経過時間から `src/lib/asset/timeline.ts` の `frameAt` でコマを決め、タイマーの刻みに頼らない）。ただし `prefers-reduced-motion` のときは自動で再生しない（先頭のコマと再生ボタンを出し、押したときだけ回す）。
-- UI 文言は `src/i18n/ja.ts` から参照する。
+- UI 文言はドメイン別辞書（`src/i18n/ja/{app,library,kinds}.ts`・`src/i18n/ja/workflows/*.ts`・`src/i18n/ja/editor/*.ts`）から最小単位で直接 import する（モノリシックバレル `src/i18n/ja.ts` を再導入しない。ADR-304）。
 - テストは Vitest + Testing Library。ロジック（キュー操作、検索トークン化）はフックや純粋関数に切り出してテストする。DOM・ブラウザ API に依存する TS テストは `*.dom.test.ts`（またはコンポーネントは `*.test.tsx`）とし、`.test.ts` に `// @vitest-environment jsdom` を書かない（ADR-298）。

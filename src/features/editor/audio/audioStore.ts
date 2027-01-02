@@ -2,7 +2,7 @@
 
 import { create } from 'zustand';
 
-import { ja } from '../../../i18n/ja';
+import { editorAudio } from '../../../i18n/ja/editor/audio';
 import {
   autoTrimAudioSilenceEdit,
   type EditAudioAutoTrimSilenceOutcomeDto,
@@ -108,7 +108,7 @@ import { trimFrameOf } from './trim';
 import { EMPTY_OVERLAY, type FetchBytes, WaveController, type WaveOverlay } from './waveController';
 import type { FrameSpan, WaveWindow } from './waveMath';
 
-const t = ja.editor.audio;
+const t = editorAudio;
 
 /** ツール。 */
 export type AudioTool = 'select' | 'trim' | 'fade' | 'loop';

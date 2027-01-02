@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
 import { IpcError } from '../../ipc/result';
 import { openFailure, openFailureOf } from './openFailure';
 
-const t = ja.libraryOpen.failure;
+const t = jaApp.libraryOpen.failure;
 
 describe('ライブラリを開けなかった理由（M11：新しいバージョンにできないとき）', () => {
   it.each([
@@ -29,7 +29,7 @@ describe('ライブラリを開けなかった理由（M11：新しいバージ�
       code: 'LibraryInUse',
       message: 'このライブラリはほかのアプリで開かれています。同じライブラリを…',
     });
-    expect(failure).toEqual({ title: t.LibraryInUse, detail: ja.libraryOpen.inUseDetail });
+    expect(failure).toEqual({ title: t.LibraryInUse, detail: jaApp.libraryOpen.inUseDetail });
     expect(failure.title).toBe('このライブラリはほかのアプリで開かれています');
     expect(failure.detail).toBe(
       '同じライブラリを 2 つのアプリで同時に開くことはできません。もう一方を終了してから開き直してください。',

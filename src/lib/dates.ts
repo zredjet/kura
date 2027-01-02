@@ -1,4 +1,4 @@
-import { ja } from '../i18n/ja';
+import { jaLibrary } from '../i18n/ja/library';
 import { NO_DATE_DAY } from '../ipc/items';
 
 export const DAY_MS = 86_400_000;
@@ -15,7 +15,7 @@ export function localDay(ms: number, offsetMinutes = -new Date(ms).getTimezoneOf
  */
 export function dayLabel(day: number, today: number): string {
   if (day === NO_DATE_DAY) {
-    return ja.library.noDate;
+    return jaLibrary.library.noDate;
   }
   if (day === today) {
     return '今日';

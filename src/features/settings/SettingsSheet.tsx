@@ -8,7 +8,8 @@ import { askConfirm } from '../../components/Overlay/overlayStore';
 import { Segmented } from '../../components/Segmented/Segmented';
 import { Select } from '../../components/Select/Select';
 import { Switch } from '../../components/Switch/Switch';
-import { ja } from '../../i18n/ja';
+import { jaApp } from '../../i18n/ja/app';
+import { jaLibrary } from '../../i18n/ja/library';
 import {
   type ArchiveStatusDto,
   clearDownloadArchive,
@@ -43,7 +44,7 @@ import { integritySummary } from './integrity';
 import { ModelsTab } from './ModelsTab';
 import styles from './Settings.module.css';
 
-const t = ja.settings;
+const t = jaApp.settings;
 
 /** 画像の表示時間の選択肢（秒。30 秒以降は 10 秒刻みで 120 秒まで。ADR-274）。 */
 const IMAGE_SECONDS = [2, 3, 5, 8, 10, 15, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120];
@@ -110,21 +111,21 @@ function GeneralTab() {
     .sort((a, b) => a - b)
     .map((s) => ({ value: String(s), label: t.seconds(s) }));
   const themeOptions: { value: ThemePreference; label: string }[] = [
-    { value: 'system', label: ja.appearance.themes.system },
-    { value: 'dark', label: ja.appearance.themes.dark },
-    { value: 'light', label: ja.appearance.themes.light },
+    { value: 'system', label: jaApp.appearance.themes.system },
+    { value: 'dark', label: jaApp.appearance.themes.dark },
+    { value: 'light', label: jaApp.appearance.themes.light },
   ];
   return (
     <>
-      <section className={styles.group} aria-label={ja.appearance.section}>
-        <h3 className={styles.groupTitle}>{ja.appearance.section}</h3>
+      <section className={styles.group} aria-label={jaApp.appearance.section}>
+        <h3 className={styles.groupTitle}>{jaApp.appearance.section}</h3>
         <div className={styles.appearanceRow}>
           <span className={styles.label}>
-            {ja.appearance.theme}
-            <span className={styles.hint}>{ja.appearance.themeHint}</span>
+            {jaApp.appearance.theme}
+            <span className={styles.hint}>{jaApp.appearance.themeHint}</span>
           </span>
           <Segmented
-            label={ja.appearance.theme}
+            label={jaApp.appearance.theme}
             value={theme}
             options={themeOptions}
             onChange={(next) => void setTheme(next)}
@@ -132,9 +133,9 @@ function GeneralTab() {
         </div>
         <div className={styles.appearanceRow}>
           <span className={styles.label}>
-            {ja.appearance.canvasBg}
+            {jaApp.appearance.canvasBg}
             <span className={styles.hint}>
-              {ja.appearance.canvasBgOptions[canvasBg]} · {ja.appearance.canvasBgHint}
+              {jaApp.appearance.canvasBgOptions[canvasBg]} · {jaApp.appearance.canvasBgHint}
             </span>
           </span>
           <CanvasBgPicker variant="inline" />
@@ -154,23 +155,23 @@ function GeneralTab() {
       </div>
       <div className={styles.row}>
         <span className={styles.label}>
-          {ja.library.collapseUnits}
+          {jaLibrary.library.collapseUnits}
           <span className={styles.hint}>{t.collapseUnitsHint}</span>
         </span>
         <Switch
           checked={collapseUnits}
-          aria-label={ja.library.collapseUnits}
+          aria-label={jaLibrary.library.collapseUnits}
           onChange={toggleCollapseUnits}
         />
       </div>
       <div className={styles.row}>
         <span className={styles.label}>
-          {ja.asset.sfx}
-          <span className={styles.hint}>{ja.asset.sfxHint}</span>
+          {jaLibrary.asset.sfx}
+          <span className={styles.hint}>{jaLibrary.asset.sfxHint}</span>
         </span>
         <Switch
           checked={sfxAudition}
-          aria-label={ja.asset.sfx}
+          aria-label={jaLibrary.asset.sfx}
           onChange={(on) => updatePlayerPrefs({ sfxAudition: on })}
         />
       </div>

@@ -2152,6 +2152,8 @@ dependencies = [
  "blake3",
  "kura-edit-contract",
  "kura-engine",
+ "kura-fs-os",
+ "kura-ml-models",
  "kura-test-support",
  "rand_chacha",
  "rayon",
@@ -2287,6 +2289,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "kura-fs-os"
+version = "0.4.0"
+dependencies = [
+ "tempfile",
+]
+
+[[package]]
 name = "kura-mac"
 version = "0.4.0"
 dependencies = [
@@ -2300,6 +2309,20 @@ dependencies = [
  "swift-rs",
  "tempfile",
  "tracing",
+]
+
+[[package]]
+name = "kura-ml-models"
+version = "0.4.0"
+dependencies = [
+ "kura-engine",
+ "kura-fs-os",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "walkdir",
 ]
 
 [[package]]

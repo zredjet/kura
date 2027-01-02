@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 
-import { ja } from '../../../i18n/ja';
+import { jaLibrary } from '../../../i18n/ja/library';
 import { getModelDetails, type ModelDetailsDto } from '../../../ipc/asset';
 import { isIpcError } from '../../../ipc/result';
 import { onLibraryReset } from '../../../stores/libraryReset';
@@ -8,7 +8,7 @@ import { useLibraryStore } from '../../../stores/libraryStore';
 import { countText } from '../describe';
 import styles from './ModelViewer.module.css';
 
-const t = ja.asset;
+const t = jaLibrary.asset;
 
 function linearToSrgbByte(c: number): number {
   const clamped = Math.max(0, Math.min(1, Number.isFinite(c) ? c : 0));

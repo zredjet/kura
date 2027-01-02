@@ -3,7 +3,7 @@
  * 負の数は U+2212（−）で書く（検索の字句解析が `-` に変換するので、コピーして入力できる）。値のないものは「—」。
  */
 
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import type {
   AnimDto,
   AssetAudioFactsDto,
@@ -16,7 +16,7 @@ import { isPowerOfTwo } from '../../lib/asset/pixel';
 import { effectiveDuration } from '../../lib/asset/timeline';
 import { formatCount } from '../../lib/format';
 
-const t = ja.asset;
+const t = jaLibrary.asset;
 
 /** U+2212（マイナス記号）。 */
 export const MINUS = '−';

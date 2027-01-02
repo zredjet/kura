@@ -3,17 +3,19 @@
 mod migrate;
 #[cfg(test)]
 pub(crate) mod testing;
+pub mod trace;
 
 pub use migrate::{
     AppliedMigration, Kind, MIGRATIONS, Migration, MigrationReport, Violation, applied, migrate,
     migrate_until, pending, violations,
 };
+pub use trace::{SideEffectEvent, SideEffectRecorder};
 
 use crate::UpgradeError;
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::sync::{Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -36,6 +38,7 @@ pub struct Db {
     writer_thread: Mutex<Option<JoinHandle<()>>>,
     readers: Mutex<Readers>,
     reader_returned: Condvar,
+    trace: Arc<SideEffectRecorder>,
 }
 
 /// 読み取りの接続のストア（閉じたら空にして、もう貸さない）。
@@ -99,7 +102,12 @@ impl Db {
                 closed: false,
             }),
             reader_returned: Condvar::new(),
+            trace: Arc::new(SideEffectRecorder::default()),
         })
+    }
+
+    pub(crate) fn trace_recorder(&self) -> Arc<SideEffectRecorder> {
+        Arc::clone(&self.trace)
     }
 
     /// DB ファイルの場所。
@@ -107,20 +115,61 @@ impl Db {
         &self.path
     }
 
-    /// 書き込みスレッドで `f` を 1 つのトランザクションとして実行する。`f` がエラーを返したらロールバックする。
+    /// 書き込みスレッドで `f` を 1 つのトランザクションとして実行する。`f` がエラーを返すか panic したらロールバックする。
+    /// panic しても書き込みスレッドは生存し、ロールバックトレースを記録したうえで後続の書き込みを受け付ける。
     pub fn write<T, F>(&self, f: F) -> Result<T>
     where
         F: FnOnce(&Transaction<'_>) -> Result<T> + Send + 'static,
         T: Send + 'static,
     {
+        struct RollbackTraceGuard<'a> {
+            trace: &'a SideEffectRecorder,
+            committed: bool,
+        }
+        impl Drop for RollbackTraceGuard<'_> {
+            fn drop(&mut self) {
+                if !self.committed {
+                    self.trace.record(SideEffectEvent::DbWriteRollback);
+                }
+            }
+        }
+
         let (reply_tx, reply_rx) = mpsc::sync_channel::<Result<T>>(1);
+        let trace = Arc::clone(&self.trace);
         let job: WriteJob = Box::new(move |conn| {
-            let result = (|| {
-                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                let value = f(&tx)?;
-                tx.commit()?;
-                Ok(value)
-            })();
+            let result = match conn.transaction_with_behavior(TransactionBehavior::Immediate) {
+                Err(err) => Err(err.into()),
+                Ok(tx) => {
+                    trace.record(SideEffectEvent::DbWriteBegin);
+                    let mut guard = RollbackTraceGuard {
+                        trace: &trace,
+                        committed: false,
+                    };
+                    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                        let value = f(&tx)?;
+                        tx.commit()?;
+                        Ok(value)
+                    })) {
+                        Ok(Ok(value)) => {
+                            guard.committed = true;
+                            trace.record(SideEffectEvent::DbWriteCommit);
+                            Ok(value)
+                        }
+                        Ok(Err(err)) => Err(err),
+                        Err(payload) => {
+                            let msg = payload
+                                .downcast_ref::<&str>()
+                                .copied()
+                                .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+                                .unwrap_or("unknown panic");
+                            tracing::error!(panic = msg, "DB 書き込みクロージャが panic しました");
+                            Err(CoreError::Invalid(
+                                "DB 書き込み処理で予期しないエラーが発生しました".into(),
+                            ))
+                        }
+                    }
+                }
+            };
             // 呼び出し側がもう待っていなければ結果は捨てる
             let _ = reply_tx.send(result);
         });
@@ -133,6 +182,19 @@ impl Db {
                 .map_err(|_| CoreError::DbClosed)?;
         }
         reply_rx.recv().map_err(|_| CoreError::DbClosed)?
+    }
+
+    /// 読み取り専用の接続で単一の DEFERRED 読み取りトランザクション（一貫スナップショット）を開いて `f` を実行する。
+    pub fn read_snapshot<T, F>(&self, f: F) -> Result<T>
+    where
+        F: FnOnce(&Transaction<'_>) -> Result<T>,
+    {
+        self.read(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let value = f(&tx)?;
+            tx.commit()?;
+            Ok(value)
+        })
     }
 
     /// 読み取り専用の接続で `f` を実行する（呼んだスレッドで実行する。async からは spawn_blocking で呼ぶ）。
@@ -301,12 +363,34 @@ fn open_reader(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
-/// テスト用：マイグレーション済みのインメモリ DB。
+/// プロセス内で 1 度だけマイグレーション済みインメモリテンプレート DB を生成して保持する（テスト専用・`$TMPDIR` リークゼロ）。
+#[cfg(test)]
+fn migrated_in_memory_template() -> &'static Mutex<Connection> {
+    use std::sync::OnceLock;
+    static TEMPLATE: OnceLock<Mutex<Connection>> = OnceLock::new();
+    TEMPLATE.get_or_init(|| {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        migrate(&mut conn).unwrap();
+        Mutex::new(conn)
+    })
+}
+
+/// テスト用：マイグレーション済みのインメモリ DB（インメモリテンプレートからの `Backup` 複製で高速初期化・`StepResult::Done` を厳密確認）。
 #[cfg(test)]
 pub(crate) fn test_conn() -> Connection {
+    let template = migrated_in_memory_template().lock().unwrap();
     let mut conn = Connection::open_in_memory().unwrap();
+    {
+        let backup = rusqlite::backup::Backup::new(&template, &mut conn).unwrap();
+        let step = backup.step(-1).unwrap();
+        assert!(
+            matches!(step, rusqlite::backup::StepResult::Done),
+            "テンプレート DB の Backup 複製が完了しませんでした"
+        );
+    }
+    drop(template);
     conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
-    migrate(&mut conn).unwrap();
     conn
 }
 
@@ -588,5 +672,38 @@ mod tests {
             "{err}"
         );
         assert_eq!(version_of(&path), 99);
+    }
+
+    #[test]
+    fn test_conn_matches_fresh_migration_and_is_isolated() {
+        let mut fresh = Connection::open_in_memory().unwrap();
+        fresh.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        migrate(&mut fresh).unwrap();
+
+        let clone_a = test_conn();
+        let clone_b = test_conn();
+
+        let schema_of = |c: &Connection| -> Vec<(String, String, Option<String>)> {
+            let mut stmt = c
+                .prepare("SELECT type, name, sql FROM sqlite_master ORDER BY type, name")
+                .unwrap();
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .unwrap()
+        };
+        assert_eq!(schema_of(&clone_a), schema_of(&fresh));
+        assert_eq!(applied(&clone_a).unwrap(), applied(&fresh).unwrap());
+        assert_eq!(one::<i64>(&clone_a, "PRAGMA foreign_keys"), 1);
+
+        // 独立書き込みの分離（clone_a への書込が clone_b に漏れない）
+        clone_a
+            .execute(
+                "INSERT INTO settings (key, value) VALUES ('k', '\"v\"')",
+                [],
+            )
+            .unwrap();
+        assert_eq!(one::<i64>(&clone_a, "SELECT count(*) FROM settings"), 1);
+        assert_eq!(one::<i64>(&clone_b, "SELECT count(*) FROM settings"), 0);
     }
 }

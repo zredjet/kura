@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest';
 
 import validText from '../../../crates/kura-engine/tests/vectors/peaks/valid.json?raw';
-import { ja } from '../../i18n/ja';
+import { jaLibrary } from '../../i18n/ja/library';
 import { peaksUrl } from '../../ipc/media';
 import { END_GUARD_MS } from '../../lib/seek';
 import { type FrameClock, WaveformView } from './WaveformView';
@@ -56,7 +56,7 @@ describe('WaveformView（/peaks の波形）', () => {
     const load = vi.fn(async () => buf);
     const { container } = render(<WaveformView hash={HASH} loop={null} load={load} dpr={1} />);
     expect(load).toHaveBeenCalledWith(peaksUrl(HASH));
-    const img = screen.getByRole('img', { name: ja.asset.waveform });
+    const img = screen.getByRole('img', { name: jaLibrary.asset.waveform });
     await waitFor(() => expect(img).toHaveAttribute('data-loaded', 'true'));
     const svg = container.querySelector('svg');
     expect(svg?.getAttribute('viewBox')).toBe('0 0 272 48');
@@ -224,7 +224,7 @@ describe('WaveformView（/peaks の波形）', () => {
           onScrubEnd={onScrubEnd}
         />,
       );
-      const img = screen.getByRole('img', { name: ja.asset.waveform });
+      const img = screen.getByRole('img', { name: jaLibrary.asset.waveform });
       await waitFor(() => expect(img).toHaveAttribute('data-seekable', 'true'));
       fireEvent.pointerDown(img, { button: 0, pointerId: 1, clientX: 100 });
       expect(onScrubStart).toHaveBeenCalledOnce();
@@ -253,7 +253,7 @@ describe('WaveformView（/peaks の波形）', () => {
           onScrubEnd={onScrubEnd}
         />,
       );
-      const img = screen.getByRole('img', { name: ja.asset.waveform });
+      const img = screen.getByRole('img', { name: jaLibrary.asset.waveform });
       await waitFor(() => expect(img).toHaveAttribute('data-seekable', 'true'));
       fireEvent.pointerDown(img, { button: 0, pointerId: 1, clientX: 100 });
       rerender(
@@ -282,7 +282,7 @@ describe('WaveformView（/peaks の波形）', () => {
       const load = vi.fn(async () => null);
       render(<WaveformView hash={HASH} loop={null} load={load} onSeek={onSeek} />);
       await waitFor(() => expect(load).toHaveBeenCalled());
-      const img = screen.getByRole('img', { name: ja.asset.waveform });
+      const img = screen.getByRole('img', { name: jaLibrary.asset.waveform });
       expect(img).not.toHaveAttribute('data-seekable');
       fireEvent.pointerDown(img, { button: 0, pointerId: 1, clientX: 100 });
       expect(onSeek).not.toHaveBeenCalled();
@@ -293,7 +293,7 @@ describe('WaveformView（/peaks の波形）', () => {
       mockRect();
       const { buf } = vector('default-five-levels');
       render(<WaveformView hash={HASH} loop={null} load={async () => buf} />);
-      const img = screen.getByRole('img', { name: ja.asset.waveform });
+      const img = screen.getByRole('img', { name: jaLibrary.asset.waveform });
       await waitFor(() => expect(img).toHaveAttribute('data-loaded', 'true'));
       expect(img).not.toHaveAttribute('data-seekable');
       vi.restoreAllMocks();
